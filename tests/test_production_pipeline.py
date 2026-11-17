@@ -206,7 +206,10 @@ def test_history_check_finds_deleted_measurements(tmp_path, data_case):
     if data_case == "synthetic":
         path.write_text("100 80\n200 81\n")
     else:
-        path.write_bytes((ROOT / "datas/inroom/m001/L.txt").read_bytes())
+        fixture = ROOT / "datas/private-support/room/m001/L.txt"
+        if not fixture.is_file():
+            pytest.skip("approved room fixture unavailable")
+        path.write_bytes(fixture.read_bytes())
     run("add", ".")
     run("commit", "--quiet", "-m", "Synthetic measurement")
     if data_case == "modified-approved":

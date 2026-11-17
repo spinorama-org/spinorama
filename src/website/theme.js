@@ -151,6 +151,19 @@
         init();
         initUnits();
         initColumns();
+        function updateGraphColors() {
+            const value = localStorage.getItem('spinorama-graph-colors') || 'black';
+            document.querySelectorAll('.graph-color-btn').forEach(btn => {
+                btn.classList.toggle('is-active', btn.dataset.graphColors === value);
+                btn.setAttribute('aria-pressed', String(btn.dataset.graphColors === value));
+            });
+        }
+        updateGraphColors();
+        document.querySelectorAll('.graph-color-btn').forEach(btn => btn.addEventListener('click', () => {
+            localStorage.setItem('spinorama-graph-colors', btn.dataset.graphColors);
+            updateGraphColors();
+            window.dispatchEvent(new CustomEvent('spinorama-config-change'));
+        }));
     }
 
     if (document.readyState === 'loading') {

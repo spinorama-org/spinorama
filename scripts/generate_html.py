@@ -56,7 +56,7 @@ def find_original_speaker_name(sanitized_name):
 
 SITEPROD = "https://www.spinorama.org"
 SITEDEV = "https://dev.spinorama.org"
-CACHE_VERSION = "v8"
+CACHE_VERSION = "v9"
 
 
 def get_files(dir: str, ext: str) -> list[str]:
@@ -310,6 +310,7 @@ def generate_measurement(
         "./src/website/tabs_header.html",
         "./src/website/speaker_desc.html",
         "./src/website/nav_simple.html",
+        "./src/website/nav_menu.html",
         "./src/website/banner.html",
         "./src/website/utils.py",
         "./datas/speaker.py",
@@ -351,6 +352,7 @@ def generate_measurement(
                 "./src/website/head.html",
                 *glob("./src/website/*.js"),
                 "./src/website/nav_simple.html",
+                "./src/website/nav_menu.html",
                 "./src/website/banner.html",
                 "./src/website/utils.py",
                 *glob(

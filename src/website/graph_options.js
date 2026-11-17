@@ -78,6 +78,8 @@ export function buildGraphUrl(info, options, width) {
         grid: options.grid ? '1' : '0',
         legend: options.legend ? '1' : '0',
         smooth: options.smooth,
+        dark: options.dark ? '1' : '0',
+        colorful: options.colorful ? '1' : '0',
     });
     if (options.splrange) {
         params.set('splrange', options.splrange);
@@ -87,6 +89,7 @@ export function buildGraphUrl(info, options, width) {
 
 export function isDefaultOptions(options) {
     return (
+        !options.dark && !options.colorful &&
         options.trend === DEFAULTS.trend &&
         options.zones === DEFAULTS.zones &&
         (options.annotations ?? true) === DEFAULTS.annotations &&
@@ -207,7 +210,11 @@ export function initGraphOptions() {
     };
     const updateImage = (target) => {
         const { img, staticSrc, info } = target;
-        const effective = info.measurement.startsWith('CEA2034') ? options : { ...options, annotations: true };
+        const effective = { ...options,
+            annotations: info.measurement.startsWith('CEA2034') ? options.annotations : true,
+            dark: document.documentElement.dataset.theme === 'dark',
+            colorful: localStorage.getItem('spinorama-graph-colors') === 'color',
+        };
         const source = isDefaultOptions(effective) ? staticSrc : buildGraphUrl(info, effective, 1400);
         target.wanted = source;
         target.failed = false;
@@ -249,6 +256,7 @@ export function initGraphOptions() {
         for (const { img } of targets) observer.observe(img);
     }
 
+    window.addEventListener('spinorama-config-change', () => targets.forEach(updateImage));
     bar.addEventListener('change', apply);
     bar.querySelector('[data-action="reset"]')?.addEventListener('click', () => {
         for (const key of ['trend', 'zones', 'annotations', 'grid', 'legend']) {
@@ -259,9 +267,7 @@ export function initGraphOptions() {
         apply();
     });
 
-    if (!isDefaultOptions(options)) {
-        apply();
-    }
+    targets.forEach(updateImage);
 }
 
 if (typeof document !== 'undefined') {

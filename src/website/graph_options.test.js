@@ -36,6 +36,15 @@ describe('graph options', () => {
         expect(isDefaultOptions({ trend: true, zones: true, annotations: false, grid: true, legend: true, smooth: '0', splrange: '' })).toBe(false);
     });
 
+    it('requests graph appearance and bypasses static images', () => {
+        const options = { trend: true, zones: true, grid: true, legend: true, smooth: '0', splrange: '', dark: true, colorful: true };
+        const url = buildGraphUrl({ speaker: 'Example', origin: 'Lab', version: 'test', measurement: 'CEA2034' }, options, 1400);
+        const params = new URLSearchParams(url.split('?')[1]);
+        expect(params.get('dark')).toBe('1');
+        expect(params.get('colorful')).toBe('1');
+        expect(isDefaultOptions(options)).toBe(false);
+    });
+
     it('requests annotation visibility from the server', () => {
         const url = buildGraphUrl(
             { speaker: 'Example', origin: 'Lab', version: 'test', measurement: 'CEA2034' },

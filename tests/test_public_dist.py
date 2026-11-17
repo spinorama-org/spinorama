@@ -138,7 +138,9 @@ class PublicDistTests(unittest.TestCase):
             self.assertIn(folder / "metadata.json.zip", check_public_dist.find_private_data(root))
 
     def test_accepts_only_the_exact_approved_documentation_archive(self):
-        source = _SCRIPT.parents[1] / "manual/data/template Spinorama.tar"
+        source = _SCRIPT.parents[1] / "datas/private-support/docs/template Spinorama.tar"
+        if not source.is_file():
+            self.skipTest("approved documentation fixture unavailable")
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             archive = root / "docs/data/template Spinorama.tar"

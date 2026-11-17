@@ -3,6 +3,7 @@
 # ruff: noqa: S603 - The test runs a local nginx with test-owned configuration.
 
 from http.client import HTTPConnection
+import errno
 import os
 from pathlib import Path
 import shutil
@@ -17,9 +18,14 @@ def test_invalid_tokens_share_the_client_rate_budget(tmp_path):
     nginx = shutil.which("nginx")
     if not nginx:
         pytest.skip("nginx unavailable")
-    with socket.socket() as reserve:
-        reserve.bind(("127.0.0.1", 0))
-        port = reserve.getsockname()[1]
+    try:
+        with socket.socket() as reserve:
+            reserve.bind(("127.0.0.1", 0))
+            port = reserve.getsockname()[1]
+    except OSError as exc:
+        if exc.errno in (errno.EACCES, errno.EPERM):
+            pytest.skip("local socket binding is not permitted")
+        raise
     root = Path(__file__).resolve().parents[1]
     policy = (
         (root / "conf/etc/nginx/conf.d/bot-protection.conf")
@@ -29,7 +35,10 @@ def test_invalid_tokens_share_the_client_rate_budget(tmp_path):
     (tmp_path / "index.html").write_text("synthetic")
     approved_archive = tmp_path / "docs/data/template Spinorama.tar"
     approved_archive.parent.mkdir(parents=True)
-    approved_archive.write_bytes((root / "manual/data/template Spinorama.tar").read_bytes())
+    fixture = root / "datas/private-support/docs/template Spinorama.tar"
+    if not fixture.is_file():
+        pytest.skip("approved documentation fixture unavailable")
+    approved_archive.write_bytes(fixture.read_bytes())
     (tmp_path / "policy.conf").write_text(policy)
     (tmp_path / "deny.conf").write_text(
         (root / "conf/etc/nginx/snippets/deny-repository-metadata.conf").read_text()

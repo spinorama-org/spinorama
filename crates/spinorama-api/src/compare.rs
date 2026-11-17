@@ -83,6 +83,8 @@ const AXIS: Rgb<u8> = Rgb([120, 120, 120]);
 /// `splrange`). Mirrors the old client-side plot configuration.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct RenderOptions {
+    pub dark: bool,
+    pub colorful: bool,
     pub trend: bool,
     pub zones: bool,
     pub annotations: bool,
@@ -97,6 +99,8 @@ pub(crate) struct RenderOptions {
 impl Default for RenderOptions {
     fn default() -> Self {
         Self {
+            dark: false,
+            colorful: false,
             trend: true,
             zones: false,
             annotations: true,
@@ -125,6 +129,8 @@ impl RenderOptions {
             .and_then(|v| v.parse::<f64>().ok())
             .filter(|v| v.is_finite() && (10.0..=120.0).contains(v));
         Self {
+            dark: flag("dark", false),
+            colorful: flag("colorful", false),
             trend: flag("trend", true),
             zones: flag("zones", zones_default),
             annotations: flag("annotations", true),
@@ -142,7 +148,9 @@ impl RenderOptions {
             return String::new();
         }
         format!(
-            "t{}z{}a{}g{}l{}s{:.4}r{}",
+            "d{}c{}t{}z{}a{}g{}l{}s{:.4}r{}",
+            u8::from(self.dark),
+            u8::from(self.colorful),
             u8::from(self.trend),
             u8::from(self.zones),
             u8::from(self.annotations),
@@ -1418,6 +1426,26 @@ fn render_bundles(
     let s = |v: f64| v * f64::from(SS);
     let (w_px, h_px) = (width * SS, height * SS);
     let mut img = RgbImage::from_pixel(w_px, h_px, Rgb([255, 255, 255]));
+    let graph_color = |name: &str, speaker: usize| {
+        if opts.colorful && bundles.len() == 1 && !name.eq_ignore_ascii_case("N/A") {
+            let index = name.bytes().fold(0usize, |hash, byte| {
+                hash.wrapping_mul(33).wrapping_add(usize::from(byte))
+            });
+            const GRAPH_COLORS: [Rgb<u8>; 8] = [
+                Rgb([31, 119, 180]),
+                Rgb([214, 39, 40]),
+                Rgb([44, 140, 64]),
+                Rgb([148, 75, 175]),
+                Rgb([210, 110, 20]),
+                Rgb([20, 140, 150]),
+                Rgb([140, 80, 45]),
+                Rgb([190, 55, 120]),
+            ];
+            GRAPH_COLORS[index % GRAPH_COLORS.len()]
+        } else {
+            trace_color(name, speaker, bundles.len())
+        }
+    };
     let font = load_font();
     #[expect(clippy::cast_precision_loss, reason = "width fits in f32")]
     let (font_px, small_px, title_px) = (
@@ -1501,7 +1529,7 @@ fn render_bundles(
             annotations::fill_zone(
                 &mut img,
                 &polygon,
-                trace_color(&trace.name, speaker_idx, bundles.len()),
+                graph_color(&trace.name, speaker_idx),
                 trace.opacity,
             );
         }
@@ -1626,7 +1654,7 @@ fn render_bundles(
             // One colour per speaker (black when alone); the curve
             // identity comes from its marker shape, shared across
             // speakers for the same measurement.
-            let color = trace_color(&trace.name, speaker_idx, bundles.len());
+            let color = graph_color(&trace.name, speaker_idx);
             let is_phase = phase_axis && trace.axis == "y2";
             let values = if is_phase {
                 trace.values.clone()
@@ -1716,7 +1744,7 @@ fn render_bundles(
                 let x = plot_x0 + (trace_idx % 3) as f64 * plot_w / 3.0;
                 let label_px = fit_text(font, &trace.name, small_px, plot_w / 3.0 - s(40.0));
                 let baseline = centered_baseline(font, &trace.name, label_px, legend_y + s(9.0));
-                let color = trace_color(&trace.name, speaker_idx, bundles.len());
+                let color = graph_color(&trace.name, speaker_idx);
                 draw_polyline(
                     &mut img,
                     &[(x, legend_y + s(9.0)), (x + s(26.0), legend_y + s(9.0))],
@@ -1751,6 +1779,13 @@ fn render_bundles(
         }
     }
 
+    if opts.dark {
+        for pixel in img.pixels_mut() {
+            for channel in &mut pixel.0 {
+                *channel = 255 - *channel;
+            }
+        }
+    }
     let img = image::imageops::resize(&img, width, height, image::imageops::FilterType::Lanczos3);
     let sources = sources
         .iter()

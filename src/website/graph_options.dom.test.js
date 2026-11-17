@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { initGraphOptions } from './graph_options.js';
+import { readFileSync } from 'node:fs';
 
 const flush = async () => { for (let i = 0; i < 20; i++) await Promise.resolve(); };
 const picture = () => ({ ok: true, status: 200, blob: async () => new Blob(['image']) });
@@ -135,4 +136,22 @@ it('retains the last successful picture when a response cannot be decoded', asyn
     await flush();
     expect(image.style.visibility).toBe('');
     expect(URL.revokeObjectURL).toHaveBeenCalled();
+});
+
+
+it('refreshes visible graph images when the menu color preference changes', async () => {
+    document.body.insertAdjacentHTML('afterbegin', `
+        <button type="button" class="graph-color-btn" data-graph-colors="black">Black</button>
+        <button type="button" class="graph-color-btn" data-graph-colors="color">Colors</button>`);
+    window.matchMedia = vi.fn(() => ({ matches: false, addEventListener() {} }));
+    new Function(readFileSync('src/website/theme.js', 'utf8'))();
+    document.dispatchEvent(new Event('DOMContentLoaded'));
+    initGraphOptions();
+    document.querySelector('[data-graph-colors="color"]').click();
+    await flush();
+    const image = document.querySelector('.graph-grid img');
+    expect(new URL(image.dataset.renderUrl, location.href).searchParams.get('colorful')).toBe('1');
+    document.querySelector('[data-graph-colors="black"]').click();
+    await flush();
+    expect(image.getAttribute('src')).toBe('/speakers/Example/Lab/test/CEA2034.webp');
 });

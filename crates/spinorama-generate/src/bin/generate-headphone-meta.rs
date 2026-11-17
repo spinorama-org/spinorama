@@ -1,7 +1,7 @@
 //! `generate-headphone-meta`: headphone catalogue to `dist/json` metadata files.
 //!
 //! Rust replacement for Python `scripts/generate_headphone_meta.py`.
-//! Reads the Python-literal catalogue in `datas/headphone_*.py` plus
+//! Reads the TOML catalogue in `datas/headphones.toml` plus
 //! the EQ/score files under `datas/headphone_eq`, and writes
 //! `headphone_metadata.json` and `headphone_eqdata.json` with the
 //! same bytes as the Python script (`json.dumps` defaults).

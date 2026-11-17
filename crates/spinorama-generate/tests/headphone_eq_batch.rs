@@ -1,9 +1,9 @@
-//! Batch EQ must select the target from the split headphone catalogue.
+//! Batch EQ must select the target from the TOML headphone catalogue.
 
 use std::process::Command;
 
 #[test]
-fn batch_in_ear_uses_in_ear_target_from_catalogue_shard() {
+fn batch_in_ear_uses_in_ear_target_from_catalogue() {
     let root = std::env::temp_dir().join(format!("headphone-eq-shard-{}", std::process::id()));
     let datas = root.join("datas");
     let curve = datas.join("headphones/Test IEM/asr");
@@ -11,13 +11,8 @@ fn batch_in_ear_uses_in_ear_target_from_catalogue_shard() {
     std::fs::create_dir_all(&curve).unwrap();
     std::fs::create_dir_all(&targets).unwrap();
     std::fs::write(
-        datas.join("headphones.py"),
-        "from .headphone_t import headphones_info_t\nheadphones_info = headphones_info_t\n",
-    )
-    .unwrap();
-    std::fs::write(
-        datas.join("headphone_t.py"),
-        "headphones_info_t = {'Test IEM': {'shape': 'in-ear'}}\n",
+        datas.join("headphones.toml"),
+        "[headphones.\"Test IEM\"]\nshape = \"in-ear\"\n",
     )
     .unwrap();
     let csv = "frequency,spl\n20,70\n100,70\n500,70\n1000,70\n3000,70\n6000,70\n20000,70\n";

@@ -1,7 +1,7 @@
 //! Headphone metadata assembly for the `generate-headphone-meta` binary.
 //!
 //! Port of Python `scripts/generate_headphone_meta.py`: reads the
-//! Python-literal catalogue in `datas/headphone_*.py`, attaches the
+//! TOML catalogue in `datas/headphones.toml`, attaches the
 //! REW EQ files and AutoEQ scores from `datas/headphone_eq`, and
 //! splits the result into `headphone_metadata.json` (without `eqs`)
 //! and `headphone_eqdata.json` (only `eqs`/`brand`/`model`/`default_eq`).
@@ -181,268 +181,46 @@ fn write_json(out: &mut String, value: &Json) {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Python-literal catalogue parser (datas/headphone_*.py)
-// ---------------------------------------------------------------------------
-
-struct Parser<'a> {
-    bytes: &'a [u8],
-    pos: usize,
+fn toml_to_json(value: toml::Value) -> Result<Json> {
+    Ok(match value {
+        toml::Value::String(value) => Json::Str(value),
+        toml::Value::Integer(value) => Json::Int(value),
+        toml::Value::Float(value) => Json::Float(value),
+        toml::Value::Boolean(value) => Json::Bool(value),
+        toml::Value::Array(values) => Json::Arr(
+            values
+                .into_iter()
+                .map(toml_to_json)
+                .collect::<Result<_>>()?,
+        ),
+        toml::Value::Table(values) => Json::Obj(
+            values
+                .into_iter()
+                .map(|(key, value)| Ok((key, toml_to_json(value)?)))
+                .collect::<Result<_>>()?,
+        ),
+        toml::Value::Datetime(_) => bail!("dates are not supported in headphone metadata"),
+    })
 }
 
-impl<'a> Parser<'a> {
-    fn skip_ws(&mut self) {
-        loop {
-            while self.pos < self.bytes.len() && self.bytes[self.pos].is_ascii_whitespace() {
-                self.pos += 1;
-            }
-            if self.pos < self.bytes.len() && self.bytes[self.pos] == b'#' {
-                while self.pos < self.bytes.len() && self.bytes[self.pos] != b'\n' {
-                    self.pos += 1;
-                }
-            } else {
-                break;
-            }
-        }
-    }
-
-    fn peek(&mut self) -> Option<u8> {
-        self.skip_ws();
-        self.bytes.get(self.pos).copied()
-    }
-
-    fn parse_value(&mut self) -> Result<Json> {
-        match self.peek().context("unexpected end of Python literal")? {
-            b'{' => self.parse_dict(),
-            b'[' | b'(' => self.parse_list(),
-            b'\'' | b'"' => Ok(Json::Str(self.parse_string()?)),
-            b'T' | b'F' => {
-                if self.bytes[self.pos..].starts_with(b"True") {
-                    self.pos += 4;
-                    Ok(Json::Bool(true))
-                } else if self.bytes[self.pos..].starts_with(b"False") {
-                    self.pos += 5;
-                    Ok(Json::Bool(false))
-                } else {
-                    bail!("bad literal at byte {}", self.pos)
-                }
-            }
-            b'N' if self.bytes[self.pos..].starts_with(b"None") => {
-                self.pos += 4;
-                Ok(Json::Null)
-            }
-            _ => self.parse_number(),
-        }
-    }
-
-    fn parse_dict(&mut self) -> Result<Json> {
-        self.pos += 1; // '{'
-        let mut pairs = Vec::new();
-        if self.peek() == Some(b'}') {
-            self.pos += 1;
-            return Ok(Json::Obj(pairs));
-        }
-        loop {
-            let key = match self.parse_value()? {
-                Json::Str(s) => s,
-                _ => bail!("dict key is not a string at byte {}", self.pos),
-            };
-            if self.peek() != Some(b':') {
-                bail!("expected ':' at byte {}", self.pos);
-            }
-            self.pos += 1;
-            let value = self.parse_value()?;
-            pairs.push((key, value));
-            match self.peek() {
-                Some(b',') => {
-                    self.pos += 1;
-                    if self.peek() == Some(b'}') {
-                        self.pos += 1;
-                        break;
-                    }
-                }
-                Some(b'}') => {
-                    self.pos += 1;
-                    break;
-                }
-                other => bail!("expected ',' or '}}' at byte {}, got {other:?}", self.pos),
-            }
-        }
-        Ok(Json::Obj(pairs))
-    }
-
-    fn parse_list(&mut self) -> Result<Json> {
-        let close = if self.bytes[self.pos] == b'[' {
-            b']'
-        } else {
-            b')'
-        };
-        self.pos += 1;
-        let mut items = Vec::new();
-        if self.peek() == Some(close) {
-            self.pos += 1;
-            return Ok(Json::Arr(items));
-        }
-        loop {
-            items.push(self.parse_value()?);
-            match self.peek() {
-                Some(b',') => {
-                    self.pos += 1;
-                    if self.peek() == Some(close) {
-                        self.pos += 1;
-                        break;
-                    }
-                }
-                Some(c) if c == close => {
-                    self.pos += 1;
-                    break;
-                }
-                other => bail!(
-                    "expected ',' or closing bracket at byte {}, got {other:?}",
-                    self.pos
-                ),
-            }
-        }
-        Ok(Json::Arr(items))
-    }
-
-    fn parse_string(&mut self) -> Result<String> {
-        let quote = self.bytes[self.pos];
-        self.pos += 1;
-        let mut out = String::new();
-        while self.pos < self.bytes.len() {
-            let byte = self.bytes[self.pos];
-            self.pos += 1;
-            match byte {
-                b if b == quote => return Ok(out),
-                b'\\' => {
-                    let esc = *self.bytes.get(self.pos).context("truncated escape")?;
-                    self.pos += 1;
-                    match esc {
-                        b'n' => out.push('\n'),
-                        b'r' => out.push('\r'),
-                        b't' => out.push('\t'),
-                        b'\\' => out.push('\\'),
-                        b'\'' => out.push('\''),
-                        b'"' => out.push('"'),
-                        b'u' | b'x' => {
-                            let digits = if esc == b'u' { 4 } else { 2 };
-                            let hex = std::str::from_utf8(
-                                self.bytes
-                                    .get(self.pos..self.pos + digits)
-                                    .context("bad hex escape")?,
-                            )?;
-                            let code = u32::from_str_radix(hex, 16).context("bad hex escape")?;
-                            self.pos += digits;
-                            out.push(char::from_u32(code).unwrap_or('\u{fffd}'));
-                        }
-                        other => {
-                            out.push('\\');
-                            out.push(other as char);
-                        }
-                    }
-                }
-                _ => {
-                    // Re-decode one UTF-8 character starting at pos-1.
-                    let start = self.pos - 1;
-                    let len = utf8_len(byte);
-                    let text = std::str::from_utf8(&self.bytes[start..start + len])?;
-                    out.push_str(text);
-                    self.pos = start + len;
-                }
-            }
-        }
-        bail!("unterminated string")
-    }
-
-    fn parse_number(&mut self) -> Result<Json> {
-        self.skip_ws();
-        let start = self.pos;
-        while self.pos < self.bytes.len()
-            && matches!(
-                self.bytes[self.pos],
-                b'0'..=b'9' | b'-' | b'+' | b'.' | b'e' | b'E' | b'_'
-            )
-        {
-            self.pos += 1;
-        }
-        let token: String = std::str::from_utf8(&self.bytes[start..self.pos])?.replace('_', "");
-        if token.contains(['.', 'e', 'E']) {
-            Ok(Json::Float(token.parse().context("bad float")?))
-        } else {
-            Ok(Json::Int(token.parse().context("bad int")?))
-        }
-    }
-}
-
-fn utf8_len(first: u8) -> usize {
-    if first < 0x80 {
-        1
-    } else if first >> 5 == 0b110 {
-        2
-    } else if first >> 4 == 0b1110 {
-        3
-    } else {
-        4
-    }
-}
-
-/// Parses the dict assigned in one `datas/headphone_*.py` file.
+/// Loads the headphone TOML catalogue from the data directory.
 ///
 /// # Errors
 ///
-/// Returns an error when the file contains no `= { ... }` dict or the
-/// literal uses syntax outside strings/numbers/bools/None/dicts/lists.
-pub fn parse_python_catalogue(text: &str) -> Result<Vec<(String, Json)>> {
-    let eq = text.find('=').context("no assignment in catalogue file")?;
-    let mut parser = Parser {
-        bytes: text.as_bytes(),
-        pos: eq + 1,
-    };
-    match parser.parse_value()? {
-        Json::Obj(pairs) => Ok(pairs),
-        _ => bail!("catalogue assignment is not a dict"),
-    }
-}
-
-/// Loads every `datas/headphone_*.py` shard in filename order (digits
-/// before letters, matching the merge order in `datas/headphones.py`).
-///
-/// # Errors
-///
-/// Returns an error when the directory cannot be read or a shard fails to parse.
+/// Returns an error if the catalogue is missing, invalid, or has no headphones table.
 pub fn load_catalogue(datas_dir: &Path) -> Result<Vec<(String, Json)>> {
-    let mut files: Vec<std::path::PathBuf> = Vec::new();
-    for entry in
-        std::fs::read_dir(datas_dir).with_context(|| format!("reading {}", datas_dir.display()))?
-    {
-        let path = entry?.path();
-        let name = path
-            .file_name()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .into_owned();
-        if name.starts_with("headphone_") && name.ends_with(".py") {
-            files.push(path);
-        }
-    }
-    files.sort();
-    let mut catalogue: Vec<(String, Json)> = Vec::new();
-    for path in files {
-        let text = std::fs::read_to_string(&path)
-            .with_context(|| format!("reading {}", path.display()))?;
-        let entries =
-            parse_python_catalogue(&text).with_context(|| format!("parsing {}", path.display()))?;
-        for (name, entry) in entries {
-            // Python `dict | dict` keeps the first position on duplicates.
-            if let Some(slot) = catalogue.iter_mut().find(|(n, _)| *n == name) {
-                slot.1 = entry;
-            } else {
-                catalogue.push((name, entry));
-            }
-        }
-    }
-    Ok(catalogue)
+    let path = datas_dir.join("headphones.toml");
+    let text =
+        std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
+    let mut doc: toml::Table =
+        toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
+    let Some(toml::Value::Table(entries)) = doc.remove("headphones") else {
+        bail!("missing headphones table in {}", path.display());
+    };
+    entries
+        .into_iter()
+        .map(|(name, value)| Ok((name, toml_to_json(value)?)))
+        .collect()
 }
 
 // ---------------------------------------------------------------------------
@@ -582,27 +360,6 @@ pub fn split_outputs(catalogue: &[(String, Json)]) -> (Json, Json) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn parses_python_catalogue_shard() {
-        let text = "# generated\nfrom . import HeadphoneDatabase\n\n\
-            headphones_info_a: HeadphoneDatabase = {\n\
-            'AKG K240': {\"brand\": 'AKG', \"price\": '70.00', \
-            \"measurements\": {'asr': {\"sensitivity_mV_94dB\": 230.0, 'n': 3}}},\n\
-            'Trió X': {\"brand\": 'T', \"skip\": False},\n}\n";
-        let entries = parse_python_catalogue(text).expect("parse");
-        assert_eq!(entries.len(), 2);
-        assert_eq!(entries[0].0, "AKG K240");
-        assert_eq!(
-            entries[0]
-                .1
-                .get("measurements")
-                .and_then(|m| m.get("asr"))
-                .and_then(|m| m.get("n")),
-            Some(&Json::Int(3))
-        );
-        assert_eq!(entries[1].1.get("skip"), Some(&Json::Bool(false)));
-    }
 
     #[test]
     fn dumps_matches_cpython_defaults() {

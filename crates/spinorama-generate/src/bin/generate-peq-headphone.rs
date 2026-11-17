@@ -50,7 +50,7 @@ struct Args {
     batch: bool,
     headphones_root: PathBuf,
     eq_root: PathBuf,
-    metadata_py: PathBuf,
+    metadata_dir: PathBuf,
     only: Option<String>,
     limit: Option<usize>,
     jobs: usize,
@@ -75,7 +75,7 @@ impl Default for Args {
             batch: false,
             headphones_root: PathBuf::from("datas/headphones"),
             eq_root: PathBuf::from("datas/headphone_eq"),
-            metadata_py: PathBuf::from("datas/headphones.py"),
+            metadata_dir: PathBuf::from("datas"),
             only: None,
             limit: None,
             jobs: 0,
@@ -112,7 +112,7 @@ fn parse_args() -> Result<Args> {
             "--batch" => args.batch = true,
             "--headphones-root" => args.headphones_root = PathBuf::from(value(&mut it)?),
             "--eq-root" => args.eq_root = PathBuf::from(value(&mut it)?),
-            "--metadata-py" => args.metadata_py = PathBuf::from(value(&mut it)?),
+            "--metadata-dir" => args.metadata_dir = PathBuf::from(value(&mut it)?),
             "--only" => args.only = Some(value(&mut it)?),
             "--limit" => {
                 args.limit = Some(value(&mut it)?.parse().context("--limit needs a count")?)
@@ -138,7 +138,7 @@ fn parse_args() -> Result<Args> {
                      [--algo autoeq:cmaes] [--seed 42] [--force]\n\
                      or:    generate-peq-headphone --batch [--headphones-root datas/headphones] \\\n\
                      [--eq-root datas/headphone_eq] [--targets-dir datas/headphone_targets] \\\n\
-                     [--metadata-py datas/headphones.py] [--only NAME] [--limit N] [--jobs N] [--force]"
+                     [--metadata-dir datas] [--only NAME] [--limit N] [--jobs N] [--force]"
                 );
                 std::process::exit(0);
             }
@@ -162,35 +162,6 @@ fn target_for_shape(targets_dir: &Path, shape: &str) -> PathBuf {
         "in-ear" | "earbud" => targets_dir.join("harman_inear_2019.csv"),
         _ => targets_dir.join("harman_overear_2019.csv"),
     }
-}
-
-/// Extract `"shape"` for `name` from generated `datas/headphones.py`.
-///
-/// The file is generated Python (`'Name': { "shape": 'over-ear', ...}`);
-/// a bounded window after the name avoids a Python dependency.
-fn shape_from_metadata(text: &str, name: &str) -> Option<String> {
-    for quote in ['\'', '"'] {
-        let needle = format!("{quote}{name}{quote}:");
-        if let Some(start) = text.find(&needle) {
-            let window = &text[start..(start + 800).min(text.len())];
-            if let Some(pos) = window.find("shape") {
-                let rest = &window[pos..];
-                if let Some(colon) = rest.find(':') {
-                    let value: String = rest[colon + 1..]
-                        .trim_start()
-                        .trim_start_matches(['\'', '"'])
-                        .chars()
-                        .take_while(|c| *c != '\'' && *c != '"' && *c != ',')
-                        .collect();
-                    let value = value.trim().to_owned();
-                    if !value.is_empty() {
-                        return Some(value);
-                    }
-                }
-            }
-        }
-    }
-    None
 }
 
 fn config_for(args: &Args, loss: LossType) -> OptimParams {
@@ -342,17 +313,7 @@ fn find_curve(dir: &Path) -> Option<PathBuf> {
 }
 
 fn run_batch(args: &Args) -> Result<()> {
-    let metadata = std::fs::read_to_string(&args.metadata_py).unwrap_or_default();
-    // headphones.py imports the catalogue shards instead of containing entries.
-    let catalogue = if args
-        .metadata_py
-        .file_name()
-        .is_some_and(|name| name == "headphones.py")
-    {
-        load_catalogue(args.metadata_py.parent().unwrap_or_else(|| Path::new(".")))?
-    } else {
-        Vec::new()
-    };
+    let catalogue = load_catalogue(&args.metadata_dir)?;
     let mut names: Vec<PathBuf> = std::fs::read_dir(&args.headphones_root)
         .with_context(|| format!("reading {}", args.headphones_root.display()))?
         .flatten()
@@ -394,7 +355,6 @@ fn run_batch(args: &Args) -> Result<()> {
                 Some(Json::Str(shape)) => Some(shape.clone()),
                 _ => None,
             })
-            .or_else(|| shape_from_metadata(&metadata, &name))
             .unwrap_or_else(|| "over-ear".to_owned());
         let target = target_for_shape(&args.targets_dir, &shape);
         let output_dir = args.eq_root.join(&name);
@@ -491,21 +451,6 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn shape_lookup_reads_generated_python() {
-        let text =
-            "'AKG K371': {\n \"shape\": 'over-ear',\n},\n'1More P50': {\n \"shape\": 'in-ear',\n}";
-        assert_eq!(
-            shape_from_metadata(text, "AKG K371").as_deref(),
-            Some("over-ear")
-        );
-        assert_eq!(
-            shape_from_metadata(text, "1More P50").as_deref(),
-            Some("in-ear")
-        );
-        assert_eq!(shape_from_metadata(text, "Missing"), None);
-    }
 
     #[test]
     fn target_selection_mirrors_scripts() {
