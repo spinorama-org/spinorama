@@ -404,6 +404,21 @@ review_published = "20220402"
 sensitivity_mV_94dB = 318.0
 recommendation = "N/A"
 
+[headphones."Aune Audio AR3000"]
+brand = "Aune Audio"
+model = "AR3000"
+shape = "over-ear"
+default_measurement = "asr"
+price = "249.00"
+
+[headphones."Aune Audio AR3000".measurements.asr]
+origin = "ASR"
+format = "csv_freq_spl"
+review = "https://www.audiosciencereview.com/forum/index.php?threads/aune-ar3000-headphone-review.74456/"
+review_published = "20261115"
+sensitivity_mV_94dB = 90.0
+recommendation = "Yes"
+
 [headphones."Aune Audio AR5000"]
 brand = "Aune Audio"
 model = "AR5000"
@@ -418,6 +433,21 @@ review = "https://www.audiosciencereview.com/forum/index.php?threads/aune-ar5000
 review_published = "20231220"
 sensitivity_mV_94dB = 59.0
 recommendation = "Yes"
+
+[headphones."Aune Audio AR9000"]
+brand = "Aune Audio"
+model = "AR9000"
+shape = "over-ear"
+default_measurement = "asr"
+price = "1500.00"
+
+[headphones."Aune Audio AR9000".measurements.asr]
+origin = "ASR"
+format = "csv_freq_spl"
+review = "https://www.audiosciencereview.com/forum/index.php?threads/aune-ar9000-headphone-review.74461/#post-2721394"
+review_published = "20261115"
+sensitivity_mV_94dB = 277.0
+recommendation = "No"
 
 [headphones."Aurorus Audio Borealis"]
 brand = "Aurorus Audio"
@@ -943,6 +973,21 @@ review_published = "20210403"
 sensitivity_mV_94dB = 149.0
 recommendation = "Yes"
 
+[headphones."German Maestro GMP 8.35 D"]
+brand = "German Maestro"
+model = "GMP 8.35 D"
+shape = "over-ear"
+default_measurement = "asr"
+price = "245.00"
+
+[headphones."German Maestro GMP 8.35 D".measurements.asr]
+origin = "ASR"
+format = "csv_freq_spl"
+review = "https://www.audiosciencereview.com/forum/index.php?threads/german-maestro-gmp-8-35-d-headphone-review.72970/"
+review_published = "20260823"
+sensitivity_mV_94dB = 80.0
+recommendation = "No"
+
 [headphones."Gold Planar GL2000"]
 brand = "Gold Planar"
 model = "GL2000"
@@ -1333,6 +1378,20 @@ review_published = "20250217"
 sensitivity_mV_94dB = 130.0
 recommendation = "Yes"
 
+[headphones."Lily Audio Genesis One (Revised tuning)"]
+brand = "Lily Audio"
+model = "Genesis One (Revised tuning)"
+shape = "over-ear"
+default_measurement = "asr"
+price = "1200.00"
+
+[headphones."Lily Audio Genesis One (Revised tuning)".measurements.asr]
+origin = "ASR"
+format = "csv_freq_spl"
+review = "https://www.audiosciencereview.com/forum/index.php?threads/lily-audio-genesis-one-2nd-headphone-review.72591/"
+review_published = "20260730"
+recommendation = "No"
+
 [headphones."MOONDROP Chu II"]
 brand = "MOONDROP"
 model = "Chu II"
@@ -1510,6 +1569,20 @@ format = "csv_freq_spl"
 review = "https://www.audiosciencereview.com/forum/index.php?threads/philips-fidelio-x2hr-review-headphone.19250/"
 review_published = "20210109"
 sensitivity_mV_94dB = 148.0
+recommendation = "No"
+
+[headphones."Qudelix T 71"]
+brand = "Qudelix"
+model = "T 71"
+shape = "in-ear"
+default_measurement = "asr"
+price = "229.00"
+
+[headphones."Qudelix T 71".measurements.asr]
+origin = "ASR"
+format = "csv_freq_spl"
+review = "https://www.audiosciencereview.com/forum/index.php?threads/qudelix-t71-active-iem-review.74309/"
+review_published = "20261105"
 recommendation = "No"
 
 [headphones."Sennheiser HD 598 SE"]
@@ -1767,6 +1840,20 @@ review_published = "20210126"
 sensitivity_mV_94dB = 74.0
 recommendation = "No"
 
+[headphones."Soundpeats H3"]
+brand = "Soundpeats"
+model = "H3"
+shape = "in-ear"
+default_measurement = "asr"
+price = "129.00"
+
+[headphones."Soundpeats H3".measurements.asr]
+origin = "ASR"
+format = "csv_freq_spl"
+review = "https://www.audiosciencereview.com/forum/index.php?threads/soundpeats-h3-wireless-iem-review.74339/"
+review_published = "20261107"
+recommendation = "Yes"
+
 [headphones."Status CB-1"]
 brand = "Status"
 model = "CB-1"
@@ -1856,6 +1943,21 @@ review = "https://www.audiosciencereview.com/forum/index.php?threads/thieaudio-g
 review_published = "20250326"
 sensitivity_mV_94dB = 143.0
 recommendation = "No"
+
+[headphones."TINHIFI HUO"]
+brand = "TINHIFI"
+model = "HUO"
+shape = "in-ear"
+default_measurement = "asr"
+price = "23.00"
+
+[headphones."TINHIFI HUO".measurements.asr]
+origin = "ASR"
+format = "csv_freq_spl"
+review = "https://www.audiosciencereview.com/forum/index.php?threads/tinhifi-huo-iem-review.74241/"
+review_published = "20261102"
+sensitivity_mV_94dB = 34.0
+recommendation = "Yes"
 
 [headphones."TRUTHEAR Crinacle Zero Blue2"]
 brand = "TRUTHEAR"
