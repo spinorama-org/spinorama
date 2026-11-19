@@ -174,6 +174,19 @@ describe('Theme toggle', () => {
         expect(document.documentElement.getAttribute('data-theme')).toBe('light');
     });
 
+    test('system theme changes refresh graph preferences', () => {
+        localStorage.setItem('spinorama-theme', 'system');
+        const media = { matches: false, addEventListener: vi.fn() };
+        window.matchMedia = vi.fn(() => media);
+        loadThemeJS();
+        const spy = vi.fn();
+        window.addEventListener('spinorama-config-change', spy);
+        media.matches = true;
+        media.addEventListener.mock.calls[0][1]();
+        expect(document.documentElement.dataset.theme).toBe('dark');
+        expect(spy).toHaveBeenCalledTimes(1);
+    });
+
     test('theme toggle dispatches spinorama-config-change event', () => {
         loadThemeJS();
         const spy = vi.fn();

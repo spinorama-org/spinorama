@@ -94,6 +94,7 @@ install_and_smoke() {
     # which proves the ELF runs under the target glibc.
     ssh "$host" "\$HOME/$REMOTE_BIN/generate-graph 2>&1 | head -2 || true"
     ssh "$host" "\$HOME/$REMOTE_BIN/spinorama-api keys 2>&1 | head -1 || true"
+    echo "API service must be restarted to use the new binary; an administrator on $host must run: sudo supervisorctl restart spinorama-api"
 }
 
 if [ "$TARGET" = "dev" ] || [ "$TARGET" = "all" ]; then

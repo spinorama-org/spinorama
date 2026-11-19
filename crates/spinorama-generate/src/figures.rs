@@ -67,6 +67,16 @@ pub struct Trace {
     pub marker_symbol: Option<String>,
     /// Plotly marker size in pixels, when markers are shown.
     pub marker_size: Option<f64>,
+    /// Unwrapped phase before and after estimated delay removal.
+    pub phase_variants: Option<PhaseVariants>,
+}
+
+/// Phase samples aligned with the owning trace's frequency axis.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PhaseVariants {
+    pub measured: Vec<f64>,
+    pub corrected: Vec<f64>,
+    pub delay_seconds: Option<f64>,
 }
 
 impl Trace {
@@ -87,6 +97,7 @@ impl Trace {
             mode: None,
             marker_symbol: None,
             marker_size: None,
+            phase_variants: None,
         }
     }
 
@@ -1042,17 +1053,12 @@ fn contour_figure(name: &str, title: String, plane: &SplPlane, surface: bool) ->
         .filter(|(_, freq)| **freq >= 100.0 && **freq <= 20_000.0)
         .map(|(index, _)| index)
         .collect();
-    let mut freq: Vec<f64> = indices.iter().map(|index| plane.freq[*index]).collect();
+    let freq: Vec<f64> = indices.iter().map(|index| plane.freq[*index]).collect();
     let (z, surface_color) = if surface {
         let db_max = plane
             .column("On Axis")
             .map(|values| values.iter().copied().fold(f64::NEG_INFINITY, f64::max))
             .unwrap_or(0.0);
-        // Python transform subtracts db_max from the whole frame, including
-        // the frequency column; preserve that payload behaviour.
-        for value in &mut freq {
-            *value -= db_max;
-        }
         let z: Vec<Vec<f64>> = rows
             .iter()
             .map(|(_, values)| {
@@ -1292,6 +1298,7 @@ fn onaxis_phase(plane: &SplPlane, valid_range: (f64, f64)) -> Option<(Trace, Sec
             previous = Some(raw);
         }
     }
+    let measured_unwrapped = phase.clone();
     // Match the Python delay estimate: fit degrees against Hz in the
     // valid 12–16 kHz band, then subtract the linear phase contribution.
     let band: Vec<_> = plane
@@ -1327,12 +1334,21 @@ fn onaxis_phase(plane: &SplPlane, valid_range: (f64, f64)) -> Option<(Trace, Sec
         || "Phase (deg; delay not removed)".to_owned(),
         |seconds| format!("Phase (deg; {:.2} ms delay removed)", seconds * 1000.0),
     );
-    let phase = phase
-        .into_iter()
+    let corrected = phase;
+    let phase = corrected
+        .iter()
+        .copied()
         .map(|value| (value + 180.0).rem_euclid(360.0) - 180.0)
         .collect();
+    let mut trace =
+        Trace::with_x("Phase (deg)", plane.freq.clone(), phase, Axis::Secondary).dash("dash");
+    trace.phase_variants = Some(PhaseVariants {
+        measured: measured_unwrapped,
+        corrected,
+        delay_seconds: delay,
+    });
     Some((
-        Trace::with_x("Phase (deg)", plane.freq.clone(), phase, Axis::Secondary).dash("dash"),
+        trace,
         SecondaryAxis {
             range: [-180.0, 360.0],
             title,
@@ -1375,15 +1391,26 @@ fn group_delay_figure(name: &str, title: String, plane: &SplPlane) -> Option<Fig
                 - (h_next * h_next) * phase_rad[i - 1])
                 / (h_next * h_prev * (h_next + h_prev))
         };
-        // Python plot_graph_group_delay uses -1000 * d(phase_rad)/df directly.
-        group_delay.push(-1000.0 * derivative);
+        // Group delay is -d(phase)/d(angular frequency); f is in Hz.
+        group_delay.push(-1000.0 * derivative / std::f64::consts::TAU);
     }
-    Some(Figure::scatter(
+    let (min, max) = group_delay
+        .iter()
+        .copied()
+        .filter(|value| value.is_finite())
+        .fold((0.0_f64, 0.0_f64), |(min, max), value| {
+            (min.min(value), max.max(value))
+        });
+    let padding = ((max - min) * 0.05).max(0.5);
+    let mut figure = Figure::scatter(
         name,
         title,
         freq.clone(),
         vec![Trace::new("Group Delay (ms)", group_delay, Axis::Primary)],
-    ))
+    );
+    figure.y_range = Some([min - padding, max + padding]);
+    figure.y_title = Some("Group delay (ms)".to_owned());
+    Some(figure)
 }
 
 /// Plotly default color cycle, used by the AutoEQ filter figures.

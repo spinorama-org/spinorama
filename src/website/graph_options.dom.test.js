@@ -37,7 +37,42 @@ afterEach(() => {
     vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals();
 });
 
-it('serializes a speaker grid, coalesces rapid changes, and preserves contour images', async () => {
+it('shows or hides group-delay graphs according to the saved preference', async () => {
+    document.querySelector('.graph-grid').insertAdjacentHTML('beforeend', '<div class="graph-cell" data-group-delay><img src="/speakers/Example/Lab/test/Group%20Delay.webp"></div>');
+    localStorage.setItem('spinorama-graph-options', JSON.stringify({ group_delay: false }));
+    initGraphOptions();
+    const cell = document.querySelector('[data-group-delay]');
+    expect(cell.hidden).toBe(true);
+    localStorage.setItem('spinorama-graph-options', JSON.stringify({ group_delay: true }));
+    window.dispatchEvent(new Event('spinorama-config-change'));
+    expect(cell.hidden).toBe(false);
+    await flush();
+    expect(new URL(cell.querySelector('img').dataset.renderUrl, location.href).searchParams.get('measurement')).toBe('Group Delay');
+});
+
+it('requests the default on-axis overlay only when phase measurements exist', async () => {
+    document.body.innerHTML = `<form id="graph-options"></form><div class="graph-grid">
+        <img data-phase-available src="/speakers/Phase/Lab/test/On%20Axis.webp">
+        <img src="/speakers/NoPhase/Lab/test/On%20Axis.webp">
+    </div>`;
+    initGraphOptions();
+    await flush();
+    expect(fetch).toHaveBeenCalledTimes(1);
+    const [withPhase, withoutPhase] = document.querySelectorAll('img');
+    expect(new URL(withPhase.dataset.renderUrl, location.href).searchParams.get('group_delay')).toBe('1');
+    expect(withoutPhase.getAttribute('src')).toBe('/speakers/NoPhase/Lab/test/On%20Axis.webp');
+});
+
+it('renders the default 3D graph using the corrected frequency axis', async () => {
+    document.body.innerHTML = `<form id="graph-options"></form><div class="graph"><img src="/speakers/Example/Lab/test/SPL%20Horizontal%20Contour%203D.webp"></div>`;
+    initGraphOptions();
+    await flush();
+    expect(fetch).toHaveBeenCalledTimes(1);
+    const url = new URL(document.querySelector('img').dataset.renderUrl, location.href);
+    expect(url.searchParams.get('measurement')).toBe('SPL Horizontal Contour 3D');
+});
+
+it('serializes a speaker grid and refreshes contour images after changes', async () => {
     let finish;
     fetch.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
     initGraphOptions();
@@ -50,15 +85,15 @@ it('serializes a speaker grid, coalesces rapid changes, and preserves contour im
     finish(picture());
     await flush();
     const [reference, eq, contour] = document.querySelectorAll('img');
-    expect(fetch).toHaveBeenCalledTimes(3); // stale request, latest reference, latest EQ
-    for (const image of [reference, eq]) {
+    expect(fetch).toHaveBeenCalledTimes(4); // stale request and three current graphs
+    for (const image of [reference, eq, contour]) {
         const url = new URL(image.dataset.renderUrl, location.href);
         expect(url.searchParams.get('trend')).toBe('0');
         expect(url.searchParams.get('zones')).toBe('0');
         expect(image.style.visibility).toBe('');
     }
     expect(new URL(eq.dataset.renderUrl, location.href).searchParams.get('version')).toBe('test_eq');
-    expect(contour.getAttribute('src')).toContain('Contour.webp');
+    expect(new URL(contour.dataset.renderUrl, location.href).searchParams.get('measurement')).toBe('SPL Horizontal Contour');
     change('annotations', true); change('trend', true); change('zones', true);
     await flush();
     expect(reference.getAttribute('src')).toBe('/speakers/Example/Lab/test/CEA2034.webp');
@@ -154,4 +189,45 @@ it('refreshes visible graph images when the menu color preference changes', asyn
     document.querySelector('[data-graph-colors="black"]').click();
     await flush();
     expect(image.getAttribute('src')).toBe('/speakers/Example/Lab/test/CEA2034.webp');
+});
+
+
+it('refreshes directivity pictures in the speaker data view', async () => {
+    document.body.insertAdjacentHTML('beforeend', `
+        <div class="directivity-plot"><img src="/speakers/Example/Lab/test/Horizontal%20Directivity.webp"></div>`);
+    initGraphOptions();
+    localStorage.setItem('spinorama-graph-colors', 'color');
+    window.dispatchEvent(new CustomEvent('spinorama-config-change'));
+    await flush();
+    const image = document.querySelector('.directivity-plot img');
+    expect(new URL(image.dataset.renderUrl, location.href).searchParams.get('colorful')).toBe('1');
+    document.documentElement.dataset.theme = 'dark';
+    window.dispatchEvent(new CustomEvent('spinorama-config-change'));
+    await flush();
+    expect(new URL(image.dataset.renderUrl, location.href).searchParams.get('dark')).toBe('1');
+    document.documentElement.dataset.theme = 'light';
+});
+
+it('refreshes supported EQ response pictures on the speaker page', async () => {
+    document.body.insertAdjacentHTML('beforeend', '<div class="eq-graph"><img src="/speakers/Example/Lab/filters_eq_full.webp"></div>');
+    initGraphOptions();
+    localStorage.setItem('spinorama-graph-colors', 'color');
+    window.dispatchEvent(new Event('spinorama-config-change'));
+    await flush();
+    const url = new URL(document.querySelector('.eq-graph img').dataset.renderUrl, location.href);
+    expect(url.searchParams.get('measurement')).toBe('filters_eq_full');
+    expect(url.searchParams.get('version')).toBe('filters');
+    expect(url.searchParams.get('colorful')).toBe('1');
+});
+
+it('refreshes headphone pictures when the theme changes', async () => {
+    document.body.innerHTML = `<div id="graph-options" hidden></div><div class="graph-grid"><img src="/headphones/Example/ASR/asr/Frequency%20Response.webp"></div>`;
+    initGraphOptions();
+    document.documentElement.dataset.theme = 'dark';
+    window.dispatchEvent(new Event('spinorama-config-change'));
+    await flush();
+    const url = new URL(document.querySelector('img').dataset.renderUrl, location.href);
+    expect(url.searchParams.get('kind')).toBe('headphone');
+    expect(url.searchParams.get('dark')).toBe('1');
+    document.documentElement.dataset.theme = 'light';
 });

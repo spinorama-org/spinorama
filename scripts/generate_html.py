@@ -56,7 +56,7 @@ def find_original_speaker_name(sanitized_name):
 
 SITEPROD = "https://www.spinorama.org"
 SITEDEV = "https://dev.spinorama.org"
-CACHE_VERSION = "v9"
+CACHE_VERSION = "v44"
 
 
 def get_files(dir: str, ext: str) -> list[str]:
@@ -72,10 +72,14 @@ def get_files(dir: str, ext: str) -> list[str]:
 
 WEBSITE_JS_FILES = (
     "compare",
+    "comparison_images",
+    "customization",
     "download",
     "error",
     "eqs",
+    "eq_comparison_modal",
     "graph_options",
+    "graph_preferences",
     "index",
     "meta",
     "misc",
@@ -225,6 +229,7 @@ FREQ_FILTER = [
     "CEA2034",
     "CEA2034 Normalized",
     "On Axis",
+    "Group Delay",
     "Early Reflections",
     "Estimated In-Room Response",
     "Horizontal Reflections",
@@ -365,6 +370,7 @@ def generate_measurement(
                 graph_content = graph_html.render(
                     speaker=speaker_name,
                     graph=graph_name,
+                    has_group_delay="Group Delay" in freq,
                     meta=meta,
                     site=site,
                     min=".min" if flag_optim else "",

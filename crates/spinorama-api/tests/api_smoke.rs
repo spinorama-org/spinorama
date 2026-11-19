@@ -343,6 +343,11 @@ fn api_smoke() {
         && e["request_id"].is_string()
         && e["duration_ms"].is_number()
         && e["timestamp_unix_ms"].is_number()));
+    assert!(events.iter().all(|event| {
+        event["timestamp_utc"]
+            .as_str()
+            .is_some_and(|timestamp| chrono::DateTime::parse_from_rfc3339(timestamp).is_ok())
+    }));
     assert!(events.iter().any(|e| e["render_outcome"] == "hit"));
     assert!(!log.contains(&token), "events never contain bearer tokens");
 
@@ -352,4 +357,23 @@ fn api_smoke() {
     assert_eq!(request("/v1/brands", Some(&token)).0, 401);
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn startup_errors_include_a_readable_utc_timestamp() {
+    let root = std::env::temp_dir().join(format!("spinorama-missing-data-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let output = Command::new(env!("CARGO_BIN_EXE_spinorama-api"))
+        .arg("serve")
+        .env("SPINORAMA_API_FILES", &root)
+        .output()
+        .expect("run API");
+    assert!(!output.status.success());
+    let error = String::from_utf8(output.stderr).unwrap();
+    let timestamp = error.split_whitespace().next().expect("timestamp");
+    assert!(
+        chrono::DateTime::parse_from_rfc3339(timestamp).is_ok(),
+        "{error}"
+    );
+    assert!(error.contains("spinorama-api: Cannot find"), "{error}");
 }

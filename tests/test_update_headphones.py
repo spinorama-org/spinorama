@@ -26,7 +26,7 @@ class HeadphoneUpdateTests(unittest.TestCase):
                 "name = pathlib.Path(sys.argv[0]).name\n"
                 "with open(os.environ['HEADPHONE_TEST_LOG'], 'a') as output:\n"
                 "    output.write(json.dumps([name, *sys.argv[1:]]) + '\\n')\n"
-                "if name == os.environ.get('HEADPHONE_TEST_FAIL'):\n"
+                "if os.environ.get('HEADPHONE_TEST_FAIL') in [name, *sys.argv[1:]]:\n"
                 "    sys.exit(9)\n"
             )
             for path in [
@@ -115,8 +115,24 @@ class HeadphoneUpdateTests(unittest.TestCase):
         result, calls, _ = self.run_update()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(calls[0], ["make", "generate-build", "renderer-build"])
-        self.assertTrue(any("./scripts/generate_headphone_datas.py" in call for call in calls))
+        scrape = next(i for i, call in enumerate(calls) if "./scripts/scrape_asr_headphones.py" in call)
+        catalogue = next(i for i, call in enumerate(calls) if "./scripts/generate_headphone_datas.py" in call)
+        self.assertLess(scrape, catalogue)
+        self.assertIn("--rescrape-bad", calls[scrape])
         self.assertEqual(calls[-1], ["update_dev.sh"])
+
+    def test_selected_headphone_limits_scraping(self):
+        result, calls, _ = self.run_update(["--skip-build", "--skip-deploy", "--headphone", "Aune Audio AR9000"])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        scrape = next(call for call in calls if "./scripts/scrape_asr_headphones.py" in call)
+        self.assertEqual(scrape[scrape.index("--headphone") + 1], "Aune Audio AR9000")
+
+    def test_scraper_failure_stops_before_catalogue_and_deploy(self):
+        result, calls, locked = self.run_update(["--skip-build"], fail="./scripts/scrape_asr_headphones.py")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(any("./scripts/generate_headphone_datas.py" in call for call in calls))
+        self.assertFalse(any(call[0] in ("generate-peq-headphone", "update_dev.sh") for call in calls))
+        self.assertFalse(locked)
 
     def test_eq_failure_stops_before_graphs_and_deploy(self):
         result, calls, locked = self.run_update(

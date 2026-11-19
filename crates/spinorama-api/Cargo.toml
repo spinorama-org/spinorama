@@ -16,6 +16,7 @@ path = "src/main.rs"
 anyhow.workspace = true
 annotations_rust.workspace = true
 base64.workspace = true
+chrono.workspace = true
 fontdue.workspace = true
 hmac.workspace = true
 image.workspace = true

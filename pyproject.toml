@@ -33,6 +33,9 @@ package-dir = {"" = "src"}
 where = ["src"]
 exclude = []
 
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
 [tool.pyright]
 include = [".", "src", "tests"]
 ignore = ["book", "experimentals", "datas/measurements", "datas/eq", "datas/pictures"]

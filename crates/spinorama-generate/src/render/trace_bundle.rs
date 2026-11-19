@@ -31,6 +31,7 @@ struct BundleTrace {
     polygon: Option<Vec<[f64; 2]>>,
     opacity: f64,
     show_legend: bool,
+    phase: Option<Value>,
 }
 
 /// Encodes a figure as a v2 trace-bundle JSON string.
@@ -78,6 +79,14 @@ pub fn to_json_string(figure: &Figure) -> Result<String> {
             }),
             opacity: trace.opacity.unwrap_or(1.0),
             show_legend: trace.show_legend,
+            phase: trace.phase_variants.as_ref().map(|phase| {
+                json!({
+                    "freq": xs,
+                    "measured": phase.measured,
+                    "corrected": phase.corrected,
+                    "delay_seconds": phase.delay_seconds,
+                })
+            }),
         });
     }
     if traces_in.is_empty() {
@@ -127,7 +136,7 @@ pub fn to_json_string(figure: &Figure) -> Result<String> {
             };
             bytes.extend_from_slice(&quantized.to_le_bytes());
         }
-        traces.push(json!({
+        let mut item = json!({
             "name": trace.name,
             "color": trace.color,
             "dash": trace.dash,
@@ -136,7 +145,18 @@ pub fn to_json_string(figure: &Figure) -> Result<String> {
             "opacity": trace.opacity,
             "showlegend": trace.show_legend,
             "y_int16_b64": base64::engine::general_purpose::STANDARD.encode(&bytes),
-        }));
+        });
+        if let Some(phase) = &trace.phase {
+            item["phase"] = phase.clone();
+        }
+        if figure.name == "Group Delay" {
+            item["y_values"] = json!(
+                grid.iter()
+                    .map(|&frequency| interp_log_freq(&trace.x, &trace.y, frequency))
+                    .collect::<Vec<_>>()
+            );
+        }
+        traces.push(item);
     }
 
     Ok(serde_json::to_string(&json!({
@@ -148,7 +168,7 @@ pub fn to_json_string(figure: &Figure) -> Result<String> {
         "freq_max": freq_max,
         "y_min": y_min,
         "y_max": y_max,
-        "y_range": [-45.0, 5.0],
+        "y_range": if figure.name == "Group Delay" { figure.y_range.unwrap_or([-5.0, 5.0]) } else { [-45.0, 5.0] },
         "y2_range": figure.secondary_axis.as_ref().map_or([-10.0, 40.0], |axis| axis.range),
         "traces": traces,
         "annotation_requests": crate::figures::cea_overlays::requests(figure),

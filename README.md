@@ -127,3 +127,17 @@ as the private `src/graphextract` submodule. Recursive submodule initialization
 requires access to both private repositories. Extraction helpers and legacy
 modules are relative links into that submodule; they are not part of the public
 Spinorama Python distribution.
+
+### Test graph display options locally
+
+Generate the site and speaker graphs first (`make build-dev-full` and `make graphs`). Run `make graph-dev` and open a graph at `http://localhost:8888`. This serves the current graph preference scripts and routes graph rendering to a locally built API using `dist-private/speakers` and `dist-private/headphones`. Changes to those scripts take effect on reload; restart the server after changing Rust code. The local server allows 1,000 new graph renders per minute by default; set `GRAPH_DEV_RENDER_LIMIT` to change that limit.
+
+In another terminal, run `make test-graph-dev` to check that the real rendered image changes when switching colors and themes. The default test uses Moondrop MM3A; set `SPINORAMA_GRAPH_PATH` to another generated standalone graph page if needed. `DEV_PORT` selects a different port for both commands.
+
+To export pictures for one speaker without a browser, run:
+
+```sh
+make graph-variants SPEAKER="Moondrop MM3A"
+```
+
+Open `output/graph-variants/Moondrop MM3A/` to inspect the light and dark WebP files. The command includes available measurement and EQ versions for graphs supported by the on-demand renderer, including radar graphs, globes, 2D and 3D contours, EQ response graphs, histograms, and the combined EQ summary. Set `VERSION=asr` or `GRAPH="On Axis"` to narrow the output. Contours and globes use a colorscale in both palette variants.

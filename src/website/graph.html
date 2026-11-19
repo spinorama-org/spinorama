@@ -10,6 +10,7 @@
 
     <div class="graph">
       <img src="${graph | space2url}.webp" alt="${graph} graph for ${speaker}"
+           ${'data-phase-available' if graph == 'On Axis' and context.get('has_group_delay', False) else ''}
            width="1200" height="800" style="max-width:100%;height:auto" decoding="async">
     </div>
     <form id="graph-options" class="box" aria-label="Graph display options">
@@ -40,6 +41,7 @@
             <span class="select is-small">
               <select name="splrange">
                 <option value="">Auto</option>
+                <option value="20">20 dB</option>
                 <option value="30">30 dB</option>
                 <option value="40">40 dB</option>
                 <option value="50">50 dB</option>

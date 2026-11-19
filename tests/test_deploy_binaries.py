@@ -70,6 +70,7 @@ def run_deploy(deployment, target, status=0):
 def test_stages_the_workspace_crates_before_building(deployment):
     result, calls = run_deploy(deployment, "dev")
     assert result.returncode == 0, result.stdout + result.stderr
+    assert "supervisorctl restart spinorama-api" in result.stdout
     build = next(i for i, call in enumerate(calls) if call[0] == "cargo")
     assert any(
         call[0] == "rsync"
@@ -102,7 +103,7 @@ def test_dev_graph_data_refuses_public_or_relative_destinations(tmp_path, data_d
     assert result.returncode == 2
 
 
-def test_dev_graph_sync_copies_bundles_without_plotly_payloads(tmp_path):
+def test_dev_graph_sync_copies_bundles_and_contours_but_not_other_payloads(tmp_path):
     rsync = shutil.which("rsync")
     if rsync is None:
         pytest.skip("rsync is not installed")
@@ -114,11 +115,29 @@ def test_dev_graph_sync_copies_bundles_without_plotly_payloads(tmp_path):
     graph = root / "dist-private/speakers/Example Speaker/Lab/test"
     (graph / "traces").mkdir(parents=True)
     (graph / "traces/CEA2034.json").write_text('{"traces": []}')
+    (graph.parent.parent / "eq_compare.json").write_text('{"data": []}')
+    (graph.parent.parent / "spider.json").write_text('{"data": []}')
     (graph / "CEA2034.json").write_text('{"data": []}')
+    (graph / "SPL Horizontal Contour.json").write_text('{"data": []}')
+    (graph / "SPL Horizontal Contour 3D.json").write_text('{"data": []}')
+    (graph / "SPL Horizontal Radar.json").write_text('{"data": []}')
+    (graph / "SPL Horizontal Globe.json").write_text('{"data": []}')
+    filter_traces = graph.parent / "filters/traces"
+    filter_traces.mkdir(parents=True)
+    (filter_traces / "filters_eq_full.json").write_text('{"traces": []}')
+    (filter_traces.parent / "filters_on_hist_fullrange.json").write_text('{"data": []}')
+    (filter_traces.parent / "filters_auto_eq.json").write_text('{"data": []}')
+    headphone_graph = root / "dist-private/headphones/Example Headphone/ASR/asr"
+    (headphone_graph / "traces").mkdir(parents=True)
+    (headphone_graph / "traces/Frequency Response.json").write_text('{"traces": []}')
+    (headphone_graph / "Frequency Response.json").write_text('{"data": []}')
     assets = root / "dist/json"
     assets.mkdir(parents=True)
     (assets / "metadata.json").write_text('{"Example Speaker": {}}')
     (assets / "headphone.json").write_text("{}")
+    headphone = root / "datas/headphones/Example Headphone/asr"
+    headphone.mkdir(parents=True)
+    (headphone / "frequency_response.csv").write_text("frequency,spl\n100,80\n")
     private = tmp_path / "private-api"
     (private / "speakers").mkdir(parents=True)
     (private / "assets").mkdir()
@@ -152,7 +171,19 @@ def test_dev_graph_sync_copies_bundles_without_plotly_payloads(tmp_path):
     )
     assert result.returncode == 0, result.stdout + result.stderr
     assert (private / "speakers/Example Speaker/Lab/test/traces/CEA2034.json").is_file()
+    assert (private / "speakers/Example Speaker/eq_compare.json").is_file()
+    assert (private / "speakers/Example Speaker/spider.json").is_file()
     assert not (private / "speakers/Example Speaker/Lab/test/CEA2034.json").exists()
+    assert (private / "speakers/Example Speaker/Lab/test/SPL Horizontal Contour.json").is_file()
+    assert (private / "speakers/Example Speaker/Lab/test/SPL Horizontal Contour 3D.json").is_file()
+    assert (private / "speakers/Example Speaker/Lab/test/SPL Horizontal Radar.json").is_file()
+    assert (private / "speakers/Example Speaker/Lab/test/SPL Horizontal Globe.json").is_file()
+    assert (private / "speakers/Example Speaker/Lab/filters/traces/filters_eq_full.json").is_file()
+    assert (private / "speakers/Example Speaker/Lab/filters/filters_on_hist_fullrange.json").is_file()
+    assert (private / "speakers/Example Speaker/Lab/filters/filters_auto_eq.json").is_file()
+    assert (private / "headphones-graphs/Example Headphone/ASR/asr/traces/Frequency Response.json").is_file()
+    assert not (private / "headphones-graphs/Example Headphone/ASR/asr/Frequency Response.json").exists()
     assert (private / "assets/metadata.json").is_file()
     assert (private / "assets/headphone.json").is_file()
+    assert (private / "assets/headphones/Example Headphone/asr/frequency_response.csv").is_file()
     assert (run_dir / "spinorama-api-start.sh").is_file()

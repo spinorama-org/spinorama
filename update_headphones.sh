@@ -105,6 +105,11 @@ done
 
 echo "Updating headphones for $SITE_TARGET"
 if [ "$SKIP_CATALOGUE_REFRESH" -eq 0 ]; then
+    SCRAPE_SELECTION=()
+    if [ -n "$HEADPHONE" ]; then
+        SCRAPE_SELECTION=(--headphone "$HEADPHONE")
+    fi
+    "$THEPYTHON" ./scripts/scrape_asr_headphones.py --rescrape-bad ${SCRAPE_SELECTION[@]+"${SCRAPE_SELECTION[@]}"}
     "$THEPYTHON" ./scripts/generate_headphone_datas.py
 fi
 

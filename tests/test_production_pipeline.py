@@ -20,6 +20,27 @@ def executable(path, text):
     path.chmod(0o755)
 
 
+def test_dev_deploy_identifies_production_metadata_bundle_before_sync(tmp_path):
+    script = tmp_path / "scripts/update_dev.sh"
+    script.parent.mkdir()
+    shutil.copy2(ROOT / "scripts/update_dev.sh", script)
+    (tmp_path / "dist/js").mkdir(parents=True)
+    (tmp_path / "dist/index.html").write_text("dev page")
+    (tmp_path / "dist/js/meta-v1.min.js").write_text('const site="https://www.spinorama.org";')
+    result = subprocess.run(
+        [shutil.which("sh"), str(script)],
+        cwd=tmp_path,
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert result.returncode != 0
+    assert "dist/js/meta-v1.min.js" in result.stdout
+    assert "make build-dev-site" in result.stdout
+    assert "Sync" not in result.stdout
+
+
 @pytest.mark.parametrize(
     "failure", ["", "generate-headphone-graph", "generate-peq-headphone", "missing-eq"]
 )

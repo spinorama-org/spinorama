@@ -514,7 +514,7 @@ def plot_graph_group_delay(h_spl, params, valid_freq_range):
     freq = spl_h.Freq
     phase = spl_h["Phase On Axis"]
     unphase = np.unwrap(np.deg2rad(phase))
-    group_delay = -1000 * np.gradient(unphase, freq)
+    group_delay = -1000 * np.gradient(unphase, freq) / (2 * np.pi)
     fig_group_delay.add_trace(
         go.Scatter(
             x=freq,
@@ -522,9 +522,11 @@ def plot_graph_group_delay(h_spl, params, valid_freq_range):
             name="Group Delay (ms)",
         )
     )
-    gd_max = int(np.max(group_delay)) // 10 * 10
+    finite_delay = group_delay[np.isfinite(group_delay)]
+    gd_min = min(-5, int(np.floor(np.min(finite_delay) / 5) * 5)) if finite_delay.size else -5
+    gd_max = max(5, int(np.ceil(np.max(finite_delay) / 5) * 5)) if finite_delay.size else 5
     fig_group_delay.update_xaxes(generate_xaxis())
-    fig_group_delay.update_yaxes(generate_yaxis_gd(-5, gd_max, 5))
+    fig_group_delay.update_yaxes(generate_yaxis_gd(gd_min, gd_max, 5))
     fig_group_delay.update_layout(common_layout(params))
     fig_group_delay.update_traces(mode="lines")
     fig_group_delay.add_traces(

@@ -24,13 +24,14 @@ WORKSPACE_MANIFEST := Cargo.toml
 
 DEV_HOST ?= 127.0.0.1
 DEV_PORT ?= 8888
+GRAPH_DEV_RENDER_LIMIT ?= 1000
 DEV_URL ?= http://localhost:$(DEV_PORT)
 SPEAKER ?=
 export PYTHONPATH := .:./src:./src/spinorama:./src/website:./scripts
 PYTHON_LINT_PATHS ?= src scripts tests
 
 .PHONY: help setup install install-dev install-js rust rust-build rust-python rust-check rust-fmt \
-	rust-clippy build build-dev build-dev-full build-dev-site rebuild serve dev run \
+	rust-clippy build build-dev build-dev-full build-dev-site rebuild serve graph-dev test-graph-dev graph-variants dev run \
 	test test-rust test-python test-js test-dev test-annotations test-annotations-rust lint lint-python \
 	lint-python-strict check annotations clean generate-check generate-fmt generate-clippy \
 	generate-test generate-build renderer-build graphs images check-meta check-meta-files check-public-dist \
@@ -186,7 +187,21 @@ serve: ## Serve dist with CORS and disabled caching on DEV_HOST:DEV_PORT.
 	@echo "Serving $(CURDIR)/dist at $(DEV_URL)"
 	@cd dist && $(PYTHON) $(CURDIR)/scripts/debug_server.py --ip=$(DEV_HOST) --port=$(DEV_PORT)
 
-dev: build-dev serve ## Build local assets and start the development server.
+graph-dev: ## Serve existing graphs with the local API and live graph preference scripts.
+	$(CARGO) build --release -p spinorama-api
+	@test -d dist-private/speakers || { echo "Graph traces missing; run make graphs first"; exit 1; }
+	@cd dist && SPINORAMA_COMPARE_MAX_RENDERS_PER_MIN=$(GRAPH_DEV_RENDER_LIMIT) $(PYTHON) $(CURDIR)/scripts/debug_server.py --ip=$(DEV_HOST) --port=$(DEV_PORT) --graph-api=$(abspath $(or $(CARGO_TARGET_DIR),$(CURDIR)/target))/release/spinorama-api
+
+graph-variants: ## Generate four theme/color pictures per graph for SPEAKER.
+	@test -n "$(SPEAKER)" || { echo 'Set SPEAKER, e.g. make graph-variants SPEAKER="Moondrop MM3A"'; exit 1; }
+	$(MAKE) graphs SPEAKER="$(SPEAKER)" VERSION="$(VERSION)"
+	$(CARGO) build --release -p spinorama-api
+	"$(abspath $(or $(CARGO_TARGET_DIR),$(CURDIR)/target))/release/spinorama-api" graph-variants "$(SPEAKER)" $(if $(strip $(VERSION)),--version "$(VERSION)") $(if $(strip $(GRAPH)),--graph "$(GRAPH)")
+
+test-graph-dev: ## Check real graph preference images against a running graph-dev server.
+	SPINORAMA_GRAPH_URL=$(DEV_URL) node scripts/check_graph_preferences.mjs
+
+dev: build-dev graph-dev ## Build local assets and start the graph-enabled development server.
 
 run: dev ## Alias for the local build-and-run workflow.
 

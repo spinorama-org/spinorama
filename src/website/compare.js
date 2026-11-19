@@ -12,10 +12,13 @@ import {
     assignOptions,
     getAllSpeakers,
     constructSpeakerImageUrl,
+    constructPreferredSpeakerImageUrl,
     constructCompareUrl,
     isCompareOverlayMeasurement,
 } from './download.js';
 import { knownMeasurements } from './plot-labels.js';
+import { loadComparisonImage, loadPreferredSingleImage } from './comparison_images.js';
+import { applyPlotLayout } from './graph_preferences.js';
 
 function updateVersion(metaSpeakers, speaker, selector, origin, version) {
     const versions = Object.keys(metaSpeakers[speaker].measurements);
@@ -46,7 +49,7 @@ function updateOriginAndVersion(metaSpeakers, speaker, originSelector, versionSe
 
 function makeImage(src, alt) {
     const img = document.createElement('img');
-    img.src = src;
+    if (src) img.src = src;
     img.alt = alt;
     img.loading = 'lazy';
     img.decoding = 'async';
@@ -62,6 +65,8 @@ getMetadata()
         const urlParams = new URLSearchParams(window.location.search);
 
         const root = document.querySelector('[data-num="0"]');
+        applyPlotLayout();
+        const plotZone = root.querySelector('#plotZone');
         const plotError = root.querySelector('#plotError');
         const containers = [root.querySelector('#plot0'), root.querySelector('#plot1'), root.querySelector('#plot2')];
         const form = root.querySelector('#plotForm');
@@ -88,6 +93,7 @@ getMetadata()
 
         function clearPlots() {
             plotError.style.display = 'none';
+            plotZone.classList.remove('graph-grid--compare-pair');
             for (const c of containers) {
                 c.style.display = 'none';
                 c.replaceChildren();
@@ -96,23 +102,22 @@ getMetadata()
 
         function showSideBySide(measurement, sides) {
             clearPlots();
+            plotZone.classList.add('graph-grid--compare-pair');
             sides.forEach((s, i) => {
                 containers[i].style.display = 'block';
-                containers[i].appendChild(
-                    makeImage(
-                        constructSpeakerImageUrl(metaSpeakers, measurement, s.speaker, s.origin, s.version),
-                        `${measurement} for ${s.speaker}`
-                    )
-                );
+                const img = makeImage(constructSpeakerImageUrl(metaSpeakers, measurement, s.speaker, s.origin, s.version), `${measurement} for ${s.speaker}`);
+                containers[i].appendChild(img);
+                const width = window.innerWidth * (window.devicePixelRatio || 1) > 1100 ? 1400 : 900;
+                loadPreferredSingleImage(img, constructPreferredSpeakerImageUrl(metaSpeakers, measurement, s.speaker, s.origin, s.version, width));
             });
         }
 
-        function showComparison() {
+        function showComparison(updateHistory = true) {
             const measurement = graphsSelector.value;
             const sides = [side(0), side(1)];
             document.title = `Spinorama: compare ${measurement} graphs for speakers ${sides[0].speaker} v.s. ${sides[1].speaker}`;
             urlParams.set('measurement', measurement);
-            window.history.pushState({ page: 1 }, 'Compare speakers', urlCompare + urlParams.toString());
+            if (updateHistory) window.history.pushState({ page: 1 }, 'Compare speakers', urlCompare + urlParams.toString());
             if (!isCompareOverlayMeasurement(measurement)) {
                 showSideBySide(measurement, sides);
                 return;
@@ -121,11 +126,12 @@ getMetadata()
             containers[0].style.display = 'block';
             const width = window.innerWidth * (window.devicePixelRatio || 1) > 1100 ? 1400 : 900;
             const img = makeImage(
-                constructCompareUrl(metaSpeakers, measurement, sides[0], sides[1], width),
+                null,
                 `${measurement} comparison: ${sides[0].speaker} vs ${sides[1].speaker}`
             );
-            img.addEventListener('error', () => showSideBySide(measurement, sides), { once: true });
             containers[0].appendChild(img);
+            loadComparisonImage(img, constructCompareUrl(metaSpeakers, measurement, sides[0], sides[1], width),
+                () => showSideBySide(measurement, sides));
         }
 
         let debounce = null;
@@ -210,6 +216,7 @@ getMetadata()
             else if (event.key === 'g' || event.key === 'c' || event.key === '3') graphsSelector.focus();
         });
 
+        window.addEventListener('spinorama-config-change', () => { applyPlotLayout(); showComparison(false); });
         showComparison();
     })
     .catch((err) => console.log(err.message));

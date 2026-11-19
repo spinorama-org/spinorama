@@ -257,6 +257,50 @@
   background: var(--md3-surface-container-low);
 }
 
+.palette-previews {
+  display: grid;
+  gap: 0.25rem;
+  max-width: 28rem;
+  margin-top: 0.5rem;
+}
+
+.palette-preview {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.35rem 0.5rem;
+  color: var(--md3-on-surface);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--md3-shape-extra-small);
+  text-align: left;
+  cursor: pointer;
+}
+
+.palette-preview:hover,
+.palette-preview[aria-pressed="true"] {
+  background: var(--md3-surface-container-high);
+  border-color: var(--md3-outline);
+}
+
+.palette-preview:focus-visible {
+  outline: 2px solid var(--md3-primary);
+  outline-offset: 2px;
+}
+
+.palette-preview__colors {
+  display: flex;
+  width: min(60%, 15rem);
+  height: 1.1rem;
+  overflow: hidden;
+  border-radius: 2px;
+}
+
+.palette-preview__colors span {
+  flex: 1 1 0;
+}
+
 [data-theme="dark"] .custom-card {
   background: var(--md3-surface-container);
 }
@@ -310,19 +354,30 @@
   grid-template-columns: repeat(4, 1fr);
 }
 
-/* Pairs grid (ref-vs-eq): always shows 2 subgraphs per "logical column" so the
-   user's column count multiplies by 2. cols=1 → 2 subgraphs, cols=2 → 4, cols=4 → 8. */
+/* A logical column contains one reference/EQ pair. */
 .graph-grid--pairs {
-  grid-template-columns: repeat(2, 1fr);
+  grid-template-columns: 1fr;
 }
 
 [data-graph-cols="2"] .graph-grid--pairs {
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(2, 1fr);
 }
 
 [data-graph-cols="4"] .graph-grid--pairs {
-  grid-template-columns: repeat(8, 1fr);
+  grid-template-columns: repeat(4, 1fr);
 }
+
+.graph-pair, .graph-grid--compare-pair, .graph-similar-pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.75rem;
+}
+
+.graph-similar-pair { grid-template-columns: 1fr; }
+[data-plot-layout="horizontal"] .graph-similar-pair { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+[data-plot-layout="vertical"] .graph-pair,
+[data-plot-layout="vertical"] .graph-grid--compare-pair { grid-template-columns: 1fr; }
+.graph-pair[hidden], .graph-cell[hidden] { display: none; }
 
 /* On narrow screens, cap to 2 columns max */
 @media (max-width: 1024px) {
@@ -330,7 +385,7 @@
     grid-template-columns: repeat(2, 1fr);
   }
   [data-graph-cols="4"] .graph-grid--pairs {
-    grid-template-columns: repeat(4, 1fr);
+    grid-template-columns: repeat(2, 1fr);
   }
 }
 
@@ -339,9 +394,11 @@
   [data-graph-cols="4"] .graph-grid:not(.graph-grid--single) {
     grid-template-columns: 1fr;
   }
+  .graph-pair, .graph-grid--compare-pair,
+  [data-plot-layout="horizontal"] .graph-similar-pair { grid-template-columns: 1fr; }
 }
 
-.graph-grid > .graph-cell {
+.graph-grid > .graph-cell, .graph-pair > .graph-cell {
   min-width: 0;
   overflow: hidden;
 }

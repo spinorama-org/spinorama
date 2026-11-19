@@ -65,8 +65,10 @@ fn phase_bundle_preserves_degree_range_and_connects_wraps() {
         .decode(bundle["traces"][1]["y_int16_b64"].as_str().unwrap())
         .unwrap();
     let values: Vec<_> = raw
-        .chunks_exact(2)
-        .map(|b| i16::from_le_bytes([b[0], b[1]]))
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|b| i16::from_le_bytes(*b))
         .collect();
     assert!(values.iter().all(|&value| value != i16::MIN));
     assert_eq!(values[0], -17000);

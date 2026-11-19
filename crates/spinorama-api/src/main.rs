@@ -34,6 +34,17 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use anyhow::{Context, Result, bail};
 use serde_json::{Map, Value};
 
+fn utc_timestamp(time: SystemTime) -> String {
+    chrono::DateTime::<chrono::Utc>::from(time).to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+}
+
+fn log_line(message: std::fmt::Arguments<'_>) {
+    eprintln!(
+        "{} spinorama-api: {message}",
+        utc_timestamp(SystemTime::now())
+    );
+}
+
 const SOFTWARE_VERSION: &str = "v1.0";
 
 /// Private API data root used when `SPINORAMA_API_FILES` is unset.
@@ -190,6 +201,7 @@ struct State {
     speakers: Store,
     headphones: Store,
     spin_files: PathBuf,
+    headphone_graph_files: PathBuf,
     headphone_files: PathBuf,
     origins: Vec<String>,
     /// Public demo set: a fixed sample of ASR speakers (see
@@ -328,10 +340,10 @@ fn load_state() -> Result<State> {
     let headphones = if headphone_path.is_file() {
         Store::load(&headphone_path)?
     } else {
-        eprintln!(
-            "spinorama-api: cannot find {}, headphone endpoints disabled",
+        log_line(format_args!(
+            "cannot find {}, headphone endpoints disabled",
             headphone_path.display()
-        );
+        ));
         Store::empty()
     };
     let mut origins: Vec<String> = Vec::new();
@@ -357,6 +369,9 @@ fn load_state() -> Result<State> {
         speakers,
         headphones,
         spin_files,
+        headphone_graph_files: env_path("SPINORAMA_HEADPHONE_GRAPH_FILES", || {
+            api_files.join("headphones-graphs")
+        }),
         headphone_files: api_files.join("assets/headphones"),
         origins,
         demo_speakers,
@@ -519,7 +534,7 @@ fn authenticate(request: &Request) -> std::result::Result<(String, String), Resp
         Ok(Some(account)) => Ok(account),
         Ok(None) => Err(Response::unauthorized()),
         Err(error) => {
-            eprintln!("spinorama-api: key lookup failed: {error:#}");
+            log_line(format_args!("key lookup failed: {error:#}"));
             Err(Response::unavailable())
         }
     }
@@ -821,7 +836,16 @@ fn route(state: &State, request: &mut Request) -> Response {
         || is_graph
     {
         let result = if is_graph {
-            compare::serve_graph(&state.spin_files, &state.compare, &request.query)
+            let root = if request
+                .query
+                .get("kind")
+                .is_some_and(|kind| kind == "headphone")
+            {
+                &state.headphone_graph_files
+            } else {
+                &state.spin_files
+            };
+            compare::serve_graph(root, &state.compare, &request.query)
         } else {
             compare::serve(&state.spin_files, &state.compare, &request.query)
         };
@@ -1373,6 +1397,7 @@ fn handle_stream<S: Read + Write + TryCloneStream>(state: &State, stream: S) {
                 "{}",
                 serde_json::json!({
                     "event": "http.request.completed", "timestamp_unix_ms": timestamp.as_millis(),
+                    "timestamp_utc": utc_timestamp(UNIX_EPOCH + timestamp),
                     "request_id": request_id, "method": request.method,
                     "resource": request.segments.join("/").chars().take(512).collect::<String>(),
                     "status": response.status, "duration_ms": started.elapsed().as_millis(),
@@ -1388,7 +1413,7 @@ fn handle_stream<S: Read + Write + TryCloneStream>(state: &State, stream: S) {
                 "{}",
                 serde_json::json!({
                     "event": "http.request.rejected", "status": 400,
-                    "timestamp_unix_ms": timestamp.as_millis(), "request_id": local_id,
+                    "timestamp_unix_ms": timestamp.as_millis(), "timestamp_utc": utc_timestamp(UNIX_EPOCH + timestamp), "request_id": local_id,
                     "duration_ms": started.elapsed().as_millis(), "resource": null,
                     "key_id": null, "render_outcome": null,
                 })
@@ -1494,13 +1519,13 @@ fn serve(state: Arc<State>) -> Result<()> {
             let listener = std::os::unix::net::UnixListener::bind(path)
                 .with_context(|| format!("binding unix:{}", path.display()))?;
             std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o660))?;
-            eprintln!("spinorama-api: listening on unix:{}", path.display());
+            log_line(format_args!("listening on unix:{}", path.display()));
             for stream in listener.incoming() {
                 match stream {
                     Ok(stream) => {
                         spawn_connection(&state, &active, stream);
                     }
-                    Err(error) => eprintln!("spinorama-api: accept failed: {error}"),
+                    Err(error) => log_line(format_args!("accept failed: {error}")),
                 }
             }
             return Ok(());
@@ -1513,13 +1538,13 @@ fn serve(state: Arc<State>) -> Result<()> {
     if !listener.local_addr()?.ip().is_loopback() {
         bail!("TCP backend must use a loopback address");
     }
-    eprintln!("spinorama-api: listening on tcp:{address}");
+    log_line(format_args!("listening on tcp:{address}"));
     for stream in listener.incoming() {
         match stream {
             Ok(stream) => {
                 spawn_connection(&state, &active, stream);
             }
-            Err(error) => eprintln!("spinorama-api: accept failed: {error}"),
+            Err(error) => log_line(format_args!("accept failed: {error}")),
         }
     }
     Ok(())
@@ -1527,6 +1552,36 @@ fn serve(state: Arc<State>) -> Result<()> {
 
 fn main() -> std::process::ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("graph-variants") {
+        let run = || -> Result<()> {
+            let speaker = args.get(1).context("usage: spinorama-api graph-variants SPEAKER [--version VERSION] [--graph NAME] [--output DIR] [--spin-files DIR]")?;
+            let mut output = PathBuf::from("output/graph-variants");
+            let mut spin_files = PathBuf::from("dist-private/speakers");
+            let (mut version, mut graph) = (None, None);
+            let mut it = args.iter().skip(2);
+            while let Some(flag) = it.next() {
+                let value = it.next().with_context(|| format!("{flag} needs a value"))?;
+                match flag.as_str() {
+                    "--version" => version = Some(value.as_str()),
+                    "--graph" => graph = Some(value.as_str()),
+                    "--output" => output = PathBuf::from(value),
+                    "--spin-files" => spin_files = PathBuf::from(value),
+                    _ => bail!("unknown option: {flag}"),
+                }
+            }
+            let count =
+                compare::export_graph_variants(&spin_files, &output, speaker, version, graph)?;
+            println!("Generated {count} pictures in {}", output.display());
+            Ok(())
+        };
+        return match run() {
+            Ok(()) => std::process::ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("{error:#}");
+                std::process::ExitCode::FAILURE
+            }
+        };
+    }
     if args.first().map(String::as_str) == Some("keys") {
         return match keys::cli(&args[1..]) {
             Ok(output) => {
@@ -1541,18 +1596,18 @@ fn main() -> std::process::ExitCode {
     }
     let run = || -> Result<()> {
         let state = Arc::new(load_state()?);
-        eprintln!(
-            "spinorama-api: {} speakers, {} headphones, {} demo speakers",
+        log_line(format_args!(
+            "{} speakers, {} headphones, {} demo speakers",
             state.speakers.names.len(),
             state.headphones.names.len(),
             state.demo_speakers.len()
-        );
+        ));
         serve(state)
     };
     match run() {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("spinorama-api: {error:#}");
+            log_line(format_args!("{error:#}"));
             std::process::ExitCode::FAILURE
         }
     }

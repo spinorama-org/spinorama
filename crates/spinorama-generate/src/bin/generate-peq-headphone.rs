@@ -15,6 +15,7 @@
 
 // Rust guideline compliant 2026-10-09
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -30,6 +31,7 @@ use rayon::prelude::*;
 use spinorama_generate::filters::apo::parse_apo;
 use spinorama_generate::filters::biquad::apply_peq;
 use spinorama_generate::headphone_meta::{Json, load_catalogue};
+use spinorama_generate::loaders::curves::parse_headphone_csv;
 
 #[global_allocator]
 static GLOBAL: MiMalloc = MiMalloc;
@@ -215,7 +217,18 @@ fn run_one(
     }
     let target = read_curve_from_csv(&target_path.to_path_buf())
         .map_err(|e| anyhow::anyhow!("reading target {}: {e}", target_path.display()))?;
-    let response = read_curve_from_csv(&curve.to_path_buf())
+    let text = std::fs::read_to_string(curve)
+        .with_context(|| format!("reading curve {}", curve.display()))?;
+    let (frequencies, levels) =
+        parse_headphone_csv(&text).with_context(|| format!("parsing curve {}", curve.display()))?;
+    let mut normalized = tempfile::Builder::new().suffix(".csv").tempfile()?;
+    writeln!(normalized, "frequency,spl")?;
+    for (frequency, level) in frequencies.iter().zip(&levels) {
+        writeln!(normalized, "{frequency},{level}")?;
+    }
+    normalized.flush()?;
+    let normalized_path = normalized.path().to_path_buf();
+    let response = read_curve_from_csv(&normalized_path)
         .map_err(|e| anyhow::anyhow!("reading curve {}: {e}", curve.display()))?;
 
     let pre_score = headphone_score(&response, &target, None);
@@ -240,7 +253,7 @@ fn run_one(
         let params = config_for(args, loss);
         let result = optimize_headphone::<
             fn(&autoeq_workflow::ProgressUpdate) -> autoeq_workflow::de::CallbackAction,
-        >(&curve.to_path_buf(), &target, &params, None, None)
+        >(&normalized_path, &target, &params, None, None)
         .map_err(|e| anyhow::anyhow!("optimizing {name} ({label}): {e}"))?;
         let peq: Peq = result.biquads.iter().map(|b| (1.0, b.clone())).collect();
         if loss == LossType::HeadphoneScore {
@@ -320,7 +333,20 @@ fn run_batch(args: &Args) -> Result<()> {
         .map(|e| e.path())
         .filter(|p| p.is_dir())
         .collect();
+    for (name, _) in &catalogue {
+        let relative = Path::new(name);
+        if relative
+            .components()
+            .all(|part| matches!(part, std::path::Component::Normal(_)))
+        {
+            let dir = args.headphones_root.join(relative);
+            if dir.is_dir() {
+                names.push(dir);
+            }
+        }
+    }
     names.sort();
+    names.dedup();
     let (mut done, mut skipped, mut failed) = (0usize, 0usize, 0usize);
     // Build the work list serially: skips are cheap and ordered.
     struct Job {
@@ -331,7 +357,12 @@ fn run_batch(args: &Args) -> Result<()> {
     }
     let mut work: Vec<Job> = Vec::new();
     for dir in names {
-        let Some(name) = dir.file_name().and_then(|n| n.to_str()).map(str::to_owned) else {
+        let Some(name) = dir
+            .strip_prefix(&args.headphones_root)
+            .ok()
+            .and_then(Path::to_str)
+            .map(str::to_owned)
+        else {
             continue;
         };
         if args.only.as_deref().is_some_and(|only| only != name) {

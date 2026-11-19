@@ -44,6 +44,7 @@
             const current = localStorage.getItem(STORAGE_KEY);
             if (current === 'system') {
                 applyTheme('system');
+                window.dispatchEvent(new CustomEvent('spinorama-config-change'));
             }
         });
 
@@ -159,6 +160,7 @@
             });
         }
         updateGraphColors();
+        window.addEventListener('spinorama-graph-colors-change', updateGraphColors);
         document.querySelectorAll('.graph-color-btn').forEach(btn => btn.addEventListener('click', () => {
             localStorage.setItem('spinorama-graph-colors', btn.dataset.graphColors);
             updateGraphColors();

@@ -30,9 +30,57 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 mod annotations;
+mod contour;
+mod histogram;
+mod radar;
+mod spider;
+mod summary;
 
 /// Cache namespace; bump when the rendered picture changes shape.
-pub(crate) const COMPARE_CACHE_VERSION: &str = "compare-v12-cea-overlays";
+pub(crate) const COMPARE_CACHE_VERSION: &str = "compare-v35-markers-klippel";
+
+const CONTOUR_MEASUREMENTS: [&str; 8] = [
+    "SPL Horizontal Contour",
+    "SPL Horizontal Contour Normalized",
+    "SPL Vertical Contour",
+    "SPL Vertical Contour Normalized",
+    "SPL Horizontal Contour 3D",
+    "SPL Horizontal Contour Normalized 3D",
+    "SPL Vertical Contour 3D",
+    "SPL Vertical Contour Normalized 3D",
+];
+const RADAR_MEASUREMENTS: [&str; 2] = ["SPL Horizontal Radar", "SPL Vertical Radar"];
+const HEADPHONE_MEASUREMENTS: [&str; 3] = [
+    "Frequency Response",
+    "Frequency Response Compensated",
+    "Target Deviation",
+];
+const FILTER_MEASUREMENTS: [&str; 10] = [
+    "filters_eq",
+    "filters_eq_full",
+    "filters_spin_noeq",
+    "filters_spin_auto",
+    "filters_on_noeq",
+    "filters_on_auto",
+    "filters_lw_noeq",
+    "filters_lw_auto",
+    "filters_pir_noeq",
+    "filters_pir_auto",
+];
+const FILTER_HISTOGRAMS: [&str; 6] = [
+    "filters_on_hist_fullrange",
+    "filters_on_hist_midrange",
+    "filters_lw_hist_fullrange",
+    "filters_lw_hist_midrange",
+    "filters_pir_hist_fullrange",
+    "filters_pir_hist_midrange",
+];
+const GLOBE_MEASUREMENTS: [&str; 4] = [
+    "SPL Horizontal Globe",
+    "SPL Vertical Globe",
+    "SPL Horizontal Globe Normalized",
+    "SPL Vertical Globe Normalized",
+];
 
 /// Measurements the comparison view may overlay (Python whitelist).
 pub(crate) const ALLOWED_MEASUREMENTS: [&str; 14] = [
@@ -78,6 +126,263 @@ const GRID: Rgb<u8> = Rgb([205, 205, 205]);
 const TEXT: Rgb<u8> = Rgb([35, 35, 35]);
 const AXIS: Rgb<u8> = Rgb([120, 120, 120]);
 
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum FontFamily {
+    #[default]
+    Default,
+    Arial,
+    Helvetica,
+    Georgia,
+    Times,
+    Courier,
+}
+
+impl FontFamily {
+    fn parse(value: Option<&String>) -> Self {
+        match value.map(String::as_str) {
+            Some("arial") => Self::Arial,
+            Some("helvetica") => Self::Helvetica,
+            Some("georgia") => Self::Georgia,
+            Some("times") => Self::Times,
+            Some("courier") => Self::Courier,
+            _ => Self::Default,
+        }
+    }
+}
+
+fn parse_font_color(value: Option<&String>) -> Option<Rgb<u8>> {
+    let hex = value?.strip_prefix('#')?;
+    if hex.len() != 6 || !hex.is_ascii() {
+        return None;
+    }
+    Some(Rgb([
+        u8::from_str_radix(&hex[0..2], 16).ok()?,
+        u8::from_str_radix(&hex[2..4], 16).ok()?,
+        u8::from_str_radix(&hex[4..6], 16).ok()?,
+    ]))
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum LegendPosition {
+    #[default]
+    Default,
+    Top,
+    Right,
+    Bottom,
+    Left,
+}
+
+impl LegendPosition {
+    fn parse(value: Option<&String>) -> Self {
+        match value.map(String::as_str) {
+            Some("top") => Self::Top,
+            Some("right") => Self::Right,
+            Some("bottom") => Self::Bottom,
+            Some("left") => Self::Left,
+            _ => Self::Default,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum LegendLabel {
+    #[default]
+    Default,
+    Short,
+    Long,
+}
+
+impl LegendLabel {
+    fn parse(value: Option<&String>) -> Self {
+        match value.map(String::as_str) {
+            Some("short") => Self::Short,
+            Some("long") => Self::Long,
+            _ => Self::Default,
+        }
+    }
+
+    fn format(self, name: &str) -> &str {
+        const LABELS: &[(&str, &str)] = &[
+            ("Linear Regression", "Reg"),
+            ("Band ±1.5dB", "±1.5dB"),
+            ("Band ±3dB", "±3dB"),
+            ("Estimated In-Room Response", "PIR"),
+            ("On Axis", "ON"),
+            ("Listening Window", "LW"),
+            ("Early Reflections", "ER"),
+            ("Sound Power", "SP"),
+            ("Early Reflections DI", "ERDI"),
+            ("Sound Power DI", "SPDI"),
+            ("Ceiling Bounce", "CB"),
+            ("Floor Bounce", "FB"),
+            ("Front Wall Bounce", "FWB"),
+            ("Rear Wall Bounce", "RWB"),
+            ("Side Wall Bounce", "SWB"),
+            ("Ceiling Reflection", "CR"),
+            ("Floor Reflection", "FR"),
+            ("Front", "F"),
+            ("Rear", "R"),
+            ("Side", "S"),
+            ("Total Early Reflection", "TER"),
+            ("Total Horizontal Reflection", "THR"),
+            ("Total Vertical Reflection", "TVR"),
+        ];
+        match self {
+            Self::Default => name,
+            Self::Short => LABELS
+                .iter()
+                .find(|(long, _)| *long == name)
+                .map_or(name, |(_, short)| short),
+            Self::Long => LABELS
+                .iter()
+                .find(|(_, short)| *short == name)
+                .map_or(name, |(long, _)| long),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum Palette {
+    #[default]
+    Default,
+    Klippel,
+    Vibrant,
+    Pastel,
+    Dark,
+    Monochrome,
+}
+
+impl Palette {
+    fn parse(value: Option<&String>) -> Self {
+        match value.map(String::as_str) {
+            Some("klippel") => Self::Klippel,
+            Some("vibrant") => Self::Vibrant,
+            Some("pastel") => Self::Pastel,
+            Some("dark") => Self::Dark,
+            Some("monochrome") => Self::Monochrome,
+            _ => Self::Default,
+        }
+    }
+
+    fn colors(self) -> Option<Vec<Rgb<u8>>> {
+        let values: &[[u8; 3]] = match self {
+            Self::Default => return None,
+            Self::Klippel => &[
+                [92, 119, 165],
+                [220, 132, 42],
+                [200, 88, 87],
+                [137, 181, 177],
+                [113, 161, 82],
+                [186, 176, 172],
+                [225, 87, 89],
+                [176, 122, 161],
+                [118, 183, 178],
+                [255, 157, 167],
+            ],
+            Self::Vibrant => &[
+                [217, 64, 64],
+                [0, 135, 135],
+                [31, 119, 180],
+                [43, 140, 76],
+                [202, 139, 0],
+                [160, 68, 168],
+                [0, 140, 112],
+                [195, 94, 21],
+            ],
+            Self::Pastel => &[
+                [190, 85, 105],
+                [178, 115, 47],
+                [105, 137, 55],
+                [56, 141, 104],
+                [85, 125, 185],
+                [134, 112, 180],
+                [171, 96, 145],
+                [155, 116, 74],
+            ],
+            Self::Dark => &[
+                [78, 88, 160],
+                [172, 71, 57],
+                [26, 125, 76],
+                [153, 108, 20],
+                [127, 72, 132],
+                [65, 90, 130],
+                [159, 69, 34],
+                [59, 120, 126],
+            ],
+            Self::Monochrome => &[
+                [35, 43, 55],
+                [65, 74, 86],
+                [95, 103, 113],
+                [118, 126, 132],
+                [145, 151, 154],
+                [75, 80, 85],
+                [105, 110, 115],
+                [130, 135, 140],
+            ],
+        };
+        Some(values.iter().copied().map(Rgb).collect())
+    }
+}
+
+fn klippel_index(name: &str) -> Option<usize> {
+    let name = name.trim().trim_start_matches('-');
+    const NAMES: &[(&str, usize)] = &[
+        ("Linear Regression", 0),
+        ("Band ±1.5dB", 1),
+        ("Band ±3dB", 1),
+        ("Estimated In-Room Response", 0),
+        ("On Axis", 0),
+        ("Listening Window", 1),
+        ("Early Reflections", 2),
+        ("Sound Power", 3),
+        ("Early Reflections DI", 4),
+        ("Sound Power DI", 5),
+        ("Ceiling Bounce", 1),
+        ("Floor Bounce", 2),
+        ("Front Wall Bounce", 3),
+        ("Rear Wall Bounce", 4),
+        ("Side Wall Bounce", 5),
+        ("Ceiling Reflection", 1),
+        ("Floor Reflection", 2),
+        ("Front", 1),
+        ("Rear", 2),
+        ("Side", 3),
+        ("Total Early Reflection", 7),
+        ("Total Horizontal Reflection", 8),
+        ("Total Vertical Reflection", 9),
+        ("10°", 1),
+        ("20°", 2),
+        ("30°", 3),
+        ("40°", 4),
+        ("50°", 5),
+        ("60°", 6),
+        ("70°", 7),
+        ("500 Hz", 1),
+        ("1000 Hz", 2),
+        ("2000 Hz", 3),
+        ("10000 Hz", 4),
+        ("15000 Hz", 5),
+        ("100 Hz", 0),
+        ("125 Hz", 1),
+        ("160 Hz", 2),
+        ("200 Hz", 3),
+        ("250 Hz", 4),
+        ("315 Hz", 5),
+        ("400 Hz", 6),
+        ("1600 Hz", 8),
+        ("2500 Hz", 0),
+        ("3150 Hz", 1),
+        ("4000 Hz", 2),
+        ("5000 Hz", 3),
+        ("6000 Hz", 4),
+        ("8000 Hz", 5),
+    ];
+    NAMES
+        .iter()
+        .find(|(key, _)| key.eq_ignore_ascii_case(name))
+        .map(|(_, index)| *index)
+}
+
 /// Display options for a rendered graph picture, supplied as query
 /// parameters (`trend`, `zones`, `grid`, `legend`, `smooth`,
 /// `splrange`). Mirrors the old client-side plot configuration.
@@ -85,11 +390,28 @@ const AXIS: Rgb<u8> = Rgb([120, 120, 120]);
 pub(crate) struct RenderOptions {
     pub dark: bool,
     pub colorful: bool,
+    markers: bool,
+    palette: Palette,
+    contour_scale: contour::ColorScale,
+    colorbar: bool,
+    colorbar_thickness: u16,
+    colorbar_length: u16,
+    phase: bool,
+    group_delay: bool,
+    phase_wrap: bool,
+    phase_remove_delay: bool,
     pub trend: bool,
     pub zones: bool,
     pub annotations: bool,
     pub grid: bool,
     pub legend: bool,
+    legend_position: LegendPosition,
+    legend_label: LegendLabel,
+    legend_offset: [f64; 2],
+    pub font_delta: i8,
+    font_family: FontFamily,
+    font_color: Option<Rgb<u8>>,
+    pub margins: [u16; 4],
     /// Octave smoothing width (0 = off), applied in log-frequency.
     pub smooth_oct: f64,
     /// Force the primary Y axis to span this many dB.
@@ -101,11 +423,28 @@ impl Default for RenderOptions {
         Self {
             dark: false,
             colorful: false,
+            markers: true,
+            palette: Palette::Default,
+            contour_scale: contour::ColorScale::Default,
+            colorbar: true,
+            colorbar_thickness: 0,
+            colorbar_length: 0,
+            phase: true,
+            group_delay: true,
+            phase_wrap: true,
+            phase_remove_delay: true,
             trend: true,
             zones: false,
             annotations: true,
             grid: true,
             legend: true,
+            legend_position: LegendPosition::Default,
+            legend_label: LegendLabel::Default,
+            legend_offset: [0.0; 2],
+            font_delta: 0,
+            font_family: FontFamily::Default,
+            font_color: None,
+            margins: [0; 4],
             smooth_oct: 0.0,
             spl_range_db: None,
         }
@@ -113,6 +452,14 @@ impl Default for RenderOptions {
 }
 
 impl RenderOptions {
+    fn text_color(&self) -> Rgb<u8> {
+        match (self.font_color, self.dark) {
+            (Some(color), true) => Rgb(color.0.map(|channel| 255 - channel)),
+            (Some(color), false) => color,
+            (None, _) => TEXT,
+        }
+    }
+
     fn parse(query: &HashMap<String, String>, zones_default: bool) -> Self {
         let flag = |key: &str, default: bool| {
             query
@@ -128,14 +475,63 @@ impl RenderOptions {
             .get("splrange")
             .and_then(|v| v.parse::<f64>().ok())
             .filter(|v| v.is_finite() && (10.0..=120.0).contains(v));
+        let margin = |key: &str| {
+            query
+                .get(key)
+                .and_then(|v| v.parse::<u16>().ok())
+                .filter(|v| *v <= 160)
+                .unwrap_or(0)
+        };
+        let font_delta = query
+            .get("fontdelta")
+            .and_then(|v| v.parse::<i8>().ok())
+            .filter(|v| (-6..=6).contains(v))
+            .unwrap_or(0);
+        let offset = |key: &str| {
+            query
+                .get(key)
+                .and_then(|value| value.parse::<f64>().ok())
+                .filter(|value| value.is_finite() && (-1.0..=1.0).contains(value))
+                .unwrap_or(0.0)
+        };
         Self {
             dark: flag("dark", false),
             colorful: flag("colorful", false),
+            markers: flag("markers", !flag("colorful", false)),
+            palette: Palette::parse(query.get("palette")),
+            contour_scale: contour::ColorScale::parse(query.get("contour_scale")),
+            colorbar: flag("colorbar", true),
+            colorbar_thickness: query
+                .get("colorbar_thickness")
+                .and_then(|v| v.parse().ok())
+                .filter(|v| (1..=50).contains(v))
+                .unwrap_or(0),
+            colorbar_length: query
+                .get("colorbar_length")
+                .and_then(|v| v.parse().ok())
+                .filter(|v| (1..=100).contains(v))
+                .unwrap_or(0),
+            phase: flag("phase", true),
+            group_delay: flag("group_delay", true),
+            phase_wrap: flag("phase_wrap", true),
+            phase_remove_delay: flag("phase_remove_delay", true),
             trend: flag("trend", true),
             zones: flag("zones", zones_default),
             annotations: flag("annotations", true),
             grid: flag("grid", true),
             legend: flag("legend", true),
+            legend_position: LegendPosition::parse(query.get("legend_position")),
+            legend_label: LegendLabel::parse(query.get("legend_label")),
+            legend_offset: [offset("legend_x"), offset("legend_y")],
+            font_delta,
+            font_family: FontFamily::parse(query.get("font_family")),
+            font_color: parse_font_color(query.get("font_color")),
+            margins: [
+                margin("margin_l"),
+                margin("margin_r"),
+                margin("margin_t"),
+                margin("margin_b"),
+            ],
             smooth_oct,
             spl_range_db,
         }
@@ -148,16 +544,37 @@ impl RenderOptions {
             return String::new();
         }
         format!(
-            "d{}c{}t{}z{}a{}g{}l{}s{:.4}r{}",
+            "d{}c{}k{}p{:?}q{:?}b{}-{}-{}ph{}-{}-{}-{}t{}z{}a{}g{}l{}-{:?}-{:?}-{:.4}-{:.4}s{:.4}r{}f{}-{:?}-{:?}m{}-{}-{}-{}",
             u8::from(self.dark),
             u8::from(self.colorful),
+            u8::from(self.markers),
+            self.palette,
+            self.contour_scale,
+            u8::from(self.colorbar),
+            self.colorbar_thickness,
+            self.colorbar_length,
+            u8::from(self.phase),
+            u8::from(self.group_delay),
+            u8::from(self.phase_wrap),
+            u8::from(self.phase_remove_delay),
             u8::from(self.trend),
             u8::from(self.zones),
             u8::from(self.annotations),
             u8::from(self.grid),
             u8::from(self.legend),
+            self.legend_position,
+            self.legend_label,
+            self.legend_offset[0],
+            self.legend_offset[1],
             self.smooth_oct,
             self.spl_range_db.unwrap_or(0.0),
+            self.font_delta,
+            self.font_family,
+            self.font_color,
+            self.margins[0],
+            self.margins[1],
+            self.margins[2],
+            self.margins[3],
         )
     }
 }
@@ -420,6 +837,92 @@ struct Trace {
     opacity: f64,
     dashed: bool,
     show_legend: bool,
+    phase: Option<PhaseData>,
+}
+
+struct PhaseData {
+    frequency: Vec<f64>,
+    measured: Vec<f64>,
+    corrected: Vec<f64>,
+}
+
+impl PhaseData {
+    fn parse(value: &Value) -> Option<Self> {
+        let numbers = |key: &str| -> Option<Vec<f64>> {
+            Some(
+                value
+                    .get(key)?
+                    .as_array()?
+                    .iter()
+                    .map(|v| v.as_f64().unwrap_or(f64::NAN))
+                    .collect(),
+            )
+        };
+        let frequency = numbers("freq")?;
+        let measured = numbers("measured")?;
+        let corrected = numbers("corrected")?;
+        if frequency.len() < 2
+            || measured.len() != frequency.len()
+            || corrected.len() != frequency.len()
+        {
+            return None;
+        }
+        Some(Self {
+            frequency,
+            measured,
+            corrected,
+        })
+    }
+
+    fn samples(&self, options: &RenderOptions) -> Vec<(f64, f64)> {
+        let values = if options.phase_remove_delay {
+            &self.corrected
+        } else {
+            &self.measured
+        };
+        self.frequency
+            .iter()
+            .copied()
+            .zip(values.iter().copied())
+            .map(|(frequency, value)| {
+                (
+                    frequency,
+                    if options.phase_wrap {
+                        (value + 180.0).rem_euclid(360.0) - 180.0
+                    } else {
+                        value
+                    },
+                )
+            })
+            .collect()
+    }
+
+    fn group_delay(&self, options: &RenderOptions) -> Vec<(f64, f64)> {
+        let values = if options.phase_remove_delay {
+            &self.corrected
+        } else {
+            &self.measured
+        };
+        self.frequency
+            .windows(2)
+            .zip(values.windows(2))
+            .map(|(f, phase)| {
+                if f[0].is_finite()
+                    && f[1].is_finite()
+                    && f[1] > f[0]
+                    && phase[0].is_finite()
+                    && phase[1].is_finite()
+                {
+                    (
+                        (f[0] + f[1]) / 2.0,
+                        -(phase[1] - phase[0]) * 1000.0 / ((f[1] - f[0]) * 360.0),
+                    )
+                } else {
+                    (f64::NAN, f64::NAN)
+                }
+            })
+            .collect()
+    }
 }
 
 /// One decoded trace bundle.
@@ -434,6 +937,12 @@ struct Bundle {
 }
 
 fn decode_values(trace: &Value) -> Vec<f64> {
+    if let Some(values) = trace.get("y_values").and_then(Value::as_array) {
+        return values
+            .iter()
+            .map(|value| value.as_f64().unwrap_or(f64::NAN))
+            .collect();
+    }
     let Some(encoded) = trace.get("y_int16_b64").and_then(Value::as_str) else {
         return Vec::new();
     };
@@ -495,6 +1004,7 @@ fn parse_bundle(text: &str) -> Result<Bundle> {
                         .get("showlegend")
                         .and_then(Value::as_bool)
                         .unwrap_or(true),
+                    phase: trace.get("phase").and_then(PhaseData::parse),
                 })
                 .collect()
         })
@@ -518,6 +1028,81 @@ fn parse_bundle(text: &str) -> Result<Bundle> {
     })
 }
 
+fn parse_eq_comparison(text: &str) -> Result<Bundle> {
+    let value: Value = serde_json::from_str(text).context("parsing EQ comparison")?;
+    let data = value
+        .get("data")
+        .and_then(Value::as_array)
+        .context("missing EQ curves")?;
+    let first = data.first().context("no EQ curves")?;
+    let frequencies: Vec<f64> = first
+        .get("x")
+        .and_then(Value::as_array)
+        .context("missing EQ frequencies")?
+        .iter()
+        .map(|v| v.as_f64().unwrap_or(f64::NAN))
+        .collect();
+    if frequencies.len() < 2 || frequencies.len() > 100_000 {
+        anyhow::bail!("invalid EQ frequencies");
+    }
+    let freq_min = frequencies[0];
+    let freq_max = frequencies[frequencies.len() - 1];
+    if !freq_min.is_finite() || !freq_max.is_finite() || freq_min <= 0.0 || freq_max <= freq_min {
+        anyhow::bail!("invalid EQ frequency range");
+    }
+    #[expect(clippy::cast_precision_loss, reason = "point count is bounded")]
+    for (i, frequency) in frequencies.iter().enumerate() {
+        let expected =
+            freq_min * (freq_max / freq_min).powf(i as f64 / (frequencies.len() - 1) as f64);
+        if !frequency.is_finite() || (frequency / expected - 1.0).abs() > 1e-6 {
+            anyhow::bail!("EQ frequencies must be logarithmically spaced");
+        }
+    }
+    let mut traces = Vec::with_capacity(data.len());
+    for item in data {
+        let x = item
+            .get("x")
+            .and_then(Value::as_array)
+            .context("missing EQ frequencies")?;
+        let y = item
+            .get("y")
+            .and_then(Value::as_array)
+            .context("missing EQ values")?;
+        if x.len() != frequencies.len()
+            || y.len() != frequencies.len()
+            || x.iter()
+                .zip(&frequencies)
+                .any(|(a, b)| a.as_f64().is_none_or(|v| (v / b - 1.0).abs() > 1e-6))
+        {
+            anyhow::bail!("EQ curves have incompatible frequency grids");
+        }
+        traces.push(Trace {
+            name: item
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or("EQ")
+                .to_owned(),
+            axis: "y".to_owned(),
+            values: y.iter().map(|v| v.as_f64().unwrap_or(f64::NAN)).collect(),
+            opacity: 1.0,
+            show_legend: true,
+            ..Trace::default()
+        });
+    }
+    Ok(Bundle {
+        freq_min,
+        freq_max,
+        points: frequencies.len(),
+        y_range: value
+            .get("layout")
+            .and_then(|v| v.get("yaxis"))
+            .and_then(|v| range_of(v, "range")),
+        y2_range: None,
+        traces,
+        annotation_requests: Vec::new(),
+    })
+}
+
 impl Bundle {
     fn freqs(&self) -> Vec<f64> {
         if self.points < 2 || self.freq_min <= 0.0 || self.freq_max <= self.freq_min {
@@ -538,6 +1123,9 @@ impl Bundle {
             .iter()
             .filter(|trace| {
                 let name = trace.name.to_lowercase();
+                if name == "phase (deg)" && !opts.phase {
+                    return false;
+                }
                 // Filled bands lose their polygon geometry in trace bundles.
                 // Keep short reference lines such as Midrange Band +3dB.
                 if comparison && name.starts_with("band ") {
@@ -618,6 +1206,14 @@ fn nice_ticks(lo: f64, hi: f64) -> Vec<f64> {
             break;
         }
     }
+    if span / step > 10.0 {
+        let magnitude = 10_f64.powf((span / 10.0).log10().floor());
+        step = [1.0, 2.0, 5.0, 10.0]
+            .into_iter()
+            .map(|factor| factor * magnitude)
+            .find(|candidate| span / candidate <= 10.0)
+            .unwrap_or(10.0 * magnitude);
+    }
     let mut ticks = Vec::new();
     let mut value = (lo / step).ceil() * step;
     while value <= hi + 1e-9 {
@@ -628,20 +1224,55 @@ fn nice_ticks(lo: f64, hi: f64) -> Vec<f64> {
 }
 
 /// Loads the first usable font from the candidate paths.
-fn load_font() -> Option<Font> {
+fn load_font(family: FontFamily) -> Option<Font> {
     let env_font = std::env::var("SPINORAMA_FONT").unwrap_or_default();
-    let candidates = [
-        (!env_font.is_empty()).then(|| PathBuf::from(env_font.clone())),
-        Some(PathBuf::from(
-            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-        )),
-        Some(PathBuf::from("/usr/share/fonts/TTF/DejaVuSans.ttf")),
-        Some(PathBuf::from(
+    let selected: &[&str] = match family {
+        FontFamily::Default => &[],
+        FontFamily::Arial => &[
             "/System/Library/Fonts/Supplemental/Arial.ttf",
-        )),
-        Some(PathBuf::from("/opt/homebrew/share/fonts/DejaVuSans.ttf")),
-    ];
-    for candidate in candidates.into_iter().flatten() {
+            "/usr/share/fonts/truetype/msttcorefonts/arial.ttf",
+            "/usr/share/fonts/truetype/liberation2/LiberationSans-Regular.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        ],
+        FontFamily::Helvetica => &[
+            "/System/Library/Fonts/Helvetica.ttc",
+            "/System/Library/Fonts/Supplemental/Arial.ttf",
+            "/usr/share/fonts/truetype/liberation2/LiberationSans-Regular.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        ],
+        FontFamily::Georgia => &[
+            "/System/Library/Fonts/Supplemental/Georgia.ttf",
+            "/usr/share/fonts/truetype/msttcorefonts/georgia.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf",
+        ],
+        FontFamily::Times => &[
+            "/System/Library/Fonts/Supplemental/Times New Roman.ttf",
+            "/usr/share/fonts/truetype/msttcorefonts/times.ttf",
+            "/usr/share/fonts/truetype/liberation2/LiberationSerif-Regular.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf",
+        ],
+        FontFamily::Courier => &[
+            "/System/Library/Fonts/Supplemental/Courier New.ttf",
+            "/usr/share/fonts/truetype/msttcorefonts/cour.ttf",
+            "/usr/share/fonts/truetype/liberation2/LiberationMono-Regular.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+        ],
+    };
+    let mut candidates: Vec<PathBuf> = selected.iter().map(PathBuf::from).collect();
+    if !env_font.is_empty() {
+        candidates.push(PathBuf::from(env_font));
+    }
+    candidates.extend(
+        [
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/TTF/DejaVuSans.ttf",
+            "/System/Library/Fonts/Supplemental/Arial.ttf",
+            "/opt/homebrew/share/fonts/DejaVuSans.ttf",
+        ]
+        .into_iter()
+        .map(PathBuf::from),
+    );
+    for candidate in candidates {
         if let Ok(bytes) = std::fs::read(&candidate)
             && let Ok(font) = Font::from_bytes(bytes, FontSettings::default())
         {
@@ -722,13 +1353,14 @@ fn draw_axis_title(
     px: f32,
     x: f64,
     center_y: f64,
-    right: bool,
+    style: (bool, Rgb<u8>, Rgb<u8>),
 ) {
+    let (right, text_color, background) = style;
     let width = text_width(font, text, px).ceil() as u32 + 4;
     let height = (px * 1.5).ceil() as u32;
-    let mut label = RgbImage::from_pixel(width, height, Rgb([255, 255, 255]));
+    let mut label = RgbImage::from_pixel(width, height, background);
     let baseline = centered_baseline(font, text, px, f64::from(height) / 2.0);
-    draw_text(&mut label, font, text, px, 2.0, baseline, TEXT);
+    draw_text(&mut label, font, text, px, 2.0, baseline, text_color);
     let rotated = if right {
         image::imageops::rotate90(&label)
     } else {
@@ -1060,6 +1692,231 @@ fn cached_render(
     })
 }
 
+fn contour_text(data: &[u8], frequency_data: Option<&[u8]>) -> Result<String> {
+    let Some(bytes) = frequency_data else {
+        return Ok(std::str::from_utf8(data)?.to_owned());
+    };
+    let mut surface: Value = serde_json::from_slice(data)?;
+    let plane: Value = serde_json::from_slice(bytes)?;
+    let frequencies = plane
+        .get("data")
+        .and_then(Value::as_array)
+        .and_then(|data| data.first())
+        .and_then(|trace| trace.get("x"))
+        .cloned()
+        .context("missing contour frequency axis")?;
+    surface
+        .get_mut("data")
+        .and_then(Value::as_array_mut)
+        .and_then(|data| data.first_mut())
+        .and_then(Value::as_object_mut)
+        .context("missing surface trace")?
+        .insert("x".to_owned(), frequencies);
+    Ok(serde_json::to_string(&surface)?)
+}
+
+/// Exports local theme and palette variants from one speaker's graph data.
+pub(crate) fn export_graph_variants(
+    spin_files: &Path,
+    output: &Path,
+    speaker: &str,
+    version_filter: Option<&str>,
+    graph_filter: Option<&str>,
+) -> Result<usize> {
+    let directory_name: String = speaker
+        .chars()
+        .map(|c| if "|:<>\"\\/?*".contains(c) { '_' } else { c })
+        .collect();
+    let speaker_dir = spin_files.join(&directory_name);
+    if !speaker_dir.is_dir() {
+        anyhow::bail!("no traces for {speaker}; run make graphs SPEAKER=\"{speaker}\"");
+    }
+    let mut count = 0;
+    let mut origins = std::fs::read_dir(&speaker_dir)?.collect::<std::io::Result<Vec<_>>>()?;
+    origins.sort_by_key(std::fs::DirEntry::file_name);
+    for origin in origins {
+        if !origin.path().is_dir() {
+            continue;
+        }
+        let origin_name = origin.file_name().to_string_lossy().into_owned();
+        let mut versions =
+            std::fs::read_dir(origin.path())?.collect::<std::io::Result<Vec<_>>>()?;
+        versions.sort_by_key(std::fs::DirEntry::file_name);
+        for version in versions {
+            let version_name = version.file_name().to_string_lossy().into_owned();
+            if version_filter.is_some_and(|v| {
+                version_name != v
+                    && version_name != format!("{v}_eq")
+                    && !(version_name == "filters"
+                        && origin.path().join(format!("{v}_eq")).is_dir())
+            }) {
+                continue;
+            }
+            for measurement in ALLOWED_MEASUREMENTS
+                .into_iter()
+                .chain(["Group Delay"])
+                .chain(CONTOUR_MEASUREMENTS)
+                .chain(RADAR_MEASUREMENTS)
+                .chain(GLOBE_MEASUREMENTS)
+                .chain(FILTER_MEASUREMENTS)
+                .chain(FILTER_HISTOGRAMS)
+                .chain([summary::MEASUREMENT])
+            {
+                if (FILTER_MEASUREMENTS.contains(&measurement)
+                    || FILTER_HISTOGRAMS.contains(&measurement)
+                    || measurement == summary::MEASUREMENT)
+                    != (version_name == "filters")
+                {
+                    continue;
+                }
+                if graph_filter.is_some_and(|g| g != measurement) {
+                    continue;
+                }
+                let is_contour = CONTOUR_MEASUREMENTS.contains(&measurement);
+                let is_radar = RADAR_MEASUREMENTS.contains(&measurement);
+                let is_globe = GLOBE_MEASUREMENTS.contains(&measurement);
+                let is_histogram = FILTER_HISTOGRAMS.contains(&measurement);
+                let is_summary = measurement == summary::MEASUREMENT;
+                let directory = version.path();
+                let path = if is_contour || is_radar || is_globe || is_histogram || is_summary {
+                    directory.clone()
+                } else {
+                    directory.join("traces")
+                }
+                .join(format!("{measurement}.json"));
+                if !path.is_file() {
+                    continue;
+                }
+                let bytes =
+                    std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
+                let frequency = if let Some(base) = measurement.strip_suffix(" 3D") {
+                    Some(std::fs::read(directory.join(format!("{base}.json")))?)
+                } else {
+                    None
+                };
+                let text = if is_contour {
+                    contour_text(&bytes, frequency.as_deref())?
+                } else {
+                    std::str::from_utf8(&bytes)?.to_owned()
+                };
+                let bundle = if is_contour || is_radar || is_globe || is_histogram || is_summary {
+                    None
+                } else {
+                    Some(
+                        parse_bundle(&text)
+                            .with_context(|| format!("parsing {}", path.display()))?,
+                    )
+                };
+                let name = format!("{speaker} ({origin_name})");
+                let source = source_label(&origin_name, &version_name);
+                let summary_inputs = if is_summary {
+                    Some(summary::load(&directory)?)
+                } else {
+                    None
+                };
+                let destination = output
+                    .join(&directory_name)
+                    .join(&origin_name)
+                    .join(&version_name)
+                    .join(measurement);
+                std::fs::create_dir_all(&destination)?;
+                for (dark, theme) in [(false, "light"), (true, "dark")] {
+                    for (colorful, palette) in [(false, "black-markers"), (true, "colors")] {
+                        let options = RenderOptions {
+                            dark,
+                            colorful,
+                            markers: !colorful,
+                            zones: true,
+                            ..RenderOptions::default()
+                        };
+                        let image = if let Some(bundle) = &bundle {
+                            render_bundles(
+                                &[bundle],
+                                &[&name],
+                                measurement,
+                                1400,
+                                &[&source],
+                                &options,
+                            )?
+                        } else if let Some(inputs) = &summary_inputs {
+                            summary::render(&text, inputs, &name, 1400, &source, &options)?
+                        } else if is_histogram {
+                            histogram::render(&text, &name, measurement, 1400, &source, &options)?
+                        } else if is_radar {
+                            radar::render(&text, &name, measurement, 1400, &source, &options)?
+                        } else if is_globe {
+                            contour::render_globe(
+                                &text,
+                                &name,
+                                measurement,
+                                1400,
+                                &source,
+                                &options,
+                            )?
+                        } else {
+                            contour::render(&text, &name, measurement, 1400, &source, &options)?
+                        };
+                        let file = destination.join(format!("{theme}-{palette}.webp"));
+                        std::fs::write(&file, image)
+                            .with_context(|| format!("writing {}", file.display()))?;
+                        println!("{}", file.display());
+                        count += 1;
+                    }
+                }
+            }
+        }
+    }
+    for measurement in ["eq_compare", "spider"] {
+        if graph_filter.is_some_and(|g| g != measurement) {
+            continue;
+        }
+        let path = speaker_dir.join(format!("{measurement}.json"));
+        if !path.is_file() {
+            continue;
+        }
+        let text = std::fs::read_to_string(&path)?;
+        let value: Value = serde_json::from_str(&text)?;
+        if value["data"].as_array().is_none_or(Vec::is_empty) {
+            continue;
+        }
+        let bundle = if measurement == "eq_compare" {
+            Some(parse_eq_comparison(&text)?)
+        } else {
+            None
+        };
+        let destination = output
+            .join(&directory_name)
+            .join("overview")
+            .join(measurement);
+        std::fs::create_dir_all(&destination)?;
+        for (dark, theme) in [(false, "light"), (true, "dark")] {
+            for (colorful, palette) in [(false, "black-markers"), (true, "colors")] {
+                let options = RenderOptions {
+                    dark,
+                    colorful,
+                    markers: !colorful,
+                    zones: true,
+                    ..RenderOptions::default()
+                };
+                let image = if let Some(bundle) = &bundle {
+                    render_bundles(&[bundle], &[speaker], measurement, 1400, &[""], &options)?
+                } else {
+                    spider::render(&text, speaker, 1400, &options)?
+                };
+                let file = destination.join(format!("{theme}-{palette}.webp"));
+                std::fs::write(&file, image)
+                    .with_context(|| format!("writing {}", file.display()))?;
+                println!("{}", file.display());
+                count += 1;
+            }
+        }
+    }
+    if count == 0 {
+        anyhow::bail!("no supported graph traces found for {speaker}");
+    }
+    Ok(count)
+}
+
 /// Single-speaker dynamic graph (`/graph-render/graph.webp`): renders
 /// one measurement bundle with display options, cached like compare.
 pub(crate) fn serve_graph(
@@ -1068,7 +1925,31 @@ pub(crate) fn serve_graph(
     query: &HashMap<String, String>,
 ) -> CompareResult<ComparePicture> {
     let measurement = query.get("measurement").map_or("", String::as_str);
-    if !ALLOWED_MEASUREMENTS.contains(&measurement) {
+    let is_headphone = match query.get("kind").map(String::as_str) {
+        None | Some("speaker") | Some("speaker-overview") => false,
+        Some("headphone") => true,
+        _ => return fail(400, "invalid graph kind"),
+    };
+    let is_overview = query
+        .get("kind")
+        .is_some_and(|kind| kind == "speaker-overview");
+    if is_overview && !["eq_compare", "spider"].contains(&measurement) {
+        return fail(400, "measurement not allowed for speaker overview");
+    }
+    if is_headphone && !HEADPHONE_MEASUREMENTS.contains(&measurement) {
+        return fail(400, "measurement not allowed for headphone graph rendering");
+    }
+    if !is_headphone
+        && !is_overview
+        && !ALLOWED_MEASUREMENTS.contains(&measurement)
+        && !CONTOUR_MEASUREMENTS.contains(&measurement)
+        && !RADAR_MEASUREMENTS.contains(&measurement)
+        && !GLOBE_MEASUREMENTS.contains(&measurement)
+        && !FILTER_MEASUREMENTS.contains(&measurement)
+        && !FILTER_HISTOGRAMS.contains(&measurement)
+        && measurement != summary::MEASUREMENT
+        && measurement != "Group Delay"
+    {
         return fail(400, "measurement not allowed for graph rendering");
     }
     let width: u32 = query.get("w").map_or(1400, |w| w.parse().unwrap_or(0));
@@ -1083,13 +1964,33 @@ pub(crate) fn serve_graph(
     if !safe(speaker) || !safe(origin) || !safe(version) {
         return fail(400, "invalid speaker, origin, or version");
     }
+    if (FILTER_MEASUREMENTS.contains(&measurement)
+        || FILTER_HISTOGRAMS.contains(&measurement)
+        || measurement == summary::MEASUREMENT)
+        != (version == "filters")
+    {
+        return fail(400, "invalid graph version");
+    }
     let origin = origin.strip_prefix("Vendors-").unwrap_or(origin);
+    let is_contour = CONTOUR_MEASUREMENTS.contains(&measurement);
+    let is_radar = RADAR_MEASUREMENTS.contains(&measurement);
+    let is_globe = GLOBE_MEASUREMENTS.contains(&measurement);
+    let is_histogram = FILTER_HISTOGRAMS.contains(&measurement);
+    let is_summary = measurement == summary::MEASUREMENT;
+    if is_overview && (origin != "overview" || version != "overview") {
+        return fail(400, "invalid speaker overview path");
+    }
+    let directory = if is_overview {
+        spin_files.join(speaker)
+    } else {
+        spin_files.join(speaker).join(origin).join(version)
+    };
     let Some(path) = crate::safe_path(
-        &spin_files
-            .join(speaker)
-            .join(origin)
-            .join(version)
-            .join("traces"),
+        &if is_contour || is_radar || is_globe || is_histogram || is_summary || is_overview {
+            directory
+        } else {
+            directory.join("traces")
+        },
         &[&format!("{measurement}.json")],
     ) else {
         return fail(400, "invalid speaker, origin, or version");
@@ -1098,16 +1999,52 @@ pub(crate) fn serve_graph(
         return fail(404, "graph data not available");
     }
     let bundle_bytes = std::fs::read(&path).unwrap_or_default();
+    let summary_inputs = if is_summary {
+        match summary::load(path.parent().expect("graph has parent")) {
+            Ok(inputs) => Some(inputs),
+            Err(_) => return fail(404, "EQ summary data not available"),
+        }
+    } else {
+        None
+    };
+    let frequency_bytes = if is_contour && measurement.ends_with(" 3D") {
+        let base = measurement.strip_suffix(" 3D").expect("suffix checked");
+        let Some(frequency_path) = crate::safe_path(
+            path.parent().expect("graph has parent"),
+            &[&format!("{base}.json")],
+        ) else {
+            return fail(400, "invalid contour path");
+        };
+        match std::fs::read(frequency_path) {
+            Ok(bytes) => Some(bytes),
+            Err(_) => return fail(404, "contour frequency data not available"),
+        }
+    } else {
+        None
+    };
     let opts = RenderOptions::parse(query, true);
     let mut digest = Sha256::new();
     digest.update(
         format!(
-            "{COMPARE_CACHE_VERSION}|graph|{measurement}|{width}|{}|",
+            "{COMPARE_CACHE_VERSION}|graph|{is_headphone}|{is_overview}|{measurement}|{width}|{}|",
             opts.cache_key()
         )
         .as_bytes(),
     );
+    for identity in [speaker, origin, version] {
+        digest.update((identity.len() as u64).to_le_bytes());
+        digest.update(identity.as_bytes());
+    }
     digest.update(&bundle_bytes);
+    if let Some(inputs) = &summary_inputs {
+        for bytes in inputs {
+            digest.update((bytes.len() as u64).to_le_bytes());
+            digest.update(bytes);
+        }
+    }
+    if let Some(bytes) = &frequency_bytes {
+        digest.update(bytes);
+    }
     let cache_file = state
         .cache_dir
         .join("graph")
@@ -1116,9 +2053,73 @@ pub(crate) fn serve_graph(
     let origin = origin.to_owned();
     let version = version.to_owned();
     cached_render(state, &cache_file, || {
-        let bundle = parse_bundle(std::str::from_utf8(&bundle_bytes)?)?;
-        let name = format!("{speaker} ({origin})");
-        let source = source_label(&origin, &version);
+        let name = if is_overview {
+            speaker.clone()
+        } else {
+            format!("{speaker} ({origin})")
+        };
+        let source = if is_overview {
+            String::new()
+        } else {
+            source_label(&origin, &version)
+        };
+        if is_overview && measurement == "spider" {
+            return spider::render(std::str::from_utf8(&bundle_bytes)?, &name, width, &opts);
+        }
+        if let Some(inputs) = &summary_inputs {
+            return summary::render(
+                std::str::from_utf8(&bundle_bytes)?,
+                inputs,
+                &name,
+                width,
+                &source,
+                &opts,
+            );
+        }
+        if is_histogram {
+            return histogram::render(
+                std::str::from_utf8(&bundle_bytes)?,
+                &name,
+                measurement,
+                width,
+                &source,
+                &opts,
+            );
+        }
+        if is_globe {
+            return contour::render_globe(
+                std::str::from_utf8(&bundle_bytes)?,
+                &name,
+                measurement,
+                width,
+                &source,
+                &opts,
+            );
+        }
+        if is_radar {
+            return radar::render(
+                std::str::from_utf8(&bundle_bytes)?,
+                &name,
+                measurement,
+                width,
+                &source,
+                &opts,
+            );
+        }
+        if is_contour {
+            let text = contour_text(&bundle_bytes, frequency_bytes.as_deref())?;
+            return contour::render(&text, &name, measurement, width, &source, &opts);
+        }
+        let mut bundle = if is_overview {
+            parse_eq_comparison(std::str::from_utf8(&bundle_bytes)?)?
+        } else {
+            parse_bundle(std::str::from_utf8(&bundle_bytes)?)?
+        };
+        if is_headphone {
+            // Legacy bundles contain speaker-specific fixed SPL ranges.
+            // Headphone curves may instead be absolute levels near 90 dB.
+            bundle.y_range = None;
+        }
         render_bundles(
             &[&bundle],
             &[name.as_str()],
@@ -1381,24 +2382,99 @@ fn render_bundles(
     sources: &[&str],
     opts: &RenderOptions,
 ) -> Result<Vec<u8>> {
-    let has_y2 = bundles
-        .iter()
-        .any(|b| b.traces.iter().any(|t| t.axis == "y2"));
-    let mut y_range = axis_range(bundles, "y").unwrap_or((-40.0, 10.0));
-    if let Some(span) = opts.spl_range_db {
+    let has_y2 = bundles.iter().any(|b| {
+        b.visible_traces(opts, bundles.len() > 1)
+            .iter()
+            .any(|t| t.axis == "y2")
+    });
+    let mut y_range = if graph_name == "Group Delay" {
+        let (min, max) = bundles
+            .iter()
+            .flat_map(|bundle| &bundle.traces)
+            .flat_map(|trace| &trace.values)
+            .copied()
+            .filter(|value| value.is_finite())
+            .fold((0.0_f64, 0.0_f64), |(min, max), value| {
+                (min.min(value), max.max(value))
+            });
+        let padding = ((max - min) * 0.05).max(0.5);
+        (min - padding, max + padding)
+    } else {
+        axis_range(bundles, "y").unwrap_or((-40.0, 10.0))
+    };
+    if graph_name != "Group Delay"
+        && let Some(span) = opts.spl_range_db
+    {
         y_range = (y_range.1 - span, y_range.1);
     }
     let y_range = y_range;
     let phase_axis = bundles.iter().any(|bundle| {
         bundle
-            .traces
+            .visible_traces(opts, bundles.len() > 1)
             .iter()
             .any(|trace| trace.axis == "y2" && trace.name == "Phase (deg)")
     });
-    let y2_range = if phase_axis {
-        axis_range(bundles, "y2").or(Some((-180.0, 360.0)))
+    let show_group = graph_name == "On Axis" && opts.group_delay;
+    if (phase_axis && (!opts.phase_wrap || !opts.phase_remove_delay) || show_group)
+        && bundles
+            .iter()
+            .flat_map(|bundle| &bundle.traces)
+            .any(|trace| trace.name == "Phase (deg)" && trace.phase.is_none())
+    {
+        anyhow::bail!("phase data must be regenerated for these settings");
+    }
+    let phase_range = if phase_axis {
+        if opts.phase_wrap {
+            Some((-180.0, 180.0))
+        } else {
+            let (min, max) = bundles
+                .iter()
+                .flat_map(|bundle| &bundle.traces)
+                .filter_map(|trace| trace.phase.as_ref())
+                .flat_map(|phase| phase.samples(opts))
+                .map(|(_, value)| value)
+                .filter(|value| value.is_finite())
+                .fold((f64::INFINITY, f64::NEG_INFINITY), |(min, max), value| {
+                    (min.min(value), max.max(value))
+                });
+            if min.is_finite() && max.is_finite() {
+                let padding = ((max - min) * 0.05).max(10.0);
+                Some((min - padding, max + padding))
+            } else {
+                Some((-180.0, 180.0))
+            }
+        }
     } else if has_y2 {
         Some((-5.0, 45.0))
+    } else {
+        None
+    };
+    let phase_has_data = graph_name == "On Axis"
+        && bundles
+            .iter()
+            .flat_map(|bundle| &bundle.traces)
+            .any(|trace| trace.phase.is_some());
+    let y2_range = if phase_axis && phase_has_data {
+        phase_range.map(|(min, max)| (min, min + 2.0 * (max - min)))
+    } else {
+        phase_range
+    };
+    let group_range = if show_group {
+        let (min, max) = bundles
+            .iter()
+            .flat_map(|bundle| &bundle.traces)
+            .filter_map(|trace| trace.phase.as_ref())
+            .flat_map(|phase| phase.group_delay(opts))
+            .map(|(_, value)| value)
+            .filter(|value| value.is_finite())
+            .fold((0.0_f64, 0.0_f64), |(min, max), value| {
+                (min.min(value), max.max(value))
+            });
+        Some(if max > min {
+            (min, max)
+        } else {
+            (min, min + 1.0)
+        })
     } else {
         None
     };
@@ -1409,6 +2485,7 @@ fn render_bundles(
                 .iter()
                 .filter(|t| t.show_legend)
                 .count()
+                + usize::from(show_group && b.traces.iter().any(|trace| trace.phase.is_some()))
         })
         .max()
         .unwrap_or(0);
@@ -1419,18 +2496,66 @@ fn render_bundles(
     } else {
         1
     };
+    let side_legend = opts.legend
+        && matches!(
+            opts.legend_position,
+            LegendPosition::Left | LegendPosition::Right
+        );
+    let side_rows = (n_traces as u32 + 2) * bundles.len() as u32;
     #[expect(clippy::cast_possible_truncation, reason = "height fits in u32")]
     #[expect(clippy::cast_sign_loss, reason = "height is positive")]
-    let height = (f64::from(width) * 2.0 / 3.0) as u32 + legend_rows * 22;
+    let height = ((f64::from(width) * 2.0 / 3.0) as u32 + legend_rows * 22).max(if side_legend {
+        120 + side_rows * 22
+    } else {
+        0
+    });
 
     let s = |v: f64| v * f64::from(SS);
     let (w_px, h_px) = (width * SS, height * SS);
     let mut img = RgbImage::from_pixel(w_px, h_px, Rgb([255, 255, 255]));
-    let graph_color = |name: &str, speaker: usize| {
-        if opts.colorful && bundles.len() == 1 && !name.eq_ignore_ascii_case("N/A") {
-            let index = name.bytes().fold(0usize, |hash, byte| {
+    let color_index = |name: &str| {
+        if FILTER_MEASUREMENTS.contains(&graph_name) || graph_name == "eq_compare" {
+            bundles[0]
+                .traces
+                .iter()
+                .position(|trace| trace.name == name)
+                .unwrap_or(0)
+        } else {
+            name.bytes().fold(0usize, |hash, byte| {
                 hash.wrapping_mul(33).wrapping_add(usize::from(byte))
-            });
+            })
+        }
+    };
+    let prepare_color = |color: Rgb<u8>| {
+        if opts.dark {
+            // The image is inverted for dark mode after drawing.
+            Rgb(color.0.map(|channel| {
+                let light = u16::from(channel) + (255 - u16::from(channel)) * 2 / 5;
+                u8::try_from(255 - light).unwrap_or(0)
+            }))
+        } else {
+            color
+        }
+    };
+    let graph_color = |name: &str, speaker: usize| {
+        if opts.colorful
+            && !name.eq_ignore_ascii_case("N/A")
+            && let Some(colors) = opts.palette.colors()
+        {
+            let index = if bundles.len() == 1 {
+                if opts.palette == Palette::Klippel {
+                    klippel_index(name).unwrap_or_else(|| color_index(name))
+                } else {
+                    color_index(name)
+                }
+            } else {
+                speaker
+            };
+            let color = colors[index % colors.len()];
+            return prepare_color(color);
+        }
+        if opts.colorful && bundles.len() == 1 && !name.eq_ignore_ascii_case("N/A") {
+            let index = color_index(name);
             const GRAPH_COLORS: [Rgb<u8>; 8] = [
                 Rgb([31, 119, 180]),
                 Rgb([214, 39, 40]),
@@ -1441,23 +2566,58 @@ fn render_bundles(
                 Rgb([140, 80, 45]),
                 Rgb([190, 55, 120]),
             ];
-            GRAPH_COLORS[index % GRAPH_COLORS.len()]
+            prepare_color(GRAPH_COLORS[index % GRAPH_COLORS.len()])
+        } else if bundles.len() > 1 && !opts.colorful && !name.eq_ignore_ascii_case("N/A") {
+            SINGLE_COLOR
         } else {
-            trace_color(name, speaker, bundles.len())
+            let color = trace_color(name, speaker, bundles.len());
+            if opts.colorful && !name.eq_ignore_ascii_case("N/A") {
+                prepare_color(color)
+            } else {
+                color
+            }
         }
     };
-    let font = load_font();
+    let font = load_font(opts.font_family);
+    let text_color = opts.text_color();
     #[expect(clippy::cast_precision_loss, reason = "width fits in f32")]
     let (font_px, small_px, title_px) = (
-        (width / 64).max(18) as f32 * SS as f32,
-        (width / 80).max(15) as f32 * SS as f32,
-        (width / 48).max(22) as f32 * SS as f32,
+        ((width / 64).max(18) as f32 + f32::from(opts.font_delta)) * SS as f32,
+        ((width / 80).max(15) as f32 + f32::from(opts.font_delta)) * SS as f32,
+        ((width / 48).max(22) as f32 + f32::from(opts.font_delta)) * SS as f32,
     );
 
-    let margin_l = 76.0;
-    let margin_r = if has_y2 { 76.0 } else { 18.0 };
-    let margin_t = if names.len() > 1 { 94.0 } else { 64.0 };
-    let margin_b = 72.0 + f64::from(legend_rows) * 22.0;
+    let side_width = if side_legend {
+        f64::from(width) * 0.26
+    } else {
+        0.0
+    };
+    let top_legend = opts.legend && opts.legend_position == LegendPosition::Top;
+    let legend_space = if top_legend {
+        ((n_traces.div_ceil(3) + 1) * bundles.len() + 1) as f64 * 22.0
+    } else if opts.legend && !side_legend {
+        f64::from(legend_rows) * 22.0
+    } else {
+        0.0
+    };
+    let margin_l = 76.0
+        + f64::from(opts.margins[0])
+        + if opts.legend_position == LegendPosition::Left {
+            side_width
+        } else {
+            0.0
+        };
+    let margin_r = (if has_y2 { 76.0 } else { 18.0 })
+        + f64::from(opts.margins[1])
+        + if opts.legend_position == LegendPosition::Right {
+            side_width
+        } else {
+            0.0
+        };
+    let margin_t = (if names.len() > 1 { 94.0 } else { 64.0 })
+        + f64::from(opts.margins[2])
+        + if top_legend { legend_space } else { 0.0 };
+    let margin_b = 72.0 + f64::from(opts.margins[3]) + if top_legend { 0.0 } else { legend_space };
     let (plot_x0, plot_y0) = (s(margin_l), s(margin_t));
     let (plot_x1, plot_y1) = (
         s(f64::from(width) - margin_r),
@@ -1478,6 +2638,20 @@ fn render_bundles(
     let y_of =
         |value: f64, range: (f64, f64)| plot_y1 - (value - range.0) / (range.1 - range.0) * plot_h;
 
+    let graph_title = match graph_name {
+        "eq_compare" => "EQ comparison",
+        "filters_eq" => "PEQ details",
+        "filters_eq_full" => "PEQ vs Target",
+        "filters_spin_noeq" => "Spinorama without EQ",
+        "filters_spin_auto" => "Spinorama with EQ",
+        "filters_on_noeq" => "On Axis without EQ",
+        "filters_on_auto" => "On Axis with EQ",
+        "filters_lw_noeq" => "Listening Window without EQ",
+        "filters_lw_auto" => "Listening Window with EQ",
+        "filters_pir_noeq" => "Estimated In-Room Response without EQ",
+        "filters_pir_auto" => "Estimated In-Room Response with EQ",
+        _ => graph_name,
+    };
     let title_lines = if names.len() > 1 {
         vec![
             format!("{graph_name}: {}", names[0]),
@@ -1485,7 +2659,7 @@ fn render_bundles(
         ]
     } else {
         vec![format!(
-            "{graph_name} for {}",
+            "{graph_title} for {}",
             names.first().copied().unwrap_or_default()
         )]
     };
@@ -1502,7 +2676,7 @@ fn render_bundles(
                 title_size,
                 plot_x0,
                 s(14.0) + f64::from(title_size) + row as f64 * s(30.0),
-                TEXT,
+                text_color,
             );
         }
     }
@@ -1526,12 +2700,13 @@ fn render_bundles(
                     )
                 })
                 .collect();
-            annotations::fill_zone(
-                &mut img,
-                &polygon,
-                graph_color(&trace.name, speaker_idx),
-                trace.opacity,
-            );
+            let is_band = trace.name.to_lowercase().starts_with("band ");
+            let (color, opacity) = if is_band {
+                (Rgb([140, 140, 140]), trace.opacity.min(0.35))
+            } else {
+                (graph_color(&trace.name, speaker_idx), trace.opacity)
+            };
+            annotations::fill_zone(&mut img, &polygon, color, opacity);
         }
     }
     for freq in [
@@ -1555,7 +2730,7 @@ fn render_bundles(
                     small_px,
                     x - s(10.0),
                     plot_y1 + s(6.0) + f64::from(small_px),
-                    TEXT,
+                    text_color,
                 );
             }
         }
@@ -1573,13 +2748,16 @@ fn render_bundles(
                 small_px,
                 plot_x0 - s(6.0) - text_width(font, &fmt_tick(tick), small_px),
                 centered_baseline(font, &fmt_tick(tick), small_px, y),
-                TEXT,
+                text_color,
             );
         }
     }
     if let (Some(range), Some(font)) = (y2_range, &font) {
-        let ticks = if phase_axis {
-            vec![-180.0, -90.0, 0.0, 90.0, 180.0, 270.0, 360.0]
+        let ticks = if phase_axis && opts.phase_wrap {
+            vec![-180.0, -90.0, 0.0, 90.0, 180.0]
+        } else if phase_axis {
+            let (min, max) = phase_range.unwrap_or(range);
+            nice_ticks(min, max)
         } else {
             nice_ticks(range.0, range.1)
         };
@@ -1592,7 +2770,7 @@ fn render_bundles(
                 small_px,
                 plot_x1 + s(6.0),
                 centered_baseline(font, &fmt_tick(tick), small_px, y),
-                TEXT,
+                text_color,
             );
         }
     }
@@ -1608,11 +2786,15 @@ fn render_bundles(
         draw_axis_title(
             &mut img,
             font,
-            "SPL (dB)",
+            if graph_name == "Group Delay" {
+                "Group delay (ms)"
+            } else {
+                "SPL (dB)"
+            },
             small_px,
             s(15.0),
             (plot_y0 + plot_y1) / 2.0,
-            false,
+            (false, text_color, Rgb([255, 255, 255])),
         );
         if has_y2 {
             draw_axis_title(
@@ -1620,9 +2802,13 @@ fn render_bundles(
                 font,
                 if phase_axis { "Phase (deg)" } else { "DI (dB)" },
                 small_px,
-                s(f64::from(width) - 15.0),
+                if side_legend && opts.legend_position == LegendPosition::Right {
+                    plot_x1 + s(40.0)
+                } else {
+                    s(f64::from(width) - 15.0)
+                },
                 (plot_y0 + plot_y1) / 2.0,
-                true,
+                (true, text_color, Rgb([255, 255, 255])),
             );
         }
         draw_text(
@@ -1632,7 +2818,7 @@ fn render_bundles(
             small_px,
             plot_x0 + plot_w / 2.0 - s(40.0),
             s(f64::from(height) - margin_b + 28.0) + f64::from(small_px),
-            TEXT,
+            text_color,
         );
     }
 
@@ -1656,6 +2842,43 @@ fn render_bundles(
             // speakers for the same measurement.
             let color = graph_color(&trace.name, speaker_idx);
             let is_phase = phase_axis && trace.axis == "y2";
+            if is_phase && let Some(phase) = &trace.phase {
+                let mut points = Vec::new();
+                let mut previous = None;
+                for (frequency, value) in phase.samples(opts) {
+                    if !frequency.is_finite()
+                        || frequency < freq_lo
+                        || frequency > freq_hi
+                        || !value.is_finite()
+                    {
+                        points.push((f64::NAN, f64::NAN));
+                        previous = None;
+                        continue;
+                    }
+                    if opts.phase_wrap
+                        && previous.is_some_and(|last: f64| (value - last).abs() > 180.0)
+                    {
+                        points.push((f64::NAN, f64::NAN));
+                        let x = x_of(frequency);
+                        let mut y = y_of(180.0, range);
+                        let end = y_of(-180.0, range);
+                        while y < end {
+                            draw_segment(
+                                &mut img,
+                                (x, y),
+                                (x, (y + s(2.0)).min(end)),
+                                color,
+                                f64::from(SS),
+                            );
+                            y += s(6.0);
+                        }
+                    }
+                    points.push((x_of(frequency), y_of(value, range)));
+                    previous = Some(value);
+                }
+                draw_polyline(&mut img, &points, color, true, 2.0 * f64::from(SS));
+                continue;
+            }
             let values = if is_phase {
                 trace.values.clone()
             } else {
@@ -1678,14 +2901,17 @@ fn render_bundles(
                     }
                 })
                 .collect();
+            let clipped = clip_vertical(&points, plot_y0, plot_y1);
             draw_polyline(
                 &mut img,
-                &points,
+                &clipped,
                 color,
                 dashed || is_phase || trace.dashed,
                 2.0 * f64::from(SS),
             );
-            if let Some(marker) = marker_for(&trace.name) {
+            if opts.markers
+                && let Some(marker) = marker_for(&trace.name)
+            {
                 draw_markers(
                     &mut img,
                     &points,
@@ -1693,6 +2919,44 @@ fn render_bundles(
                     color,
                     (plot_x0, plot_y0, plot_x1, plot_y1),
                 );
+            }
+        }
+    }
+
+    if let Some((min, max)) = group_range {
+        let scale = (min, min + 2.0 * (max - min));
+        for (speaker_idx, bundle) in bundles.iter().enumerate() {
+            for phase in bundle
+                .traces
+                .iter()
+                .filter_map(|trace| trace.phase.as_ref())
+            {
+                let points: Vec<_> = phase
+                    .group_delay(opts)
+                    .into_iter()
+                    .map(|(frequency, value)| {
+                        if frequency.is_finite()
+                            && frequency >= freq_lo
+                            && frequency <= freq_hi
+                            && value.is_finite()
+                        {
+                            (x_of(frequency), y_of(value, scale))
+                        } else {
+                            (f64::NAN, f64::NAN)
+                        }
+                    })
+                    .collect();
+                let color = graph_color("Group Delay (ms)", speaker_idx);
+                draw_polyline(&mut img, &points, color, true, 2.0 * f64::from(SS));
+                if opts.markers {
+                    draw_markers(
+                        &mut img,
+                        &points,
+                        Marker::Circle,
+                        color,
+                        (plot_x0, plot_y0, plot_x1, plot_y1),
+                    );
+                }
             }
         }
     }
@@ -1717,7 +2981,24 @@ fn render_bundles(
     if opts.legend
         && let Some(font) = &font
     {
-        let mut legend_y = plot_y1 + s(50.0);
+        let legend_width = if side_legend {
+            s(side_width - 28.0)
+        } else {
+            plot_w
+        };
+        let legend_x = match opts.legend_position {
+            LegendPosition::Left => s(10.0),
+            LegendPosition::Right => plot_x1 + s(if has_y2 { 62.0 } else { 16.0 }),
+            _ => plot_x0,
+        } + opts.legend_offset[0] * plot_w;
+        let mut legend_y = if top_legend {
+            s(if names.len() > 1 { 88.0 } else { 54.0 })
+        } else if side_legend {
+            plot_y0
+        } else {
+            plot_y1 + s(50.0)
+        } - opts.legend_offset[1] * plot_h;
+        let columns = if side_legend { 1 } else { 3 };
         for (speaker_idx, bundle) in bundles.iter().enumerate() {
             let name = names[speaker_idx];
             let label = if speaker_idx == 1 {
@@ -1729,30 +3010,54 @@ fn render_bundles(
                 &mut img,
                 font,
                 &label,
-                fit_text(font, &label, font_px, plot_w),
-                plot_x0,
+                fit_text(font, &label, font_px, legend_width),
+                legend_x,
                 legend_y + f64::from(font_px),
-                TEXT,
+                text_color,
             );
             legend_y += s(20.0);
-            for (trace_idx, trace) in bundle
-                .visible_traces(opts, bundles.len() > 1)
-                .iter()
+            let group_trace = Trace {
+                name: "Group Delay (ms)".to_owned(),
+                show_legend: true,
+                ..Trace::default()
+            };
+            let group_label =
+                group_range.map(|(min, max)| format!("Group Delay ({min:.2}–{max:.2} ms)"));
+            let visible = bundle.visible_traces(opts, bundles.len() > 1);
+            let include_group =
+                show_group && bundle.traces.iter().any(|trace| trace.phase.is_some());
+            for (trace_idx, trace) in visible
+                .into_iter()
                 .filter(|t| t.show_legend)
+                .chain(include_group.then_some(&group_trace))
                 .enumerate()
             {
-                let x = plot_x0 + (trace_idx % 3) as f64 * plot_w / 3.0;
-                let label_px = fit_text(font, &trace.name, small_px, plot_w / 3.0 - s(40.0));
-                let baseline = centered_baseline(font, &trace.name, label_px, legend_y + s(9.0));
+                let label = if trace.name == "Group Delay (ms)" {
+                    group_label.as_deref().unwrap_or(&trace.name)
+                } else {
+                    opts.legend_label.format(&trace.name)
+                };
+                let x = legend_x + (trace_idx % columns) as f64 * legend_width / columns as f64;
+                let label_px = fit_text(
+                    font,
+                    label,
+                    small_px,
+                    legend_width / columns as f64 - s(40.0),
+                );
+                let baseline = centered_baseline(font, label, label_px, legend_y + s(9.0));
                 let color = graph_color(&trace.name, speaker_idx);
                 draw_polyline(
                     &mut img,
                     &[(x, legend_y + s(9.0)), (x + s(26.0), legend_y + s(9.0))],
                     color,
-                    speaker_idx == 1,
+                    speaker_idx == 1
+                        || (include_group && trace.name == "Group Delay (ms)")
+                        || trace.name == "Phase (deg)",
                     2.0 * f64::from(SS),
                 );
-                if let Some(marker) = marker_for(&trace.name) {
+                if opts.markers
+                    && let Some(marker) = marker_for(&trace.name)
+                {
                     draw_marker(
                         &mut img,
                         x + s(13.0),
@@ -1765,13 +3070,13 @@ fn render_bundles(
                 draw_text(
                     &mut img,
                     font,
-                    &trace.name,
+                    label,
                     label_px,
                     x + s(32.0),
                     baseline,
-                    TEXT,
+                    text_color,
                 );
-                if (trace_idx + 1) % 3 == 0 {
+                if (trace_idx + 1) % columns == 0 {
                     legend_y += s(22.0);
                 }
             }
@@ -1799,6 +3104,33 @@ fn render_bundles(
 
 /// Draws a polyline; NaN points break it. `dashed` walks the same
 /// dash/gap pattern as the Python renderer.
+fn clip_vertical(points: &[(f64, f64)], top: f64, bottom: f64) -> Vec<(f64, f64)> {
+    let mut clipped = Vec::with_capacity(points.len());
+    for pair in points.windows(2) {
+        let (a, b) = (pair[0], pair[1]);
+        if !a.0.is_finite() || !a.1.is_finite() || !b.0.is_finite() || !b.1.is_finite() {
+            continue;
+        }
+        let dy = b.1 - a.1;
+        let (start, end) = if dy == 0.0 {
+            if a.1 < top || a.1 > bottom {
+                continue;
+            }
+            (0.0_f64, 1.0_f64)
+        } else {
+            let t0 = (top - a.1) / dy;
+            let t1 = (bottom - a.1) / dy;
+            (t0.min(t1).max(0.0), t0.max(t1).min(1.0))
+        };
+        if start > end {
+            continue;
+        }
+        let point = |t: f64| (a.0 + (b.0 - a.0) * t, a.1 + dy * t);
+        clipped.extend([point(start), point(end), (f64::NAN, f64::NAN)]);
+    }
+    clipped
+}
+
 fn draw_polyline(
     img: &mut RgbImage,
     points: &[(f64, f64)],
@@ -1852,6 +3184,16 @@ fn draw_polyline(
 mod tests {
     use super::*;
 
+    #[test]
+    fn curves_are_clipped_at_graph_edges() {
+        let clipped = clip_vertical(&[(0.0, -5.0), (10.0, 5.0), (20.0, 15.0)], 0.0, 10.0);
+        let visible: Vec<_> = clipped.into_iter().filter(|p| p.0.is_finite()).collect();
+        assert_eq!(
+            visible,
+            vec![(5.0, 0.0), (10.0, 5.0), (10.0, 5.0), (15.0, 10.0)]
+        );
+    }
+
     fn bundle_json(values_a: &[i16], values_b: &[i16]) -> String {
         let encode = |values: &[i16]| {
             let bytes: Vec<u8> = values.iter().flat_map(|v| v.to_le_bytes()).collect();
@@ -1878,6 +3220,483 @@ mod tests {
         // Recommended zones are dropped from the overlay.
         assert_eq!(bundle.visible_traces(&opts, true).len(), 1);
         assert_eq!(bundle.freqs().len(), 3);
+    }
+
+    #[test]
+    fn opaque_bands_remain_readable_in_both_themes_and_palettes() {
+        let mut value: Value =
+            serde_json::from_str(&bundle_json(&[0, 0, 0, 0], &[0, 0, 0, 0])).unwrap();
+        value["traces"] = serde_json::json!([{
+            "name": "Band ±1.5dB",
+            "axis": "y",
+            "polygon": [[20.0, -44.0], [20000.0, -44.0], [20000.0, 4.0], [20.0, 4.0]],
+            "opacity": 1.0,
+            "showlegend": false
+        }]);
+        let bundle = parse_bundle(&value.to_string()).unwrap();
+        for dark in [false, true] {
+            for colorful in [false, true] {
+                let options = RenderOptions {
+                    dark,
+                    colorful,
+                    grid: false,
+                    legend: false,
+                    ..RenderOptions::default()
+                };
+                let bytes =
+                    render_bundles(&[&bundle], &["Example"], "On Axis", 900, &["Lab"], &options)
+                        .unwrap();
+                let image = image::load_from_memory(&bytes).unwrap().to_rgb8();
+                let pixel = image.get_pixel(450, 250).0;
+                let brightness = pixel[0];
+                assert!(
+                    if dark {
+                        (15..=100).contains(&brightness)
+                    } else {
+                        (160..=240).contains(&brightness)
+                    },
+                    "{dark} {colorful}: {pixel:?}"
+                );
+                assert!(
+                    pixel.iter().max().unwrap() - pixel.iter().min().unwrap() < 8,
+                    "band should be neutral: {pixel:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn export_writes_all_four_appearance_variants() {
+        let root = std::env::temp_dir().join(format!("graph-variants-test-{}", std::process::id()));
+        let traces = root.join("input/Example/Lab/test/traces");
+        std::fs::create_dir_all(&traces).unwrap();
+        std::fs::write(
+            traces.join("On Axis.json"),
+            bundle_json(&[0, -100, -200, -300], &[0, 0, 0, 0]),
+        )
+        .unwrap();
+        let output = root.join("output");
+        let count = export_graph_variants(
+            &root.join("input"),
+            &output,
+            "Example",
+            Some("test"),
+            Some("On Axis"),
+        )
+        .unwrap();
+        assert_eq!(count, 4);
+        let files = output.join("Example/Lab/test/On Axis");
+        let mut pictures = std::collections::HashSet::new();
+        for name in [
+            "light-black-markers.webp",
+            "light-colors.webp",
+            "dark-black-markers.webp",
+            "dark-colors.webp",
+        ] {
+            let bytes = std::fs::read(files.join(name)).unwrap();
+            assert_eq!(&bytes[..4], b"RIFF");
+            assert!(
+                pictures.insert(bytes),
+                "appearance variants should differ: {name}"
+            );
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn export_writes_surface_variants_with_the_correct_frequency_axis() {
+        let root =
+            std::env::temp_dir().join(format!("surface-variants-test-{}", std::process::id()));
+        let graphs = root.join("input/Example/Lab/test");
+        std::fs::create_dir_all(&graphs).unwrap();
+        std::fs::write(
+            graphs.join("SPL Horizontal Contour.json"),
+            r#"{"data":[{"x":[100,20000]}]}"#,
+        )
+        .unwrap();
+        std::fs::write(graphs.join("SPL Horizontal Contour 3D.json"), r#"{"data":[{"type":"surface","x":[1,2],"y":[-180,180],"z":[[-45,0],[-10,-30]],"cmin":-30,"cmax":3}],"layout":{"scene":{"zaxis":{"range":[-50,0]}}}}"#).unwrap();
+        let output = root.join("output");
+        let count = export_graph_variants(
+            &root.join("input"),
+            &output,
+            "Example",
+            Some("test"),
+            Some("SPL Horizontal Contour 3D"),
+        )
+        .unwrap();
+        assert_eq!(count, 4);
+        let dir = output.join("Example/Lab/test/SPL Horizontal Contour 3D");
+        let light = std::fs::read(dir.join("light-colors.webp")).unwrap();
+        let dark = std::fs::read(dir.join("dark-colors.webp")).unwrap();
+        assert_eq!(&light[..4], b"RIFF");
+        assert_ne!(light, dark);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn comparison_palette_changes_the_rendered_image() {
+        let a = parse_bundle(&bundle_json(&[0, -100, -200, -300], &[0, 0, 0, 0])).unwrap();
+        let b = parse_bundle(&bundle_json(&[-50, -150, -250, -350], &[0, 0, 0, 0])).unwrap();
+        let render = |colorful| {
+            render_bundles(
+                &[&a, &b],
+                &["A", "B"],
+                "CEA2034",
+                900,
+                &["Lab", "Lab"],
+                &RenderOptions {
+                    colorful,
+                    ..RenderOptions::default()
+                },
+            )
+            .unwrap()
+        };
+        assert_ne!(render(false), render(true));
+    }
+
+    #[test]
+    fn dark_default_palette_keeps_blue_and_orange_hues() {
+        let a = parse_bundle(&bundle_json(&[0, -100, -200, -300], &[0, 0, 0, 0])).unwrap();
+        let b = parse_bundle(&bundle_json(&[-50, -150, -250, -350], &[0, 0, 0, 0])).unwrap();
+        let options = RenderOptions {
+            dark: true,
+            colorful: true,
+            ..RenderOptions::default()
+        };
+        let count = |body: &[u8], predicate: fn(u8, u8, u8) -> bool| {
+            image::load_from_memory(body)
+                .unwrap()
+                .to_rgb8()
+                .pixels()
+                .filter(|p| predicate(p[0], p[1], p[2]))
+                .count()
+        };
+        let blue = |r: u8, g: u8, b: u8| b > r.saturating_add(20) && b > g.saturating_add(8);
+        let orange = |r: u8, g: u8, b: u8| {
+            r > b.saturating_add(35) && r > g.saturating_add(15) && g > b.saturating_add(10)
+        };
+        let single = render_bundles(&[&a], &["A"], "filters_eq", 900, &["Lab"], &options).unwrap();
+        assert!(count(&single, blue) > 40, "single graph should retain blue");
+        let comparison = render_bundles(
+            &[&a, &b],
+            &["A", "B"],
+            "CEA2034",
+            900,
+            &["Lab", "Lab"],
+            &options,
+        )
+        .unwrap();
+        assert!(
+            count(&comparison, blue) > 40,
+            "first speaker should retain blue"
+        );
+        assert!(
+            count(&comparison, orange) > 40,
+            "second speaker should retain orange"
+        );
+    }
+
+    #[test]
+    fn marker_options_change_graphs_in_both_modes() {
+        let bundle = parse_bundle(&bundle_json(&[0, -100, -200, -300], &[0, 0, 0, 0])).unwrap();
+        for colorful in [false, true] {
+            let default = RenderOptions::parse(
+                &HashMap::from([("colorful".into(), u8::from(colorful).to_string())]),
+                true,
+            );
+            assert_eq!(default.markers, !colorful);
+            let changed = RenderOptions {
+                markers: !default.markers,
+                ..default
+            };
+            let render = |options: &RenderOptions| {
+                render_bundles(&[&bundle], &["Example"], "CEA2034", 900, &["Lab"], options).unwrap()
+            };
+            assert_ne!(render(&default), render(&changed));
+            assert_ne!(default.cache_key(), changed.cache_key());
+        }
+    }
+
+    #[test]
+    fn klippel_palette_matches_the_archived_measurement_colors() {
+        let colors = Palette::Klippel.colors().unwrap();
+        assert_eq!(colors.len(), 10);
+        for (name, index, rgb) in [
+            ("On Axis", 0, [92, 119, 165]),
+            ("Listening Window", 1, [220, 132, 42]),
+            ("Early Reflections", 2, [200, 88, 87]),
+            ("Total Vertical Reflection", 9, [255, 157, 167]),
+        ] {
+            assert_eq!(klippel_index(name), Some(index));
+            assert_eq!(colors[index], Rgb(rgb));
+        }
+    }
+
+    #[test]
+    fn selected_palettes_change_single_and_comparison_images() {
+        let a = parse_bundle(&bundle_json(&[0, -100, -200, -300], &[0, 0, 0, 0])).unwrap();
+        let b = parse_bundle(&bundle_json(&[-50, -150, -250, -350], &[0, 0, 0, 0])).unwrap();
+        for comparison in [false, true] {
+            let bundles = if comparison { vec![&a, &b] } else { vec![&a] };
+            let names = if comparison {
+                vec!["A", "B"]
+            } else {
+                vec!["A"]
+            };
+            let origins = vec!["Lab"; bundles.len()];
+            let mut images = std::collections::HashSet::new();
+            for name in ["default", "vibrant", "pastel", "dark", "monochrome"] {
+                let opts = RenderOptions::parse(
+                    &HashMap::from([
+                        ("colorful".into(), "1".into()),
+                        ("palette".into(), name.into()),
+                    ]),
+                    false,
+                );
+                let image =
+                    render_bundles(&bundles, &names, "CEA2034", 900, &origins, &opts).unwrap();
+                assert!(images.insert(image), "{name} should have a distinct image");
+            }
+        }
+    }
+
+    #[test]
+    fn layout_options_change_the_image_and_cache_key() {
+        let bundle = parse_bundle(&bundle_json(&[0, -100, -200, -300], &[0, 0, 0, 0])).unwrap();
+        let render = |options: &RenderOptions| {
+            render_bundles(&[&bundle], &["Example"], "On Axis", 900, &["Lab"], options).unwrap()
+        };
+        let default = RenderOptions::default();
+        let margin =
+            RenderOptions::parse(&HashMap::from([("margin_l".into(), "80".into())]), false);
+        let font = RenderOptions::parse(&HashMap::from([("fontdelta".into(), "6".into())]), false);
+        let original = render(&default);
+        assert_ne!(original, render(&margin));
+        assert_ne!(original, render(&font));
+        assert_ne!(default.cache_key(), margin.cache_key());
+        assert_ne!(margin.cache_key(), font.cache_key());
+    }
+
+    #[test]
+    fn phase_options_use_measured_or_corrected_unwrapped_samples() {
+        let mut value: Value =
+            serde_json::from_str(&bundle_json(&[0, -100, -200, -300], &[0, 0, 0, 0])).unwrap();
+        value["traces"].as_array_mut().unwrap().push(serde_json::json!({
+            "name": "Phase (deg)", "axis": "y2",
+            "phase": {"freq": [100.0, 1000.0, 10000.0], "measured": [-450.0, -900.0, -1350.0], "corrected": [90.0, 180.0, 270.0]}
+        }));
+        let bundle = parse_bundle(&value.to_string()).unwrap();
+        let raw = RenderOptions::parse(
+            &HashMap::from([
+                ("phase_wrap".into(), "0".into()),
+                ("phase_remove_delay".into(), "0".into()),
+            ]),
+            false,
+        );
+        let phase = bundle.traces.last().unwrap().phase.as_ref().unwrap();
+        assert_eq!(phase.samples(&raw)[1], (1000.0, -900.0));
+        assert_eq!(
+            phase.samples(&RenderOptions::default())[1],
+            (1000.0, -180.0)
+        );
+        let render = |opts: &RenderOptions| {
+            render_bundles(&[&bundle], &["Example"], "On Axis", 900, &["Lab"], opts).unwrap()
+        };
+        assert_ne!(render(&raw), render(&RenderOptions::default()));
+        let hidden = RenderOptions {
+            phase: false,
+            ..RenderOptions::default()
+        };
+        assert_ne!(render(&hidden), render(&RenderOptions::default()));
+    }
+
+    #[test]
+    fn old_phase_bundles_reject_options_that_require_missing_measurements() {
+        let mut value: Value = serde_json::from_str(&bundle_json(&[0, -100], &[0, 0])).unwrap();
+        value["traces"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({"name": "Phase (deg)", "axis": "y2"}));
+        let bundle = parse_bundle(&value.to_string()).unwrap();
+        let options = RenderOptions {
+            phase_wrap: false,
+            ..RenderOptions::default()
+        };
+        assert!(
+            render_bundles(&[&bundle], &["Example"], "On Axis", 900, &["Lab"], &options).is_err()
+        );
+    }
+
+    #[test]
+    fn group_delay_overlay_uses_the_selected_phase_and_can_be_shown_without_phase() {
+        let phase = PhaseData {
+            frequency: vec![100.0, 200.0, 300.0],
+            measured: vec![0.0, -36.0, -72.0],
+            corrected: vec![0.0, 0.0, 0.0],
+        };
+        let measured = RenderOptions {
+            phase_remove_delay: false,
+            ..RenderOptions::default()
+        };
+        assert!(
+            phase
+                .group_delay(&measured)
+                .iter()
+                .all(|(_, value)| (value - 1.0).abs() < 1e-12)
+        );
+        assert!(
+            phase
+                .group_delay(&RenderOptions::default())
+                .iter()
+                .all(|(_, value)| value.abs() < 1e-12)
+        );
+        let mut value: Value =
+            serde_json::from_str(&bundle_json(&[0, -100, -200, -300], &[0, 0, 0, 0])).unwrap();
+        value["traces"].as_array_mut().unwrap().push(serde_json::json!({
+            "name": "Phase (deg)", "axis": "y2",
+            "phase": {"freq": [100.0, 200.0, 300.0], "measured": [0.0, -36.0, -72.0], "corrected": [0.0, 0.0, 0.0]}
+        }));
+        let bundle = parse_bundle(&value.to_string()).unwrap();
+        let with_group = RenderOptions {
+            phase: false,
+            phase_remove_delay: false,
+            ..RenderOptions::default()
+        };
+        let without_group = RenderOptions {
+            group_delay: false,
+            ..with_group
+        };
+        let render = |opts: &RenderOptions| {
+            render_bundles(&[&bundle], &["Example"], "On Axis", 900, &["Lab"], opts).unwrap()
+        };
+        assert_ne!(render(&with_group), render(&without_group));
+        assert_ne!(with_group.cache_key(), without_group.cache_key());
+        let compare = |opts: &RenderOptions| {
+            render_bundles(
+                &[&bundle, &bundle],
+                &["A", "B"],
+                "On Axis",
+                900,
+                &["Lab", "Lab"],
+                opts,
+            )
+            .unwrap()
+        };
+        assert_ne!(compare(&with_group), compare(&without_group));
+    }
+
+    #[test]
+    fn invalid_layout_options_use_defaults() {
+        let options = RenderOptions::parse(
+            &HashMap::from([
+                ("fontdelta".into(), "7".into()),
+                ("margin_l".into(), "161".into()),
+                ("margin_r".into(), "-1".into()),
+            ]),
+            false,
+        );
+        assert_eq!(options.font_delta, 0);
+        assert_eq!(options.margins, [0; 4]);
+    }
+
+    #[test]
+    fn large_phase_ranges_have_readable_tick_counts() {
+        let ticks = nice_ticks(-1_200.0, 50.0);
+        assert!(
+            ticks.len() <= 10,
+            "large phase ranges should not crowd axis labels"
+        );
+        assert!(ticks.contains(&0.0));
+    }
+
+    #[test]
+    fn legend_layout_and_labels_change_rendered_graphs() {
+        let a = parse_bundle(&bundle_json(&[0, -100, -200, -300], &[0, 0, 0, 0])).unwrap();
+        let b = parse_bundle(&bundle_json(&[-50, -150, -250, -350], &[0, 0, 0, 0])).unwrap();
+        let render = |opts: &RenderOptions| {
+            render_bundles(
+                &[&a, &b],
+                &["A", "B"],
+                "On Axis",
+                900,
+                &["Lab", "Lab"],
+                opts,
+            )
+            .unwrap()
+        };
+        let default = RenderOptions::default();
+        let baseline = render(&default);
+        for position in ["top", "left", "right"] {
+            let opts = RenderOptions::parse(
+                &HashMap::from([("legend_position".into(), position.into())]),
+                false,
+            );
+            assert_ne!(baseline, render(&opts), "{position} should move the legend");
+            assert_ne!(default.cache_key(), opts.cache_key());
+        }
+        let short = RenderOptions::parse(
+            &HashMap::from([
+                ("legend_label".into(), "short".into()),
+                ("legend_x".into(), "0.1".into()),
+            ]),
+            false,
+        );
+        assert_eq!(short.legend_label.format("On Axis"), "ON");
+        assert_eq!(LegendLabel::Long.format("ON"), "On Axis");
+        assert_ne!(baseline, render(&short));
+    }
+
+    #[test]
+    fn group_delay_uses_full_precision_values_from_the_bundle() {
+        let trace = serde_json::json!({ "y_values": [400.0, null, -500.0] });
+        let values = decode_values(&trace);
+        assert_eq!(values[0], 400.0);
+        assert!(values[1].is_nan());
+        assert_eq!(values[2], -500.0);
+    }
+
+    #[test]
+    fn custom_font_and_color_change_the_graph_and_work_in_dark_mode() {
+        let bundle = parse_bundle(&bundle_json(&[0, -100, -200, -300], &[0, 0, 0, 0])).unwrap();
+        let custom = RenderOptions::parse(
+            &HashMap::from([
+                ("font_family".into(), "courier".into()),
+                ("font_color".into(), "#b02040".into()),
+            ]),
+            false,
+        );
+        assert_eq!(custom.font_family, FontFamily::Courier);
+        assert_eq!(custom.font_color, Some(Rgb([176, 32, 64])));
+        let dark = RenderOptions {
+            dark: true,
+            ..custom
+        };
+        assert_eq!(dark.text_color(), Rgb([79, 223, 191]));
+        let render = |opts: &RenderOptions| {
+            render_bundles(&[&bundle], &["Example"], "CEA2034", 900, &["Lab"], opts).unwrap()
+        };
+        assert_ne!(render(&RenderOptions::default()), render(&custom));
+        assert_ne!(render(&custom), render(&dark));
+        assert!(parse_font_color(Some(&"#xyz123".to_owned())).is_none());
+    }
+
+    #[test]
+    fn rotated_axis_title_respects_dark_background_and_text_color() {
+        let font = load_font(FontFamily::Default).unwrap();
+        let background = Rgb([20, 20, 20]);
+        let foreground = Rgb([240, 80, 100]);
+        let mut image = RgbImage::from_pixel(100, 200, background);
+        draw_axis_title(
+            &mut image,
+            &font,
+            "Angle",
+            20.0,
+            30.0,
+            100.0,
+            (false, foreground, background),
+        );
+        assert!(image.pixels().any(|pixel| pixel.0[0] > pixel.0[1] + 20));
+        assert!(image.pixels().all(|pixel| pixel.0[1] < 150));
     }
 
     #[test]
@@ -1982,7 +3801,7 @@ mod tests {
 
     #[test]
     fn text_ink_is_centered_on_ticks_and_legend_samples() {
-        let font = load_font().expect("font for renderer tests");
+        let font = load_font(FontFamily::Default).expect("font for renderer tests");
         for text in ["-45", "0", "20", "On Axis", "Sound Power DI"] {
             let mut img = RgbImage::from_pixel(400, 80, Rgb([255, 255, 255]));
             let baseline = centered_baseline(&font, text, 24.0, 40.0);
@@ -2055,7 +3874,10 @@ mod tests {
             "CEA2034",
             900,
             &["", ""],
-            &RenderOptions::default(),
+            &RenderOptions {
+                colorful: true,
+                ..RenderOptions::default()
+            },
         )
         .expect("compare render");
         assert!(count_where(&compared, is_a_blue) > 40, "speaker A colour");
@@ -2181,6 +4003,149 @@ mod tests {
         assert!(!third.cache_hit);
         assert_ne!(third.body, first.body);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn eq_comparison_renders_preferences_from_private_speaker_data() {
+        let root = std::env::temp_dir().join(format!("eq-comparison-{}", std::process::id()));
+        let directory = root.join("files/Example");
+        std::fs::create_dir_all(&directory).unwrap();
+        std::fs::write(directory.join("eq_compare.json"), r#"{"data":[{"name":"First","x":[20,200,2000],"y":[0,1,-1]},{"name":"Second","x":[20,200,2000],"y":[1,-1,0]}],"layout":{"yaxis":{"range":[-5,5]}}}"#).unwrap();
+        let state = CompareState::new(root.join("cache"));
+        let mut query: HashMap<String, String> = [
+            ("kind", "speaker-overview"),
+            ("measurement", "eq_compare"),
+            ("speaker", "Example"),
+            ("origin", "overview"),
+            ("version", "overview"),
+            ("w", "900"),
+        ]
+        .into_iter()
+        .map(|(key, value)| (key.to_owned(), value.to_owned()))
+        .collect();
+        let light = serve_graph(&root.join("files"), &state, &query).expect("light EQ comparison");
+        query.insert("dark".to_owned(), "1".to_owned());
+        query.insert("colorful".to_owned(), "1".to_owned());
+        let dark = serve_graph(&root.join("files"), &state, &query).expect("dark EQ comparison");
+        assert_eq!(&dark.body[..4], b"RIFF");
+        assert_ne!(light.body, dark.body);
+        query.insert("measurement".to_owned(), "CEA2034".to_owned());
+        assert_eq!(
+            serve_graph(&root.join("files"), &state, &query)
+                .err()
+                .map(|error| error.status),
+            Some(400)
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn headphone_graph_uses_absolute_spl_range_and_separate_cache_identity() {
+        let root =
+            std::env::temp_dir().join(format!("headphone-graph-test-{}", std::process::id()));
+        let data = r#"{"freq_min":20,"freq_max":20000,"points":3,"y_range":[-45,5],"traces":[{"name":"Frequency Response","y_values":[80,90,85]}]}"#;
+        for name in ["A", "B"] {
+            let directory = root.join("files").join(name).join("ASR/asr/traces");
+            std::fs::create_dir_all(&directory).unwrap();
+            std::fs::write(directory.join("Frequency Response.json"), data).unwrap();
+        }
+        let mut bundle = parse_bundle(data).unwrap();
+        bundle.y_range = None;
+        let range = axis_range(&[&bundle], "y").unwrap();
+        assert!(range.0 < 80.0 && range.1 > 90.0);
+        let state = CompareState::new(root.join("cache"));
+        let mut query: HashMap<String, String> = [
+            ("kind", "headphone"),
+            ("measurement", "Frequency Response"),
+            ("speaker", "A"),
+            ("origin", "ASR"),
+            ("version", "asr"),
+            ("w", "900"),
+            ("dark", "1"),
+        ]
+        .into_iter()
+        .map(|(key, value)| (key.to_owned(), value.to_owned()))
+        .collect();
+        let first = serve_graph(&root.join("files"), &state, &query).expect("headphone image");
+        assert_eq!(&first.body[..4], b"RIFF");
+        query.insert("speaker".to_owned(), "B".to_owned());
+        let second =
+            serve_graph(&root.join("files"), &state, &query).expect("second headphone image");
+        assert!(!second.cache_hit);
+        assert_ne!(first.body, second.body);
+        query.insert("kind".to_owned(), "speaker".to_owned());
+        assert_eq!(
+            serve_graph(&root.join("files"), &state, &query)
+                .err()
+                .map(|error| error.status),
+            Some(400)
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn eq_response_uses_origin_filter_bundle_and_checks_version() {
+        let root = std::env::temp_dir().join(format!("filter-graph-test-{}", std::process::id()));
+        let traces = root.join("files/Example/Lab/filters/traces");
+        std::fs::create_dir_all(&traces).unwrap();
+        std::fs::write(
+            traces.join("filters_eq_full.json"),
+            bundle_json(&[0, -100, -200, -300], &[0, 0, 0, 0]),
+        )
+        .unwrap();
+        let state = CompareState::new(root.join("cache"));
+        let mut query: HashMap<String, String> = [
+            ("measurement", "filters_eq_full"),
+            ("speaker", "Example"),
+            ("origin", "Lab"),
+            ("version", "filters"),
+            ("w", "900"),
+            ("dark", "1"),
+        ]
+        .into_iter()
+        .map(|(key, value)| (key.to_owned(), value.to_owned()))
+        .collect();
+        let picture = serve_graph(&root.join("files"), &state, &query).expect("render EQ graph");
+        assert_eq!(&picture.body[..4], b"RIFF");
+        query.insert("version".to_owned(), "other".to_owned());
+        assert_eq!(
+            serve_graph(&root.join("files"), &state, &query)
+                .err()
+                .map(|error| error.status),
+            Some(400)
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn surface_uses_the_companion_contours_frequency_axis_and_cache_key() {
+        let root = std::env::temp_dir().join(format!("surface-graph-test-{}", std::process::id()));
+        let folder = root.join("files/Example/Lab/test");
+        std::fs::create_dir_all(&folder).unwrap();
+        let surface = r#"{"data":[{"type":"surface","x":[1,2],"y":[-180,180],"z":[[-45,0],[-10,-30]],"cmin":-30,"cmax":3}],"layout":{"scene":{"zaxis":{"range":[-50,0]}}}}"#;
+        std::fs::write(folder.join("SPL Horizontal Contour 3D.json"), surface).unwrap();
+        let companion = folder.join("SPL Horizontal Contour.json");
+        std::fs::write(&companion, r#"{"data":[{"x":[100,20000]}]}"#).unwrap();
+        let state = CompareState::new(root.join("cache"));
+        let query = HashMap::from([
+            ("measurement".into(), "SPL Horizontal Contour 3D".into()),
+            ("speaker".into(), "Example".into()),
+            ("origin".into(), "Lab".into()),
+            ("version".into(), "test".into()),
+            ("w".into(), "900".into()),
+        ]);
+        let first = serve_graph(&root.join("files"), &state, &query).unwrap();
+        assert!(!first.cache_hit);
+        assert!(
+            serve_graph(&root.join("files"), &state, &query)
+                .unwrap()
+                .cache_hit
+        );
+        std::fs::write(companion, r#"{"data":[{"x":[100,1000]}]}"#).unwrap();
+        let changed = serve_graph(&root.join("files"), &state, &query).unwrap();
+        assert!(!changed.cache_hit);
+        assert_ne!(first.body, changed.body);
+        std::fs::remove_dir_all(root).unwrap();
     }
     #[test]
     fn cea_overlay_switches_render_distinct_pictures_and_cache_keys() {

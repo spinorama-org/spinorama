@@ -162,3 +162,30 @@ fn on_axis_and_inroom_figures_hide_the_zero_line() {
         );
     }
 }
+
+#[test]
+fn surface_normalization_does_not_shift_the_frequency_axis() {
+    let plane = omni_plane(85.0);
+    let mut data = compute_spin_data(&HvSpl {
+        horizontal: plane.clone(),
+        vertical: plane,
+    })
+    .unwrap();
+    let on_axis = data
+        .horizontal
+        .columns
+        .iter_mut()
+        .find(|(name, _)| name == "On Axis")
+        .unwrap();
+    on_axis.1[20] += 6.0;
+    let figures = spin_figures(&data, "Example", "Lab", (20.0, 20000.0));
+    let contour = figures
+        .iter()
+        .find(|figure| figure.name == "SPL Horizontal Contour")
+        .unwrap();
+    let surface = figures
+        .iter()
+        .find(|figure| figure.name == "SPL Horizontal Contour 3D")
+        .unwrap();
+    assert_eq!(surface.freq, contour.freq);
+}

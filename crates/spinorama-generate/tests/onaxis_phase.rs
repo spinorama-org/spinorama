@@ -4,6 +4,7 @@ use spinorama_generate::compute::cea2034::compute_spin_data;
 use spinorama_generate::figures::{apply_black_marker_style, spin_figures};
 use spinorama_generate::measurements::{HvSpl, SplPlane};
 use spinorama_generate::render::plotly_json::to_json_string;
+use spinorama_generate::render::trace_bundle;
 
 fn figure(freq: Vec<f64>, phase: Option<Vec<f64>>) -> serde_json::Value {
     let columns = (-180..=180)
@@ -116,4 +117,110 @@ fn onaxis_phase_removes_high_frequency_delay() {
 fn onaxis_without_measured_phase_has_no_phase_axis() {
     let plot = figure(vec![100.0, 500.0, 1000.0, 2000.0, 5000.0], None);
     assert!(plot["layout"].get("yaxis2").is_none());
+}
+
+#[test]
+fn phase_bundle_preserves_measured_and_corrected_unwrapped_samples() {
+    let freq = vec![
+        100.0, 500.0, 1000.0, 12000.0, 12500.0, 13000.0, 13500.0, 14000.0, 14500.0, 15000.0,
+        15500.0, 16000.0,
+    ];
+    let phase: Vec<f64> = freq.iter().map(|f| 37.0 - 360.0 * f * 0.0002).collect();
+    let columns = (-180..=180)
+        .step_by(10)
+        .map(|angle| {
+            (
+                if angle == 0 {
+                    "On Axis".to_owned()
+                } else {
+                    format!("{angle}°")
+                },
+                vec![85.0; freq.len()],
+            )
+        })
+        .collect();
+    let mut plane = SplPlane::new(freq.clone(), columns).unwrap();
+    plane.phase_on_axis = Some(phase.clone());
+    let data = compute_spin_data(&HvSpl {
+        horizontal: plane.clone(),
+        vertical: plane,
+    })
+    .unwrap();
+    let figure = spin_figures(&data, "Test", "Test", (20.0, 20000.0))
+        .into_iter()
+        .find(|f| f.name == "On Axis")
+        .unwrap();
+    let bundle: serde_json::Value =
+        serde_json::from_str(&trace_bundle::to_json_string(&figure).unwrap()).unwrap();
+    let metadata = &bundle["traces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "Phase (deg)")
+        .unwrap()["phase"];
+    assert_eq!(metadata["freq"], serde_json::json!(freq));
+    assert_eq!(metadata["measured"], serde_json::json!(phase));
+    assert!((metadata["delay_seconds"].as_f64().unwrap() - 0.0002).abs() < 1e-10);
+    assert!(
+        metadata["corrected"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|v| (v.as_f64().unwrap() - 37.0).abs() < 1e-8)
+    );
+}
+
+#[test]
+fn group_delay_graph_uses_milliseconds_and_preserves_values() {
+    let freq = vec![100.0, 200.0, 400.0, 600.0, 1000.0];
+    let columns = (-180..=180)
+        .step_by(10)
+        .map(|angle| {
+            (
+                if angle == 0 {
+                    "On Axis".to_owned()
+                } else {
+                    format!("{angle}°")
+                },
+                vec![85.0; freq.len()],
+            )
+        })
+        .collect();
+    let mut plane = SplPlane::new(freq.clone(), columns).unwrap();
+    plane.phase_on_axis = Some(
+        freq.iter()
+            .map(|frequency| -360.0 * frequency * 0.001)
+            .collect(),
+    );
+    let data = compute_spin_data(&HvSpl {
+        horizontal: plane.clone(),
+        vertical: plane,
+    })
+    .unwrap();
+    let graph = spin_figures(&data, "Test", "Test", (20.0, 20000.0))
+        .into_iter()
+        .find(|f| f.name == "Group Delay")
+        .unwrap();
+    assert!(
+        graph.traces[0]
+            .values
+            .iter()
+            .all(|value| (value - 1.0).abs() < 1e-10)
+    );
+    let layout: serde_json::Value = serde_json::from_str(&to_json_string(&graph).unwrap()).unwrap();
+    assert_eq!(
+        layout["layout"]["yaxis"]["title"]["text"],
+        "Group delay (ms)"
+    );
+    let bundle: serde_json::Value =
+        serde_json::from_str(&trace_bundle::to_json_string(&graph).unwrap()).unwrap();
+    assert_eq!(bundle["y_range"], serde_json::json!(graph.y_range.unwrap()));
+    assert_eq!(
+        bundle["traces"][0]["y_values"].as_array().unwrap().len(),
+        1024
+    );
+    assert!(
+        (bundle["traces"][0]["y_values"][0].as_f64().unwrap() - graph.traces[0].values[0]).abs()
+            < 1e-9
+    );
 }

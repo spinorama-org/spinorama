@@ -34,9 +34,11 @@ else
 fi
 # the JS bundle embeds the site URL too (meta-*.js); a prod-flavoured
 # build deployed to dev makes the frontend fetch prod JSON cross-origin
-command=$(grep -l "https://www.spinorama.org" dist/js/meta-*.js dist/js/meta-*.min.js 2>/dev/null | wc -l)
-if [ $command -ne 0 ]; then
+prod_bundles=$(grep -lF "https://www.spinorama.org" dist/js/meta-*.js 2>/dev/null)
+if [ -n "$prod_bundles" ]; then
     echo "KO found prod url in dev JS bundle (dist/js/meta-*)"
+    printf '%s\n' "$prod_bundles"
+    echo "Rebuild for dev with: make build-dev-site"
     exit 1;
 else
     echo "OK checking for prod site in dev JS bundle"
@@ -63,3 +65,4 @@ if [ -n "$changes" ]; then
     exit 1
 fi
 echo "OK: destination contents verified"
+echo "API code changes require: make deploy-binaries-dev, then restart spinorama-api on web01.spin."

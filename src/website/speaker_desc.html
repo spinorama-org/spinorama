@@ -673,7 +673,7 @@ This EQ is designed by ASR member maiky76. This EQ optimise the Harman score and
 </%def>
 
 <%def name="eqs_compare(eq)">
-<div>
+<div class="eq-graph">
   <img src="../eq_compare.webp" alt="EQ comparison for ${speaker_brand} ${speaker_model}" loading="lazy" decoding="async" style="max-width:100%;height:auto" onerror="this.parentElement.style.display='none'">
 </div>
 </%def>
@@ -716,6 +716,7 @@ ${eqs_print_eqs(current_eqs)}
 
 % if current_eqs is not None and  len(current_eqs) > 1:
 <div class="desc-block desc-block-full">
+  ${eqs_compare(eq)}
   ${eqs_print_graphs(eq)}
 </div>
 % endif

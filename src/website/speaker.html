@@ -153,10 +153,10 @@
       <div class="section">
             <div class="graph-grid">
         % for freq in g_freq:
-        <div class="graph-cell">
+        <div class="graph-cell" ${'data-group-delay' if freq == 'Group Delay' else ''}>
           <div class="box has-background-white-bis m-1 p-1">
             <a href="${g_key}/${freq | space2url}.html">
-              <img src="./${g_key}/${freq | space2url}.webp" alt="${freq} graph for ${speaker}" loading="lazy" decoding="async" width="1200" height="800" style="max-width:100%;height:auto">
+              <img src="./${g_key}/${freq | space2url}.webp" alt="${freq} graph for ${speaker}" ${'data-phase-available' if freq == 'On Axis' and 'Group Delay' in g_freq else ''} loading="lazy" decoding="async" width="1200" height="800" style="max-width:100%;height:auto">
             </a>
           </div>
         </div>
@@ -174,6 +174,7 @@
         <div class="graph-cell">
           <div class="box has-background-white-bis m-1 p-1">
             <a href="${g_key}/${radar | unmeltR, space2url}.html">
+              <img src="./${g_key}/${radar | space2url}.webp" alt="${radar} graph for ${speaker}" loading="lazy" decoding="async" width="1200" height="800" style="max-width:100%;height:auto">
             </a>
           </div>
         </div>
@@ -192,10 +193,10 @@
           g_key_eq = g_key.replace("_eq", "") + "_eq"
 %>
         % for freq in g_freq:
-        <div class="graph-cell">
+        <div class="graph-cell" ${'data-group-delay' if freq == 'Group Delay' else ''}>
           <div class="box has-background-white-bis m-1 p-1">
             <a href="${g_key_eq}/${freq | space2url}.html">
-              <img src="./${g_key_eq}/${freq | space2url}.webp" alt="${freq} graph with EQ for ${speaker}" loading="lazy" decoding="async" width="1200" height="800" style="max-width:100%;height:auto">
+              <img src="./${g_key_eq}/${freq | space2url}.webp" alt="${freq} graph with EQ for ${speaker}" ${'data-phase-available' if freq == 'On Axis' and 'Group Delay' in g_freq else ''} loading="lazy" decoding="async" width="1200" height="800" style="max-width:100%;height:auto">
             </a>
           </div>
         </div>
@@ -213,6 +214,7 @@
         <div class="graph-cell">
           <div class="box has-background-white-bis m-1 p-1">
             <a href="${g_key_eq}/${radar | unmeltR, space2url}.html">
+              <img src="./${g_key_eq}/${radar | space2url}.webp" alt="${radar} graph with EQ for ${speaker}" loading="lazy" decoding="async" width="1200" height="800" style="max-width:100%;height:auto">
             </a>
           </div>
         </div>
@@ -231,11 +233,9 @@
           g_key_eq = g_key.replace("_eq", "") + "_eq"
 %>
         % for freq in g_freq:
-        <div class="graph-cell">
-          <img src="./${g_key}/${freq | space2url}.webp" alt="${freq} reference graph for ${speaker}" loading="lazy" decoding="async" width="1200" height="800" style="max-width:100%;height:auto">
-        </div>
-        <div class="graph-cell">
-          <img src="./${g_key_eq}/${freq | space2url}.webp" alt="${freq} graph with EQ for ${speaker}" loading="lazy" decoding="async" width="1200" height="800" style="max-width:100%;height:auto">
+        <div class="graph-pair" ${'data-group-delay' if freq == 'Group Delay' else ''}>
+          <div class="graph-cell"><img src="./${g_key}/${freq | space2url}.webp" alt="${freq} reference graph for ${speaker}" ${'data-phase-available' if freq == 'On Axis' and 'Group Delay' in g_freq else ''} loading="lazy" decoding="async" width="1200" height="800" style="max-width:100%;height:auto"></div>
+          <div class="graph-cell"><img src="./${g_key_eq}/${freq | space2url}.webp" alt="${freq} graph with EQ for ${speaker}" ${'data-phase-available' if freq == 'On Axis' and 'Group Delay' in g_freq else ''} loading="lazy" decoding="async" width="1200" height="800" style="max-width:100%;height:auto"></div>
         </div>
         % endfor
       </div>

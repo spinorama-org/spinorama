@@ -26,6 +26,7 @@ const DYNAMIC_MEASUREMENTS = new Set([
     'CEA2034',
     'CEA2034 Normalized',
     'On Axis',
+    'Group Delay',
     'Estimated In-Room Response',
     'Estimated In-Room Response Normalized',
     'Early Reflections',
@@ -37,36 +38,64 @@ const DYNAMIC_MEASUREMENTS = new Set([
     'SPL Vertical',
     'SPL Horizontal Normalized',
     'SPL Vertical Normalized',
+    'SPL Horizontal Contour',
+    'SPL Horizontal Contour Normalized',
+    'SPL Vertical Contour',
+    'SPL Vertical Contour Normalized',
+    'SPL Horizontal Contour 3D',
+    'SPL Horizontal Contour Normalized 3D',
+    'SPL Vertical Contour 3D',
+    'SPL Vertical Contour Normalized 3D',
+    'SPL Horizontal Radar',
+    'SPL Vertical Radar',
+    'SPL Horizontal Globe',
+    'SPL Vertical Globe',
+    'SPL Horizontal Globe Normalized',
+    'SPL Vertical Globe Normalized',
+    'filters_eq', 'filters_eq_full', 'filters_spin_noeq', 'filters_spin_auto',
+    'filters_on_noeq', 'filters_on_auto', 'filters_lw_noeq', 'filters_lw_auto',
+    'filters_pir_noeq', 'filters_pir_auto',
+    'filters_on_hist_fullrange', 'filters_on_hist_midrange',
+    'filters_lw_hist_fullrange', 'filters_lw_hist_midrange',
+    'filters_pir_hist_fullrange', 'filters_pir_hist_midrange',
+    'filters_auto_eq', 'eq_compare', 'spider',
+    'Frequency Response', 'Frequency Response Compensated', 'Target Deviation',
 ]);
 
-const STORAGE_KEY = 'spinorama-graph-options';
-
-const DEFAULTS = { trend: true, zones: true, annotations: true, grid: true, legend: true, smooth: '0', splrange: '' };
-
-function loadOptions() {
-    try {
-        return { ...DEFAULTS, ...JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}') };
-    } catch {
-        return { ...DEFAULTS };
-    }
+export function isDynamicMeasurement(measurement) {
+    return DYNAMIC_MEASUREMENTS.has(measurement);
 }
+
+import { DEFAULTS, STORAGE_KEY, loadOptions, applyPlotLayout } from './graph_preferences.js';
 
 export function parseGraphPath(pathname) {
     const segments = pathname.split('/').filter(Boolean).map(decodeURIComponent);
+    if (segments.length === 3 && segments[0] === 'speakers' && ['eq_compare.html', 'spider.html'].includes(segments[2])) {
+        return { speaker: segments[1], origin: 'overview', version: 'overview', measurement: segments[2].slice(0, -'.html'.length), kind: 'speaker-overview' };
+    }
+    if (segments.length === 4 && segments[0] === 'speakers' && segments[3].endsWith('.html')) {
+        const measurement = segments[3].slice(0, -'.html'.length);
+        if (measurement.startsWith('filters_') && isDynamicMeasurement(measurement)) {
+            return { speaker: segments[1], origin: segments[2], version: 'filters', measurement };
+        }
+    }
     // /speakers/<speaker>/<origin>/<version>/<graph>.html
-    if (segments.length !== 5 || segments[0] !== 'speakers' || !segments[4].endsWith('.html')) {
+    if (segments.length !== 5 || !['speakers', 'headphones'].includes(segments[0]) || !segments[4].endsWith('.html')) {
         return null;
     }
-    return {
+    const info = {
         speaker: segments[1],
         origin: segments[2],
         version: segments[3],
         measurement: segments[4].slice(0, -'.html'.length),
     };
+    if (segments[0] === 'headphones') info.kind = 'headphone';
+    return info;
 }
 
 export function buildGraphUrl(info, options, width) {
     const params = new URLSearchParams({
+        render_version: '17',
         measurement: info.measurement,
         speaker: info.speaker,
         origin: info.origin,
@@ -80,16 +109,39 @@ export function buildGraphUrl(info, options, width) {
         smooth: options.smooth,
         dark: options.dark ? '1' : '0',
         colorful: options.colorful ? '1' : '0',
+        markers: (options.colorful ? options.markers_color === true : options.markers_bw !== false) ? '1' : '0',
+        palette: options.palette || 'default',
+        contour_scale: options.contour_scale || 'default',
+        colorbar: options.colorbar === false ? '0' : '1',
+        phase: options.phase === false ? '0' : '1',
+        group_delay: options.group_delay === false ? '0' : '1',
+        phase_wrap: options.phase_wrap === false ? '0' : '1',
+        phase_remove_delay: options.phase_remove_delay === false ? '0' : '1',
+        legend_position: options.legend_position || 'default',
+        legend_label: options.legend_label || 'default',
+        font_family: options.font_family || 'default',
     });
+    if (info.kind) params.set('kind', info.kind);
+    for (const key of ['fontdelta', 'margin_l', 'margin_r', 'margin_t', 'margin_b', 'colorbar_thickness', 'colorbar_length', 'legend_x', 'legend_y']) {
+        if (options[key] && options[key] !== '0') params.set(key, options[key]);
+    }
     if (options.splrange) {
         params.set('splrange', options.splrange);
     }
+    if (options.font_color) params.set('font_color', options.font_color);
     return `/graph-render/graph.webp?${params.toString()}`;
 }
 
 export function isDefaultOptions(options) {
     return (
-        !options.dark && !options.colorful &&
+        !options.dark && !options.colorful && options.markers_bw !== false &&
+        (options.font_family || 'default') === 'default' && !options.font_color &&
+        (options.legend_position || 'default') === 'default' && (options.legend_label || 'default') === 'default' &&
+        ['legend_x', 'legend_y'].every(key => !options[key] || Number(options[key]) === 0) &&
+        options.phase !== false && options.phase_wrap !== false && options.phase_remove_delay !== false &&
+        (options.contour_scale || 'default') === 'default' && options.colorbar !== false &&
+        ['colorbar_thickness', 'colorbar_length'].every(key => !options[key] || options[key] === '0') &&
+        ['fontdelta', 'margin_l', 'margin_r', 'margin_t', 'margin_b'].every(key => !options[key] || options[key] === '0') &&
         options.trend === DEFAULTS.trend &&
         options.zones === DEFAULTS.zones &&
         (options.annotations ?? true) === DEFAULTS.annotations &&
@@ -103,11 +155,17 @@ export function isDefaultOptions(options) {
 export function initGraphOptions() {
     const bar = document.getElementById('graph-options');
     if (!bar) return;
-    const targets = [...document.querySelectorAll('.graph img, .graph-grid img')].map(img => {
+    applyPlotLayout();
+    const updateGroupDelayVisibility = () => {
+        const show = loadOptions().group_delay !== false;
+        document.querySelectorAll('[data-group-delay]').forEach(cell => { cell.hidden = !show; });
+    };
+    updateGroupDelayVisibility();
+    const targets = [...document.querySelectorAll('.graph img, .graph-grid img, .directivity-plot img, .eq-graph img')].map(img => {
         const staticSrc = img.getAttribute('src');
         const path = new URL(staticSrc, window.location.href).pathname.replace(/\.webp$/, '.html');
         return { img, staticSrc, info: parseGraphPath(path) };
-    }).filter(target => target.info && DYNAMIC_MEASUREMENTS.has(target.info.measurement));
+    }).filter(target => target.info && isDynamicMeasurement(target.info.measurement));
     if (!targets.length) { bar.remove(); return; }
     const options = loadOptions();
     const fields = {
@@ -215,7 +273,9 @@ export function initGraphOptions() {
             dark: document.documentElement.dataset.theme === 'dark',
             colorful: localStorage.getItem('spinorama-graph-colors') === 'color',
         };
-        const source = isDefaultOptions(effective) ? staticSrc : buildGraphUrl(info, effective, 1400);
+        const needsOverlay = info.measurement === 'On Axis' && img.hasAttribute('data-phase-available') && effective.group_delay !== false;
+        const needsSurface = info.measurement.endsWith(' 3D');
+        const source = info.measurement !== 'Group Delay' && !needsOverlay && !needsSurface && isDefaultOptions(effective) ? staticSrc : buildGraphUrl(info, effective, 1400);
         target.wanted = source;
         target.failed = false;
         const pending = source !== target.applied || Boolean(target.loading);
@@ -256,7 +316,7 @@ export function initGraphOptions() {
         for (const { img } of targets) observer.observe(img);
     }
 
-    window.addEventListener('spinorama-config-change', () => targets.forEach(updateImage));
+    window.addEventListener('spinorama-config-change', () => { applyPlotLayout(); updateGroupDelayVisibility(); targets.forEach(updateImage); });
     bar.addEventListener('change', apply);
     bar.querySelector('[data-action="reset"]')?.addEventListener('click', () => {
         for (const key of ['trend', 'zones', 'annotations', 'grid', 'legend']) {

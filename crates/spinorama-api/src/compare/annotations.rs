@@ -208,7 +208,7 @@ pub(super) fn draw_annotations(
             font_px,
             l + padding,
             centered_baseline(font, &r.4, font_px, center.1),
-            SINGLE_COLOR,
+            opts.text_color(),
         );
     }
 }
