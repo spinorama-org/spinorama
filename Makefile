@@ -25,6 +25,7 @@ WORKSPACE_MANIFEST := Cargo.toml
 DEV_HOST ?= 127.0.0.1
 DEV_PORT ?= 8888
 GRAPH_DEV_RENDER_LIMIT ?= 1000
+DEV_GRAPH_COUNT ?= 20
 DEV_URL ?= http://localhost:$(DEV_PORT)
 SPEAKER ?=
 export PYTHONPATH := .:./src:./src/spinorama:./src/website:./scripts
@@ -34,7 +35,7 @@ PYTHON_LINT_PATHS ?= src scripts tests
 	rust-clippy build build-dev build-dev-full build-dev-site rebuild serve graph-dev test-graph-dev graph-variants dev run \
 	test test-rust test-python test-js test-dev test-annotations test-annotations-rust lint lint-python \
 	lint-python-strict check annotations clean generate-check generate-fmt generate-clippy \
-	generate-test generate-build renderer-build graphs images check-meta check-meta-files check-public-dist \
+	generate-test generate-build renderer-build graphs images images-dev check-meta check-meta-files check-public-dist \
 	workspace-check workspace-fmt workspace-clippy workspace-test workspace-build \
 	api-check api-fmt api-clippy api-test api-build deploy-dev deploy-nginx-dev \
 	deploy-binaries-dev deploy-binaries-prod deploy-binaries-all stage-api-prod metaedit test-metaedit python-reference
@@ -119,6 +120,10 @@ graphs: generate-build ## Generate private graph payloads; optional SPEAKER and 
 
 images: generate-build renderer-build ## Rebuild both binaries and regenerate PNG/WebP; optional SPEAKER and VERSION.
 	"$(GENERATE_GRAPH_BIN)" --metadata-dir "$(METADATA_DIR)" --measurements-root "$(MEASUREMENTS_ROOT)" $(GRAPH_SELECTION) --jobs "$(JOBS)" --render-images-bin "$(RENDER_IMAGES_BIN)" --render-png --render-webp --force
+
+images-dev: generate-build renderer-build ## Regenerate graphs for the first 20 speakers on the local home page.
+	@$(PYTHON) -c 'import os, sys; p="dist/json/metadata.json"; os.path.isfile(p) or sys.exit("Missing " + p + "; run make build-dev first")'
+	node scripts/generate_dev_graphs.mjs "dist/json/metadata.json" "$(GENERATE_GRAPH_BIN)" "$(MEASUREMENTS_ROOT)" "$(RENDER_IMAGES_BIN)" "$(JOBS)" "$(DEV_GRAPH_COUNT)"
 
 check-meta: generate-build ## Validate speaker metadata with the Rust generator.
 	"$(GENERATE_GRAPH_BIN)" --metadata-dir "$(METADATA_DIR)" --check-meta

@@ -168,7 +168,7 @@ pub fn to_json_string(figure: &Figure) -> Result<String> {
         "freq_max": freq_max,
         "y_min": y_min,
         "y_max": y_max,
-        "y_range": if figure.name == "Group Delay" { figure.y_range.unwrap_or([-5.0, 5.0]) } else { [-45.0, 5.0] },
+        "y_range": if figure.name == "Group Delay" { figure.y_range.unwrap_or([-5.0, 5.0]) } else if figure.name == "filters_eq_full" { figure.y_range.unwrap_or([-45.0, 5.0]) } else { [-45.0, 5.0] },
         "y2_range": figure.secondary_axis.as_ref().map_or([-10.0, 40.0], |axis| axis.range),
         "traces": traces,
         "annotation_requests": crate::figures::cea_overlays::requests(figure),

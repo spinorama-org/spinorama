@@ -711,24 +711,27 @@ fn filters_figures(args: &Args, input: &Input, target: Option<&[f64]>, peq: &Peq
                     (-(limited - ideal)).min(args.options.max_db)
                 })
                 .collect();
-            figures.push(Figure::scatter(
-                "filters_eq_full",
-                format!("EQ v.s. Target for {} ({origin})", args.speaker),
-                full.clone(),
-                vec![
-                    Trace::new("autoEQ", peq_response_db(&full, peq), Axis::Primary),
-                    Trace::new(
-                        format!("error {short}"),
-                        interp_linear_clamp(&full, &input.freq, &error),
-                        Axis::Primary,
-                    ),
-                    Trace::new(
-                        format!("ideal {short}"),
-                        interp_linear_clamp(&full, &input.freq, &line),
-                        Axis::Primary,
-                    ),
-                ],
-            ));
+            figures.push(
+                Figure::scatter(
+                    "filters_eq_full",
+                    format!("EQ v.s. Target for {} ({origin})", args.speaker),
+                    full.clone(),
+                    vec![
+                        Trace::new("autoEQ", peq_response_db(&full, peq), Axis::Primary),
+                        Trace::new(
+                            format!("error {short}"),
+                            interp_linear_clamp(&full, &input.freq, &error),
+                            Axis::Primary,
+                        ),
+                        Trace::new(
+                            format!("ideal {short}"),
+                            interp_linear_clamp(&full, &input.freq, &line),
+                            Axis::Primary,
+                        ),
+                    ],
+                )
+                .with_eq_range(),
+            );
         }
     }
 

@@ -92,7 +92,10 @@ pub(super) fn render(
         );
     }
     let cell_w = (right - left) / 2.0;
-    let cell_h = (bottom - top) / 8.0;
+    // Match the original eight-row EQ report: spin plots are tallest and
+    // histogram rows are compact.
+    let row_weights = [0.15, 0.20, 0.15, 0.066, 0.15, 0.066, 0.15, 0.066];
+    let weight_sum: f64 = row_weights.iter().sum();
     let colors = opts.palette.colors().unwrap_or(vec![
         Rgb([31, 119, 180]),
         Rgb([214, 39, 40]),
@@ -142,15 +145,32 @@ pub(super) fn render(
             } else {
                 0.0
             };
-        let y0 = top
-            + row as f64 * cell_h
-            + 30.0
+        let row_start = top + (bottom - top) * row_weights[..row].iter().sum::<f64>() / weight_sum;
+        let row_end = row_start + (bottom - top) * row_weights[row] / weight_sum;
+        let row_height = row_end - row_start;
+        let top_padding = if *is_histogram {
+            row_height * 0.18
+        } else {
+            30.0
+        };
+        let bottom_padding = if *is_histogram {
+            row_height * 0.22
+        } else {
+            35.0
+        };
+        let legend_padding = if *is_histogram {
+            row_height * 0.15
+        } else {
+            40.0
+        };
+        let y0 = row_start
+            + top_padding
             + if opts.legend && opts.legend_position == LegendPosition::Top {
-                40.0
+                legend_padding
             } else {
                 0.0
             };
-        let y1 = top + (row + 1) as f64 * cell_h - 35.0;
+        let y1 = row_end - bottom_padding;
         let mut legend = Vec::new();
         if let Some(font) = &font {
             let title = titles[index]["text"].as_str().unwrap_or("");
@@ -161,14 +181,14 @@ pub(super) fn render(
                 fit_text(font, title, font_px, cell_w - 30.0),
                 x0,
                 y0 - if opts.legend && opts.legend_position == LegendPosition::Top {
-                    58.0
+                    legend_padding + 18.0
                 } else {
                     12.0
                 },
                 ink,
             );
         }
-        if opts.grid {
+        if opts.grid && *is_histogram {
             for tick in 0..=4 {
                 let t = f64::from(tick) / 4.0;
                 draw_segment(
@@ -281,24 +301,38 @@ pub(super) fn render(
             ensure!(!freq.is_empty(), "invalid response bundle");
             let mut range = axis_range(&[&bundle], "y").unwrap_or((-45.0, 5.0));
             if index < 2 {
-                let (min, max) = bundle
-                    .traces
-                    .iter()
+                range = eq_response_range(&[&bundle]);
+            } else if matches!(index, 4 | 5 | 8 | 9 | 12 | 13) {
+                let other = parse_bundle(std::str::from_utf8(&inputs[index ^ 1])?)?;
+                let (min, max) = [&bundle, &other]
+                    .into_iter()
+                    .flat_map(|item| &item.traces)
+                    .filter(|trace| trace.axis == "y" && trace.polygon.is_empty())
                     .flat_map(|trace| &trace.values)
                     .copied()
-                    .filter(|v| v.is_finite())
-                    .fold((0.0_f64, 0.0_f64), |(min, max), v| (min.min(v), max.max(v)));
-                let pad = ((max - min) * 0.1).max(1.0);
-                range = (min - pad, max + pad);
+                    .filter(|value| value.is_finite())
+                    .fold((-10.0_f64, 5.0_f64), |(min, max), value| {
+                        (min.min(value), max.max(value))
+                    });
+                range = (
+                    ((min / 5.0).floor() * 5.0).max(-15.0),
+                    ((max / 5.0).ceil() * 5.0).min(20.0),
+                );
             }
-            if let Some(span) = opts.spl_range_db {
+            if index >= 2
+                && let Some(span) = opts.spl_range_db
+            {
                 range.0 = range.1 - span;
             }
-            if let Some(font) = &font {
-                for (label, y) in [
-                    (format!("{:.0}", range.0), y1),
-                    (format!("{:.0}", range.1), y0),
-                ] {
+            let ticks = nice_ticks(range.0, range.1);
+            let tick_stride = if ticks.len() > 6 { 2 } else { 1 };
+            for tick in ticks.into_iter().step_by(tick_stride) {
+                let y = y1 - (tick - range.0) / (range.1 - range.0) * (y1 - y0);
+                if opts.grid {
+                    draw_segment(&mut image, (x0, y), (x1, y), grid, 0.7);
+                }
+                if let Some(font) = &font {
+                    let label = fmt_tick(tick);
                     draw_text(
                         &mut image,
                         font,
@@ -310,14 +344,18 @@ pub(super) fn render(
                     );
                 }
             }
-            let y2 = axis_range(&[&bundle], "y2").unwrap_or(range);
+            let y2 = (-5.0, 45.0);
             if let Some(font) = &font
                 && bundle
                     .visible_traces(opts, false)
                     .iter()
                     .any(|trace| trace.axis == "y2")
             {
-                for (label, y) in [(format!("{:.0}", y2.0), y1), (format!("{:.0}", y2.1), y0)] {
+                let (min, max) = di_display_range(&[&bundle], y2);
+                let mut tick = min;
+                while tick <= max {
+                    let label = fmt_tick(tick);
+                    let y = y1 - (tick - y2.0) / (y2.1 - y2.0) * (y1 - y0);
                     draw_text(
                         &mut image,
                         font,
@@ -326,6 +364,19 @@ pub(super) fn render(
                         x1 + 3.0,
                         y + 4.0,
                         ink,
+                    );
+                    tick += 5.0;
+                }
+                if column == 1 {
+                    let center = y1 - ((min + max) / 2.0 - y2.0) / (y2.1 - y2.0) * (y1 - y0);
+                    draw_axis_title(
+                        &mut image,
+                        font,
+                        "DI (dB)",
+                        font_px * 0.7,
+                        x1 + 25.0,
+                        center,
+                        (true, ink, background),
                     );
                 }
             }
@@ -393,8 +444,21 @@ pub(super) fn render(
                 }
             }
             if let Some(font) = &font {
-                for (frequency, label) in [(100.0, "100"), (1000.0, "1k"), (10000.0, "10k")] {
+                for (frequency, label) in [
+                    (50.0, "50"),
+                    (100.0, "100"),
+                    (200.0, "200"),
+                    (500.0, "500"),
+                    (1000.0, "1k"),
+                    (2000.0, "2k"),
+                    (5000.0, "5k"),
+                    (10000.0, "10k"),
+                ] {
                     if frequency >= bundle.freq_min && frequency <= bundle.freq_max {
+                        if opts.grid {
+                            let x = map_x(frequency);
+                            draw_segment(&mut image, (x, y0), (x, y1), grid, 0.7);
+                        }
                         draw_text(
                             &mut image,
                             font,

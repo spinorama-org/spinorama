@@ -462,6 +462,46 @@
 }
 
 /* Plot settings section inside config panel */
+#plot-preferences > .field.is-grouped,
+#plot-preferences > fieldset.field {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr));
+  gap: 0.75rem 1rem;
+  align-items: end;
+}
+
+#plot-preferences > .field.is-grouped > .control,
+#plot-preferences > fieldset.field > .control {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0.35rem;
+  min-width: 0;
+  margin: 0;
+}
+
+#plot-preferences > .field.is-grouped > .checkbox,
+#plot-preferences > fieldset.field > .checkbox {
+  flex-direction: row;
+  align-items: center;
+  min-height: 2rem;
+}
+
+#plot-preferences .select,
+#plot-preferences .select select {
+  width: 100%;
+}
+
+#plot-preferences input[type="color"] {
+  height: 2rem;
+  width: 100%;
+}
+
+#plot-preferences fieldset > legend {
+  margin-bottom: 0.5rem;
+  font-weight: 600;
+}
+
 #global-config-panel {
   width: 100%;
 }

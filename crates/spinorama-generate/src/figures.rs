@@ -307,6 +307,22 @@ impl Figure {
         self.show_zero_line = false;
         self
     }
+
+    /// Sets a close-up range around the first trace's EQ response.
+    #[must_use]
+    pub fn with_eq_range(mut self) -> Self {
+        let (min, max) = self
+            .traces
+            .iter()
+            .take(1)
+            .flat_map(|trace| &trace.values)
+            .filter(|v| v.is_finite())
+            .fold((-5.0_f64, 5.0_f64), |(min, max), &value| {
+                (min.min(value), max.max(value))
+            });
+        self.y_range = Some([(min / 5.0).floor() * 5.0, (max / 5.0).ceil() * 5.0]);
+        self
+    }
 }
 
 /// Marker symbols used to distinguish curves that share one colour.
@@ -1622,7 +1638,8 @@ pub fn eq_filter_figures(
             "PEQ v.s. Target",
             full_freq.clone(),
             eq_full_traces,
-        ),
+        )
+        .with_eq_range(),
         Figure::scatter(
             "filters_spin_noeq",
             format!("{speaker} spinorama"),

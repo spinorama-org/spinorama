@@ -132,6 +132,8 @@ Spinorama Python distribution.
 
 Generate the site and speaker graphs first (`make build-dev-full` and `make graphs`). Run `make graph-dev` and open a graph at `http://localhost:8888`. This serves the current graph preference scripts and routes graph rendering to a locally built API using `dist-private/speakers` and `dist-private/headphones`. Changes to those scripts take effect on reload; restart the server after changing Rust code. The local server allows 1,000 new graph renders per minute by default; set `GRAPH_DEV_RENDER_LIMIT` to change that limit.
 
+For a smaller refresh, run `make images-dev` after building the site. It recomputes the graph data and PNG/WebP images for the 20 speakers on the default home page, using the built site's metadata and the same date ordering as the page. All available measurements for those speakers are included. Set `DEV_GRAPH_COUNT` to change the number, or `JOBS` to change the number of generator workers. The command updates local files; deploy the site separately if needed.
+
 In another terminal, run `make test-graph-dev` to check that the real rendered image changes when switching colors and themes. The default test uses Moondrop MM3A; set `SPINORAMA_GRAPH_PATH` to another generated standalone graph page if needed. `DEV_PORT` selects a different port for both commands.
 
 To export pictures for one speaker without a browser, run:

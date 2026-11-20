@@ -36,7 +36,7 @@ describe('graph options', () => {
             1400
         );
         expect(url).toContain('/graph-render/graph.webp?');
-        expect(url).toContain('render_version=17');
+        expect(url).toContain('render_version=18');
         expect(url).toContain('measurement=On+Axis');
         expect(url).toContain('trend=0');
         expect(url).toContain('legend=0');

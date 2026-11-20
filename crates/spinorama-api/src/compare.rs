@@ -37,7 +37,7 @@ mod spider;
 mod summary;
 
 /// Cache namespace; bump when the rendered picture changes shape.
-pub(crate) const COMPARE_CACHE_VERSION: &str = "compare-v35-markers-klippel";
+pub(crate) const COMPARE_CACHE_VERSION: &str = "compare-v36-axis-eq-summary";
 
 const CONTOUR_MEASUREMENTS: [&str; 8] = [
     "SPL Horizontal Contour",
@@ -2372,6 +2372,44 @@ fn watermark_text(source: &str) -> String {
     }
 }
 
+fn eq_response_range(bundles: &[&Bundle]) -> (f64, f64) {
+    let has_eq = bundles
+        .iter()
+        .flat_map(|bundle| &bundle.traces)
+        .any(|trace| trace.axis == "y" && trace.name.eq_ignore_ascii_case("autoeq"));
+    let (min, max) = bundles
+        .iter()
+        .flat_map(|bundle| &bundle.traces)
+        .filter(|trace| trace.axis == "y" && (!has_eq || trace.name.eq_ignore_ascii_case("autoeq")))
+        .flat_map(|trace| &trace.values)
+        .copied()
+        .filter(|value| value.is_finite())
+        .fold((0.0_f64, 0.0_f64), |(min, max), value| {
+            (min.min(value), max.max(value))
+        });
+    (
+        ((min / 5.0).floor() * 5.0).min(-5.0),
+        ((max / 5.0).ceil() * 5.0).max(5.0),
+    )
+}
+
+fn di_display_range(bundles: &[&Bundle], axis: (f64, f64)) -> (f64, f64) {
+    let (min, max) = bundles
+        .iter()
+        .flat_map(|bundle| &bundle.traces)
+        .filter(|trace| trace.axis == "y2" && !trace.name.to_lowercase().contains("zone"))
+        .flat_map(|trace| &trace.values)
+        .copied()
+        .filter(|value| value.is_finite())
+        .fold((0.0_f64, 0.0_f64), |(min, max), value| {
+            (min.min(value), max.max(value))
+        });
+    (
+        ((min / 5.0).floor() * 5.0).min(-5.0).max(axis.0),
+        ((max / 5.0).ceil() * 5.0).max(5.0).min(axis.1),
+    )
+}
+
 /// Renders one or two bundles (single graph, or A solid / B dashed
 /// overlay) at `width`, then hardens the result to WebP bytes.
 fn render_bundles(
@@ -2387,7 +2425,16 @@ fn render_bundles(
             .iter()
             .any(|t| t.axis == "y2")
     });
-    let mut y_range = if graph_name == "Group Delay" {
+    let is_directivity = matches!(
+        graph_name,
+        "Horizontal Directivity" | "Vertical Directivity"
+    );
+    let is_eq_response = matches!(graph_name, "filters_eq" | "filters_eq_full");
+    let mut y_range = if is_directivity {
+        (-180.0, 180.0)
+    } else if is_eq_response {
+        eq_response_range(bundles)
+    } else if graph_name == "Group Delay" {
         let (min, max) = bundles
             .iter()
             .flat_map(|bundle| &bundle.traces)
@@ -2403,6 +2450,8 @@ fn render_bundles(
         axis_range(bundles, "y").unwrap_or((-40.0, 10.0))
     };
     if graph_name != "Group Delay"
+        && !is_directivity
+        && !is_eq_response
         && let Some(span) = opts.spl_range_db
     {
         y_range = (y_range.1 - span, y_range.1);
@@ -2735,7 +2784,12 @@ fn render_bundles(
             }
         }
     }
-    for tick in nice_ticks(y_range.0, y_range.1) {
+    let primary_ticks = if is_directivity {
+        vec![-180.0, -90.0, 0.0, 90.0, 180.0]
+    } else {
+        nice_ticks(y_range.0, y_range.1)
+    };
+    for tick in primary_ticks {
         let y = y_of(tick, y_range);
         if opts.grid {
             draw_segment(&mut img, (plot_x0, y), (plot_x1, y), GRID, f64::from(SS));
@@ -2759,7 +2813,14 @@ fn render_bundles(
             let (min, max) = phase_range.unwrap_or(range);
             nice_ticks(min, max)
         } else {
-            nice_ticks(range.0, range.1)
+            let (min, max) = di_display_range(bundles, range);
+            let mut ticks = Vec::new();
+            let mut tick = min;
+            while tick <= max {
+                ticks.push(tick);
+                tick += 5.0;
+            }
+            ticks
         };
         for tick in ticks {
             let y = y_of(tick, range);
@@ -2788,6 +2849,8 @@ fn render_bundles(
             font,
             if graph_name == "Group Delay" {
                 "Group delay (ms)"
+            } else if is_directivity {
+                "Angle (deg)"
             } else {
                 "SPL (dB)"
             },
@@ -2807,7 +2870,12 @@ fn render_bundles(
                 } else {
                     s(f64::from(width) - 15.0)
                 },
-                (plot_y0 + plot_y1) / 2.0,
+                if phase_axis {
+                    (plot_y0 + plot_y1) / 2.0
+                } else {
+                    let (min, max) = di_display_range(bundles, y2_range.unwrap_or(y_range));
+                    y_of((min + max) / 2.0, y2_range.unwrap_or(y_range))
+                },
                 (true, text_color, Rgb([255, 255, 255])),
             );
         }
@@ -3394,6 +3462,39 @@ mod tests {
             count(&comparison, orange) > 40,
             "second speaker should retain orange"
         );
+    }
+
+    #[test]
+    fn eq_axes_round_outward_in_five_db_steps() {
+        let mut bundle = parse_bundle(&bundle_json(&[0, -100, -200, -300], &[0, 0, 0, 0])).unwrap();
+        bundle.traces[0].values = vec![-4.1, 4.9];
+        assert_eq!(eq_response_range(&[&bundle]), (-5.0, 5.0));
+        bundle.traces[0].values = vec![-7.0, 7.0];
+        assert_eq!(eq_response_range(&[&bundle]), (-10.0, 10.0));
+        bundle.traces[0].values = vec![-1.0, 7.0];
+        assert_eq!(eq_response_range(&[&bundle]), (-5.0, 10.0));
+        bundle.traces[0].name = "autoEQ".into();
+        bundle.traces.push(Trace {
+            name: "error ON".into(),
+            axis: "y".into(),
+            values: vec![50.0],
+            ..Trace::default()
+        });
+        assert_eq!(eq_response_range(&[&bundle]), (-5.0, 10.0));
+    }
+
+    #[test]
+    fn di_labels_cover_data_without_changing_the_axis_mapping() {
+        let mut bundle = parse_bundle(&bundle_json(&[0, -100, -200, -300], &[0, 0, 0, 0])).unwrap();
+        bundle.traces.push(Trace {
+            name: "Sound Power DI".into(),
+            axis: "y2".into(),
+            values: vec![0.0, 11.56],
+            ..Trace::default()
+        });
+        assert_eq!(di_display_range(&[&bundle], (-5.0, 45.0)), (-5.0, 15.0));
+        bundle.traces.last_mut().unwrap().values.push(17.0);
+        assert_eq!(di_display_range(&[&bundle], (-5.0, 45.0)), (-5.0, 20.0));
     }
 
     #[test]

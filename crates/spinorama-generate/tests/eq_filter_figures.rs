@@ -3,7 +3,7 @@
 // Rust guideline compliant 2026-02-21
 
 use spinorama_generate::compute::cea2034::Cea2034;
-use spinorama_generate::figures::{FigureKind, eq_filter_figures};
+use spinorama_generate::figures::{Axis, Figure, FigureKind, Trace, eq_filter_figures};
 use spinorama_generate::filters::apo::parse_apo;
 use spinorama_generate::render::plotly_json::to_json_string;
 
@@ -29,6 +29,38 @@ fn synthetic_cea() -> Cea2034 {
         sound_power_di: vec![0.0; 100],
         estimated_inroom: curve,
         sensitivity_db: 85.0,
+    }
+}
+
+#[test]
+fn eq_target_axis_follows_eq_in_five_db_steps() {
+    for (eq, expected) in [
+        (vec![-2.0, 3.0], [-5.0, 5.0]),
+        (vec![-2.0, 7.0], [-5.0, 10.0]),
+        (vec![-11.0, 2.0], [-15.0, 5.0]),
+        (vec![-6.0, 11.0], [-10.0, 15.0]),
+    ] {
+        let figure = Figure::scatter(
+            "filters_eq_full",
+            "PEQ vs Target",
+            vec![100.0, 1000.0],
+            vec![
+                Trace::new("autoEQ", eq, Axis::Primary),
+                Trace::new("error", vec![-30.0, 30.0], Axis::Primary),
+            ],
+        )
+        .with_eq_range();
+        let json: serde_json::Value =
+            serde_json::from_str(&to_json_string(&figure).unwrap()).unwrap();
+        assert_eq!(
+            json["layout"]["yaxis"]["range"],
+            serde_json::json!(expected)
+        );
+        let bundle: serde_json::Value = serde_json::from_str(
+            &spinorama_generate::render::trace_bundle::to_json_string(&figure).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(bundle["y_range"], serde_json::json!(expected));
     }
 }
 

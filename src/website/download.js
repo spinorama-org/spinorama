@@ -137,7 +137,7 @@ export function constructCompareUrl(metaSpeakers, graph, sideA, sideB, width) {
         w: String(width),
     });
     const options = loadOptions();
-    params.set('render_version', '11');
+    params.set('render_version', '12');
     params.set('palette', options.palette);
     params.set('legend_position', options.legend_position);
     params.set('legend_label', options.legend_label);

@@ -95,7 +95,7 @@ export function parseGraphPath(pathname) {
 
 export function buildGraphUrl(info, options, width) {
     const params = new URLSearchParams({
-        render_version: '17',
+        render_version: '18',
         measurement: info.measurement,
         speaker: info.speaker,
         origin: info.origin,
