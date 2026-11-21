@@ -87,5 +87,20 @@ fn headphone_graph_writes_python_layout() {
     )
     .expect("parse eq");
     assert_eq!(eq_payload["data"].as_array().expect("traces").len(), 3);
+    write(
+        &root.join(format!("datas/headphone_eq/{hp}/iir-autoeq-score.txt")),
+        "Filter  1: ON PK Fc 1000 Hz Gain -9.00 dB Q 1.00\n",
+    );
+    let rerun = Command::new(env!("CARGO_BIN_EXE_generate-headphone-graph"))
+        .args(["--headphones", "--no-public-images", "--data-dir"])
+        .arg(&root)
+        .status()
+        .expect("rerun with changed EQ");
+    assert!(rerun.success());
+    let updated: Value = serde_json::from_slice(
+        &std::fs::read(eq.join("Frequency Response.json")).expect("updated EQ graph"),
+    )
+    .expect("JSON");
+    assert_ne!(eq_payload["data"], updated["data"]);
     let _ = std::fs::remove_dir_all(&root);
 }

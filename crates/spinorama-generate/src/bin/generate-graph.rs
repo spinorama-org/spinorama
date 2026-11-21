@@ -10,6 +10,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
 use anyhow::{Context, Result, bail};
@@ -33,6 +34,8 @@ use spinorama_generate::render::{
 
 #[global_allocator]
 static GLOBAL: MiMalloc = MiMalloc;
+
+static UNCHANGED_FILES: AtomicUsize = AtomicUsize::new(0);
 
 #[derive(Clone)]
 struct Args {
@@ -417,7 +420,7 @@ fn run_headphone(args: &Args, freq: &[f64], spl: &[f64], started: Instant) -> Re
         if changed {
             println!("wrote {}", written.display());
         } else {
-            println!("skip (unchanged): {}", written.display());
+            UNCHANGED_FILES.fetch_add(1, Ordering::Relaxed);
         }
     }
     println!(
@@ -616,7 +619,7 @@ fn run_one(args: &Args) -> Result<()> {
         if changed {
             println!("wrote {}", written.display());
         } else {
-            println!("skip (unchanged): {}", written.display());
+            UNCHANGED_FILES.fetch_add(1, Ordering::Relaxed);
         }
     }
     remove_stale_contours(&figures, &[&out_dir]);
@@ -727,7 +730,7 @@ fn run_one(args: &Args) -> Result<()> {
                     if changed {
                         println!("wrote {}", written.display());
                     } else {
-                        println!("skip (unchanged): {}", written.display());
+                        UNCHANGED_FILES.fetch_add(1, Ordering::Relaxed);
                     }
                 }
                 println!("{} EQ figures from {}", eq_figures.len(), eq_file.display());
@@ -831,7 +834,6 @@ fn catalogue_entries(args: &Args) -> Result<Vec<spinorama_generate::metadata::Ca
 
 fn run_batch(args: &Args) -> Result<()> {
     use rayon::prelude::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
 
     let entries = catalogue_entries(args)?;
     // Filter first so --limit caps the work list deterministically
@@ -1031,7 +1033,13 @@ fn run(args: &Args) -> Result<()> {
 
 fn main() -> ExitCode {
     match parse_args().and_then(|args| run(&args)) {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(()) => {
+            let count = UNCHANGED_FILES.load(Ordering::Relaxed);
+            if count > 0 {
+                println!("Skipped {count} unchanged graph files");
+            }
+            ExitCode::SUCCESS
+        }
         Err(error) => {
             eprintln!("generate-graph: {error:#}");
             ExitCode::FAILURE

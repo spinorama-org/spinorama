@@ -46,6 +46,8 @@ def test_dev_deploy_identifies_production_metadata_bundle_before_sync(tmp_path):
 )
 def test_full_website_requires_headphone_outputs_and_orders_scores(tmp_path, failure):
     shutil.copy2(ROOT / "update_website.sh", tmp_path)
+    (tmp_path / "scripts").mkdir(exist_ok=True)
+    shutil.copy2(ROOT / "scripts/website_speaker_graphs.py", tmp_path / "scripts")
     log = tmp_path / "commands.jsonl"
     shim = (
         f"#!{sys.executable}\n"

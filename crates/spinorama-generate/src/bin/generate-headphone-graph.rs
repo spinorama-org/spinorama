@@ -470,11 +470,38 @@ fn process_headphone(
             .unwrap_or("ASR");
         let out_dir = dist_dir.join(hp_name).join(origin).join(default_m);
         let private_out = private_root.join(hp_name).join(origin).join(default_m);
+        let target_key = target_key_for_shape(shape);
+        let target_file = args
+            .targets_dir
+            .clone()
+            .unwrap_or_else(|| args.data_dir.join("datas/headphone_targets"))
+            .join(format!("{target_key}.csv"));
+        let eq_dir = eq_root.join(hp_name);
+        let eq_current = |key: &str, file: &Path| {
+            let dir = private_out.with_file_name(format!("{default_m}_eq_{key}"));
+            ["Frequency Response.json", "Target Deviation.json"]
+                .iter()
+                .all(|name| {
+                    let graph = dir.join(name);
+                    [&fr_file, &target_file, file]
+                        .iter()
+                        .all(|input| is_fresh(&graph, input, args.force))
+                })
+        };
         if is_fresh(
             &private_out.join("Frequency Response.json"),
             &fr_file,
             args.force,
-        ) {
+        ) && (!targets.contains_key(target_key)
+            || (is_fresh(
+                &private_out.join("Target Deviation.json"),
+                &target_file,
+                args.force,
+            ) && EQ_VARIANTS.iter().all(|(key, stem, _)| {
+                let file = eq_dir.join(format!("{stem}.txt"));
+                !file.is_file() || eq_current(key, &file)
+            })))
+        {
             return Ok(None);
         }
         let (freq, spl) = load_csv_curve(&fr_file)?;
@@ -499,7 +526,6 @@ fn process_headphone(
             &mut pending,
         )?;
 
-        let target_key = target_key_for_shape(shape);
         if let Some((t_freq, t_spl)) = targets.get(target_key) {
             let t_interp = interp_clamp(&freq, t_freq, t_spl);
             let mean_spl = mean_in_band(&freq, &spl, MEAN_MIN_HZ, MEAN_MAX_HZ);
@@ -560,7 +586,6 @@ fn process_headphone(
             )?;
 
             // EQ variants (Python: only when a target and the EQ dir exist).
-            let eq_dir = eq_root.join(hp_name);
             if eq_dir.is_dir() {
                 for (eq_key, file_stem, display) in EQ_VARIANTS {
                     let eq_file = eq_dir.join(format!("{file_stem}.txt"));
@@ -577,11 +602,7 @@ fn process_headphone(
                     let eq_out = PathBuf::from(format!("{}_eq_{eq_key}", out_dir.display()));
                     let eq_private =
                         PathBuf::from(format!("{}_eq_{eq_key}", private_out.display()));
-                    if is_fresh(
-                        &eq_private.join("Frequency Response.json"),
-                        &eq_file,
-                        args.force,
-                    ) {
+                    if eq_current(eq_key, &eq_file) {
                         continue;
                     }
                     let peq: Peq = filters.iter().map(RewFilter::to_biquad).collect();

@@ -149,7 +149,7 @@ fi
 # generate all speaker graphs with the Rust pipeline (incremental:
 # existing outputs are skipped unless --force is given)
 # shellcheck disable=SC2086
-"$GENERATE_GRAPH" --metadata-dir datas/measurements \
+python3 scripts/website_speaker_graphs.py "$GENERATE_GRAPH" --metadata-dir datas/measurements \
     --data-dir . $FORCE_FLAG $LIMIT_FLAG --render-png --render-webp
 status=$?
 if [ $status -ne 0 ]; then

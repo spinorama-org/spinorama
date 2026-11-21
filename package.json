@@ -1,32 +1,32 @@
 {
   "dependencies": {
-    "@babel/core": "8.1.2",
+    "@babel/core": "8.1.3",
     "bulma": "^1.0.4",
     "canvas": "^3.2.3",
     "fuse.js": "^7.5.0",
     "handlebars": "4.7.10",
     "npm-check-updates": "23.1.1",
-    "rollup": "^4.68.3",
+    "rollup": "^4.68.8",
     "tar": "^7.5.23"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",
-    "@vitest/coverage-v8": "^5.1.0",
-    "@vitest/ui": "^5.1.0",
+    "@vitest/coverage-v8": "^5.1.1",
+    "@vitest/ui": "^5.1.1",
     "eslint": "10.15.0",
     "eslint-config-prettier": "10.1.8",
     "globals": "17.14.0",
     "husky": "9.1.7",
     "jsdom": "31.0.1",
     "npm-check-updates": "23.1.1",
-    "oxlint": "1.93.0",
+    "oxlint": "1.94.0",
     "playwright": "1.65.1",
     "prettier": "3.10.1",
     "sass": "1.108.2",
-    "terser": "5.51.2",
+    "terser": "5.51.4",
     "vite": "8.3.8",
-    "vitest": "^5.1.0",
-    "w3c-html-validator": "2.2.3"
+    "vitest": "^5.1.1",
+    "w3c-html-validator": "2.2.4"
   },
   "scripts": {
     "local": "./scripts/generate_html.py --dev --sitedev=http://localhost:8888 --skip-speakers",
@@ -41,6 +41,7 @@
   },
   "allowScripts": {
     "canvas@3.2.3": true,
-    "@parcel/watcher@2.6.0": true
+    "@parcel/watcher@2.6.0": true,
+    "fsevents@2.3.3": true
   }
 }
