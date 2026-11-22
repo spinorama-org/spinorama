@@ -21,7 +21,7 @@ use crate::meta::sanitize_filename;
 use crate::metadata::{MeasurementQuality, SpeakerMeta};
 
 /// Number of speakers in the `metadata-head.json` chunk.
-pub const METADATA_HEAD_SIZE: usize = 20;
+pub const METADATA_HEAD_SIZE: usize = 21;
 
 /// Maps a preference score to the 0–100 site bucket (Python
 /// `compute_scaled_pref_score`).

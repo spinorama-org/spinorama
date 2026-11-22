@@ -87,7 +87,7 @@ fn parse_args() -> Result<Args> {
         eq_dir: PathBuf::from("datas/eq"),
         force: false,
         jobs: 0,
-        webp_quality: 82.0,
+        webp_quality: webp::SPEAKER_QUALITY,
         webp_lossless: false,
         font: None,
         render_images_bin: std::env::var_os("SPINORAMA_RENDER_IMAGES")

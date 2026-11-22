@@ -17,54 +17,52 @@
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-import glob
 import argparse
+from pathlib import Path
 import re
 import shutil
-import sys
 
 
-def process(speakername, filename, swap_hv=False):
-    numbers = re.compile(r"\d+")
-    parsed = numbers.findall(filename)
-    phi, theta = parsed[-2:]
-    print("debug: phi {} theta {}".format(phi, theta))
-    iphi = int(phi)
-    if iphi == 0:
-        orient = "_H"
-    elif iphi == 90:
-        orient = "_V"
+ANGLES = re.compile(r"Phi(\d+)Theta([+-]?\d+)\.txt$", re.IGNORECASE)
+CURVE_START = re.compile(r"^[ \t]*Curve\s*=\s*\[", re.MULTILINE)
+
+
+def write_curve(source, destination):
+    content = source.read_text()
+    if start := CURVE_START.search(content):
+        content, end, _ = content[start.end() :].partition("];")
+        if not end:
+            raise ValueError(f"{source} has no closing ]; for its curve")
     else:
-        print("phi is unknown {}".format(phi))
-        return
-    if swap_hv:
-        orient = "_V" if orient == "_H" else "_H"
+        first, _, rest = content.partition("\n")
+        if first.strip().lower().startswith("freq[hz]"):
+            content = rest
+    rows = content.strip("\n")
+    destination.write_text(f"Freq[Hz]     dBSPL  Phase[Deg]\n{rows}\n")
 
-    itheta = int(theta)
-    if itheta == 360:
-        return
-    elif itheta > 180:
-        itheta = itheta - 360
 
-    newname = "../{} {} {}.txt".format(speakername, orient, itheta)
+def process(speakername, swap_hv=False):
+    orientations = {0: "_V", 90: "_H"} if swap_hv else {0: "_H", 90: "_V"}
+    inputs = {}
+    for source in sorted(Path(".").glob("*.txt")):
+        match = ANGLES.search(source.name)
+        if match is None:
+            continue
+        phi, theta = map(int, match.groups())
+        if phi not in orientations or theta == 360:
+            continue
+        if theta > 180:
+            theta -= 360
+        key = (orientations[phi], theta)
+        if key in inputs:
+            raise ValueError(f"{inputs[key]} and {source} both map to {key[0]} {theta}°")
+        inputs[key] = source
 
-    with open(filename) as fin:
-        lines = fin.readlines()
-        istart = -1
-        for i in range(0, len(lines)):
-            if lines[i][0:7] == "Curve=[":
-                istart = i
-                break
-        with open(newname, "w") as fout:
-            fout.write("Freq[Hz]     dBSPL  Phase[Deg]\n")
-            # start after curve, stop before ];
-            for l in lines[istart + 1 : -1]:
-                fout.write(l)
-
-    if itheta == 180:
-        itheta = -180
-        negname = "../{} {} {}.txt".format(speakername, orient, itheta)
-        shutil.copy(newname, negname)
+    for (orient, theta), source in inputs.items():
+        destination = Path("..") / f"{speakername} {orient} {theta}.txt"
+        write_curve(source, destination)
+        if abs(theta) == 180 and (orient, -theta) not in inputs:
+            shutil.copy(destination, Path("..") / f"{speakername} {orient} {-theta}.txt")
 
 
 if __name__ == "__main__":
@@ -76,8 +74,7 @@ if __name__ == "__main__":
         help="swap horizontal and vertical measurement output labels",
     )
     args = parser.parse_args()
-    speakername = args.speakername
-    files = glob.glob("*.txt")
-    for filename in files:
-        process(speakername, filename, args.swap_hv)
-    sys.exit(0)
+    try:
+        process(args.speakername, args.swap_hv)
+    except ValueError as error:
+        parser.error(str(error))

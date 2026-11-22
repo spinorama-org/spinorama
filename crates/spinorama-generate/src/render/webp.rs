@@ -19,6 +19,9 @@ use anyhow::{Context, Result};
 use fontdue::{Font, FontSettings};
 use image::{RgbImage, RgbaImage};
 
+/// Default lossy quality for public speaker graphs.
+pub const SPEAKER_QUALITY: f32 = 65.0;
+
 /// Base watermark line burned into public pictures.
 pub const WATERMARK_TEXT: &str = "spinorama.org  CC BY-NC-SA 4.0";
 

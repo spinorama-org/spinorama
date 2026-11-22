@@ -161,7 +161,7 @@ fn dump_writes_head_and_year_chunks() {
     let head: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(dir.join("metadata-head.json")).unwrap())
             .unwrap();
-    assert_eq!(head.as_object().map_or(0, |o| o.len()), 20);
+    assert_eq!(head.as_object().map_or(0, |o| o.len()), 21);
     let full: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(dir.join("metadata.json")).unwrap()).unwrap();
     // eqs are split out of the main metadata file.

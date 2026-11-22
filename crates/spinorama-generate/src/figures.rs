@@ -2,6 +2,8 @@
 
 // Rust guideline compliant 2026-02-21
 
+use spinorama_dsp::{GROUP_DELAY_RANGE_MS, group_delay_ms};
+
 use crate::compute::cea2034::{Cea2034, SpinData};
 use crate::measurements::{SplPlane, angle_degrees};
 
@@ -853,19 +855,23 @@ pub fn spin_figures(
         measured_by,
         valid_freq_range,
     );
+    let mut hv_scatter = Vec::new();
     if let Some((phase, axis)) = onaxis_phase(&data.horizontal, valid_freq_range) {
+        if let Some(variants) = &phase.phase_variants
+            && let Some(group_delay) = group_delay_figure(
+                title("Group Delay"),
+                &data.horizontal.freq,
+                &variants.measured,
+            )
+        {
+            hv_scatter.push(group_delay);
+        }
         let onaxis = figures
             .iter_mut()
             .find(|figure| figure.name == "On Axis")
             .expect("common figures include On Axis");
         onaxis.traces.push(phase);
         onaxis.secondary_axis = Some(axis);
-    }
-    let mut hv_scatter = Vec::new();
-    if let Some(group_delay) =
-        group_delay_figure("Group Delay", title("Group Delay"), &data.horizontal)
-    {
-        hv_scatter.push(group_delay);
     }
     hv_scatter.push(named_curve_figure(
         "Early Reflections",
@@ -1372,59 +1378,23 @@ fn onaxis_phase(plane: &SplPlane, valid_range: (f64, f64)) -> Option<(Trace, Sec
     ))
 }
 
-fn group_delay_figure(name: &str, title: String, plane: &SplPlane) -> Option<Figure> {
-    let phase_deg = plane.phase_on_axis.as_ref()?;
-    if plane.freq.len() < 2 || phase_deg.len() != plane.freq.len() {
+fn group_delay_figure(title: String, freq: &[f64], phase_deg: &[f64]) -> Option<Figure> {
+    let group_delay = group_delay_ms(freq, phase_deg);
+    if group_delay
+        .iter()
+        .filter(|value| value.is_finite())
+        .nth(1)
+        .is_none()
+    {
         return None;
     }
-    let mut phase_rad: Vec<f64> = phase_deg.iter().map(|value| value.to_radians()).collect();
-    let mut offset = 0.0;
-    for i in 1..phase_rad.len() {
-        let previous = phase_deg[i - 1].to_radians() + offset;
-        let mut current = phase_deg[i].to_radians() + offset;
-        let diff = current - previous;
-        if diff > std::f64::consts::PI {
-            offset -= 2.0 * std::f64::consts::PI;
-            current -= 2.0 * std::f64::consts::PI;
-        } else if diff < -std::f64::consts::PI {
-            offset += 2.0 * std::f64::consts::PI;
-            current += 2.0 * std::f64::consts::PI;
-        }
-        phase_rad[i] = current;
-    }
-    let freq = &plane.freq;
-    let mut group_delay = Vec::with_capacity(freq.len());
-    for i in 0..freq.len() {
-        let derivative = if i == 0 {
-            (phase_rad[1] - phase_rad[0]) / (freq[1] - freq[0])
-        } else if i + 1 == freq.len() {
-            (phase_rad[i] - phase_rad[i - 1]) / (freq[i] - freq[i - 1])
-        } else {
-            let h_prev = freq[i] - freq[i - 1];
-            let h_next = freq[i + 1] - freq[i];
-            ((h_prev * h_prev) * phase_rad[i + 1]
-                + (h_next * h_next - h_prev * h_prev) * phase_rad[i]
-                - (h_next * h_next) * phase_rad[i - 1])
-                / (h_next * h_prev * (h_next + h_prev))
-        };
-        // Group delay is -d(phase)/d(angular frequency); f is in Hz.
-        group_delay.push(-1000.0 * derivative / std::f64::consts::TAU);
-    }
-    let (min, max) = group_delay
-        .iter()
-        .copied()
-        .filter(|value| value.is_finite())
-        .fold((0.0_f64, 0.0_f64), |(min, max), value| {
-            (min.min(value), max.max(value))
-        });
-    let padding = ((max - min) * 0.05).max(0.5);
     let mut figure = Figure::scatter(
-        name,
+        "Group Delay",
         title,
-        freq.clone(),
+        freq.to_vec(),
         vec![Trace::new("Group Delay (ms)", group_delay, Axis::Primary)],
     );
-    figure.y_range = Some([min - padding, max + padding]);
+    figure.y_range = Some(GROUP_DELAY_RANGE_MS);
     figure.y_title = Some("Group delay (ms)".to_owned());
     Some(figure)
 }

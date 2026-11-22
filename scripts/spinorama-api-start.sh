@@ -17,7 +17,7 @@ export SPINORAMA_API_FILES="${SPINORAMA_API_FILES:-$DATA_DIR}"
 export SPINORAMA_SPINFILES="${SPINORAMA_SPINFILES:-$SPINORAMA_API_FILES/speakers}"
 export SPINORAMA_API_KEY_DB="${SPINORAMA_API_KEY_DB:-$DIR/accounts/keys.sqlite3}"
 export SPINORAMA_ORIGINS_TOML="${SPINORAMA_ORIGINS_TOML:-$DIR/datas/origins.toml}"
-# Nginx upstream stays on the historical socket path.
+# The setgid proxy directory gives the socket its nginx-accessible group.
 export SPINORAMA_API_BIND="${SPINORAMA_API_BIND:-unix:/home/spin/run/api-proxy/api.sock}"
 # On-the-fly /compare.webp pictures are cached here (content-hashed);
 # the API renders at most SPINORAMA_COMPARE_MAX_RENDERS_PER_MIN per

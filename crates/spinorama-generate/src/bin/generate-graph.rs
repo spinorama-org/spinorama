@@ -100,7 +100,7 @@ fn parse_args() -> Result<Args> {
         render_png: false,
         render_webp: false,
         scan_hard: false,
-        webp_quality: 82.0,
+        webp_quality: webp::SPEAKER_QUALITY,
         webp_lossless: false,
         webp_dir: None,
         font: None,

@@ -56,7 +56,7 @@ http {{
         root {tmp_path};
         include {tmp_path}/deny.conf;
         location = "/docs/data/template Spinorama.tar" {{ try_files $uri =404; }}
-        location / {{ limit_req zone=spin_anonymous_api; limit_req_status 429; }}
+        location / {{ limit_req zone=spin_api_clients; limit_req_status 429; }}
     }}
 }}
 """)

@@ -88,12 +88,12 @@ def test_unwrapped_and_no_delay_options_and_insufficient_band():
 
 
 def test_group_delay_matches_known_one_millisecond_delay():
-    freq = np.array([100., 200., 400., 600., 1000.])
+    freq = np.array([100., 200., 400., 600., 2000.])
     data = pd.DataFrame({"Freq": freq, "Phase On Axis": -360.0 * freq * 0.001})
     graph = plot_graph_group_delay(data, PARAMS, (20, 20000))
     trace = next(trace for trace in graph.data if trace.name == "Group Delay (ms)")
     np.testing.assert_allclose(trace.y, 1.0, atol=1e-10)
-    assert graph.layout.yaxis.range[1] >= 1.0
+    assert list(graph.layout.yaxis.range) == [-5, 20]
 
 
 @pytest.mark.parametrize("melted", [False, True])

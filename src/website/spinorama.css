@@ -398,6 +398,16 @@
   [data-plot-layout="horizontal"] .graph-similar-pair { grid-template-columns: 1fr; }
 }
 
+.speaker-graphs {
+  margin: 0 0 0.75rem;
+}
+
+.speaker-graphs img {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
 .graph-grid > .graph-cell, .graph-pair > .graph-cell {
   min-width: 0;
   overflow: hidden;

@@ -503,18 +503,33 @@ def plot_graph_onaxis(onaxis_df, h_spl, params, valid_freq_range):
 
 
 def plot_graph_group_delay(h_spl, params, valid_freq_range):
-    """Plot group delay (ms) derived from the horizontal-SPL on-axis phase."""
-    fig_group_delay = go.Figure()
-
+    """Plot smoothed group delay in milliseconds from on-axis phase."""
     if h_spl is None or "Phase On Axis" not in h_spl:
         return None
 
-    spl_h = h_spl
+    freq = h_spl.Freq.to_numpy(dtype=float)
+    if len(freq) < 2 or not np.all(np.isfinite(freq) & (freq > 0)) or np.any(np.diff(freq) <= 0):
+        return None
+    phase, _ = _phase_for_plot(freq, h_spl["Phase On Axis"], False, valid_freq_range)
+    valid = np.isfinite(phase)
+    starts = np.flatnonzero(valid & ~np.r_[False, valid[:-1]])
+    ends = np.flatnonzero(valid & ~np.r_[valid[1:], False]) + 1
+    group_delay = np.full_like(freq, np.nan)
+    # Measure the phase slope across a third of an octave to reduce noise.
+    half_window_ratio = 2 ** (1 / 6)
+    for start, end in zip(starts, ends, strict=True):
+        if end - start < 2:
+            continue
+        f = freq[start:end]
+        p = phase[start:end]
+        lo = np.maximum(f / half_window_ratio, f[0])
+        hi = np.minimum(f * half_window_ratio, f[-1])
+        phase_delta = np.interp(hi, f, p) - np.interp(lo, f, p)
+        group_delay[start:end] = -1000 * phase_delta / (360 * (hi - lo))
+    if np.count_nonzero(np.isfinite(group_delay)) < 2:
+        return None
 
-    freq = spl_h.Freq
-    phase = spl_h["Phase On Axis"]
-    unphase = np.unwrap(np.deg2rad(phase))
-    group_delay = -1000 * np.gradient(unphase, freq) / (2 * np.pi)
+    fig_group_delay = go.Figure()
     fig_group_delay.add_trace(
         go.Scatter(
             x=freq,
@@ -522,14 +537,12 @@ def plot_graph_group_delay(h_spl, params, valid_freq_range):
             name="Group Delay (ms)",
         )
     )
-    finite_delay = group_delay[np.isfinite(group_delay)]
-    gd_min = min(-5, int(np.floor(np.min(finite_delay) / 5) * 5)) if finite_delay.size else -5
-    gd_max = max(5, int(np.ceil(np.max(finite_delay) / 5) * 5)) if finite_delay.size else 5
+    gd_min, gd_max = -5, 20
     fig_group_delay.update_xaxes(generate_xaxis())
     fig_group_delay.update_yaxes(generate_yaxis_gd(gd_min, gd_max, 5))
     fig_group_delay.update_layout(common_layout(params))
     fig_group_delay.update_traces(mode="lines")
     fig_group_delay.add_traces(
-        plot_valid_freq_ranges(fig_group_delay, valid_freq_range, (params["ymin"], params["ymax"]))
+        plot_valid_freq_ranges(fig_group_delay, valid_freq_range, (gd_min, gd_max))
     )
     return fig_group_delay

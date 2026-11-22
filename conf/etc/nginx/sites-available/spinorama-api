@@ -17,7 +17,7 @@ server {
     # spinorama-api binary, which alone reads the private data tree
     # outside /var/www and enforces keys on registered data routes.
     location / {
-        limit_req zone=spin_anonymous_api burst=10 nodelay;
+        limit_req zone=spin_api_clients burst=10 nodelay;
         limit_req_status 429;
         proxy_set_header Host $host;
         proxy_set_header X-Request-ID $request_id;

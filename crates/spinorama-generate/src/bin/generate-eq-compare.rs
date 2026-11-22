@@ -44,8 +44,6 @@ const ALIGN_MIN_HZ: f64 = 80.0;
 const ALIGN_MAX_HZ: f64 = 3_000.0;
 /// Source label burned into the public watermark (Python `write_public_webp`).
 const WEBP_SOURCE: &str = "Generated EQ";
-/// Lossy WebP quality, matching Python `harden_png_to_webp` default.
-const WEBP_QUALITY: f32 = 82.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Level {
@@ -483,7 +481,7 @@ fn process_speaker(args: &Args, job: &SpeakerJob, metadata_json: &Path) -> Resul
             &seed,
             &webp::watermark_text(WEBP_SOURCE),
             args.font.as_deref(),
-            Some(WEBP_QUALITY),
+            Some(webp::SPEAKER_QUALITY),
         )?;
         write_atomic(&public_path, &webp_bytes)?;
         log(

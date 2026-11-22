@@ -172,7 +172,7 @@ fn phase_bundle_preserves_measured_and_corrected_unwrapped_samples() {
 
 #[test]
 fn group_delay_graph_uses_milliseconds_and_preserves_values() {
-    let freq = vec![100.0, 200.0, 400.0, 600.0, 1000.0];
+    let freq = vec![100.0, 200.0, 400.0, 600.0, 2000.0];
     let columns = (-180..=180)
         .step_by(10)
         .map(|angle| {
@@ -211,6 +211,10 @@ fn group_delay_graph_uses_milliseconds_and_preserves_values() {
     assert_eq!(
         layout["layout"]["yaxis"]["title"]["text"],
         "Group delay (ms)"
+    );
+    assert_eq!(
+        layout["layout"]["yaxis"]["range"],
+        serde_json::json!([-5.0, 20.0])
     );
     let bundle: serde_json::Value =
         serde_json::from_str(&trace_bundle::to_json_string(&graph).unwrap()).unwrap();

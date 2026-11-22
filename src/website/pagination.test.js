@@ -19,7 +19,7 @@
 /*eslint no-undef: "error"*/
 
 import { describe, expect, it } from 'vitest';
-import { urlChangePage } from './pagination.js';
+import { pagination, urlChangePage } from './pagination.js';
 
 describe('check pagination', () => {
     it('testing default url', () => {
@@ -34,4 +34,16 @@ describe('check pagination', () => {
         expect(newUrl).toContain('page=2');
         expect(newUrl).toContain('brand=JBL');
     });
+});
+
+it('links every page of a five-page catalogue and disables Next on the last', () => {
+    document.body.innerHTML = '<div id="pagination"></div>';
+    window.history.replaceState({}, '', '/?page=5');
+    pagination(105);
+    expect([...document.querySelectorAll('.pagination-link')].map((el) => el.textContent)).toEqual(['1', '2', '3', '4', '5']);
+    expect(document.querySelector('[aria-current="page"]').textContent).toBe('5');
+    expect(document.querySelector('.pagination-next').hasAttribute('href')).toBe(false);
+    window.history.replaceState({}, '', '/?page=6');
+    pagination(210);
+    expect([...document.querySelectorAll('.pagination-link')].map((el) => el.textContent)).toEqual(['1', '4', '5', '6', '7', '8', '10']);
 });

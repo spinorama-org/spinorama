@@ -28,6 +28,7 @@ use fontdue::{Font, FontSettings};
 use image::{Rgb, RgbImage, Rgba, RgbaImage};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+use spinorama_dsp::{GROUP_DELAY_RANGE_MS, group_delay_ms};
 
 mod annotations;
 mod contour;
@@ -37,7 +38,7 @@ mod spider;
 mod summary;
 
 /// Cache namespace; bump when the rendered picture changes shape.
-pub(crate) const COMPARE_CACHE_VERSION: &str = "compare-v36-axis-eq-summary";
+pub(crate) const COMPARE_CACHE_VERSION: &str = "compare-v37-group-delay";
 
 const CONTOUR_MEASUREMENTS: [&str; 8] = [
     "SPL Horizontal Contour",
@@ -904,23 +905,9 @@ impl PhaseData {
             &self.measured
         };
         self.frequency
-            .windows(2)
-            .zip(values.windows(2))
-            .map(|(f, phase)| {
-                if f[0].is_finite()
-                    && f[1].is_finite()
-                    && f[1] > f[0]
-                    && phase[0].is_finite()
-                    && phase[1].is_finite()
-                {
-                    (
-                        (f[0] + f[1]) / 2.0,
-                        -(phase[1] - phase[0]) * 1000.0 / ((f[1] - f[0]) * 360.0),
-                    )
-                } else {
-                    (f64::NAN, f64::NAN)
-                }
-            })
+            .iter()
+            .copied()
+            .zip(group_delay_ms(&self.frequency, values))
             .collect()
     }
 }
@@ -2430,26 +2417,18 @@ fn render_bundles(
         "Horizontal Directivity" | "Vertical Directivity"
     );
     let is_eq_response = matches!(graph_name, "filters_eq" | "filters_eq_full");
+    let is_group_delay = graph_name == "Group Delay";
+    let [gd_min, gd_max] = GROUP_DELAY_RANGE_MS;
     let mut y_range = if is_directivity {
         (-180.0, 180.0)
     } else if is_eq_response {
         eq_response_range(bundles)
-    } else if graph_name == "Group Delay" {
-        let (min, max) = bundles
-            .iter()
-            .flat_map(|bundle| &bundle.traces)
-            .flat_map(|trace| &trace.values)
-            .copied()
-            .filter(|value| value.is_finite())
-            .fold((0.0_f64, 0.0_f64), |(min, max), value| {
-                (min.min(value), max.max(value))
-            });
-        let padding = ((max - min) * 0.05).max(0.5);
-        (min - padding, max + padding)
+    } else if is_group_delay {
+        (gd_min, gd_max)
     } else {
         axis_range(bundles, "y").unwrap_or((-40.0, 10.0))
     };
-    if graph_name != "Group Delay"
+    if !is_group_delay
         && !is_directivity
         && !is_eq_response
         && let Some(span) = opts.spl_range_db
@@ -2507,25 +2486,6 @@ fn render_bundles(
         phase_range.map(|(min, max)| (min, min + 2.0 * (max - min)))
     } else {
         phase_range
-    };
-    let group_range = if show_group {
-        let (min, max) = bundles
-            .iter()
-            .flat_map(|bundle| &bundle.traces)
-            .filter_map(|trace| trace.phase.as_ref())
-            .flat_map(|phase| phase.group_delay(opts))
-            .map(|(_, value)| value)
-            .filter(|value| value.is_finite())
-            .fold((0.0_f64, 0.0_f64), |(min, max), value| {
-                (min.min(value), max.max(value))
-            });
-        Some(if max > min {
-            (min, max)
-        } else {
-            (min, min + 1.0)
-        })
-    } else {
-        None
     };
     let n_traces = bundles
         .iter()
@@ -2947,7 +2907,7 @@ fn render_bundles(
                 draw_polyline(&mut img, &points, color, true, 2.0 * f64::from(SS));
                 continue;
             }
-            let values = if is_phase {
+            let values = if is_phase || is_group_delay {
                 trace.values.clone()
             } else {
                 smooth_octaves(
@@ -2991,8 +2951,9 @@ fn render_bundles(
         }
     }
 
-    if let Some((min, max)) = group_range {
-        let scale = (min, min + 2.0 * (max - min));
+    if show_group {
+        let scale = (gd_min, gd_min + 2.0 * (gd_max - gd_min));
+        let group_top = y_of(gd_max, scale);
         for (speaker_idx, bundle) in bundles.iter().enumerate() {
             for phase in bundle
                 .traces
@@ -3015,14 +2976,15 @@ fn render_bundles(
                     })
                     .collect();
                 let color = graph_color("Group Delay (ms)", speaker_idx);
-                draw_polyline(&mut img, &points, color, true, 2.0 * f64::from(SS));
+                let clipped = clip_vertical(&points, group_top, plot_y1);
+                draw_polyline(&mut img, &clipped, color, true, 2.0 * f64::from(SS));
                 if opts.markers {
                     draw_markers(
                         &mut img,
                         &points,
                         Marker::Circle,
                         color,
-                        (plot_x0, plot_y0, plot_x1, plot_y1),
+                        (plot_x0, group_top, plot_x1, plot_y1),
                     );
                 }
             }
@@ -3089,8 +3051,7 @@ fn render_bundles(
                 show_legend: true,
                 ..Trace::default()
             };
-            let group_label =
-                group_range.map(|(min, max)| format!("Group Delay ({min:.2}–{max:.2} ms)"));
+            let group_label = format!("Group Delay ({gd_min:.0} to {gd_max:.0} ms)");
             let visible = bundle.visible_traces(opts, bundles.len() > 1);
             let include_group =
                 show_group && bundle.traces.iter().any(|trace| trace.phase.is_some());
@@ -3100,8 +3061,8 @@ fn render_bundles(
                 .chain(include_group.then_some(&group_trace))
                 .enumerate()
             {
-                let label = if trace.name == "Group Delay (ms)" {
-                    group_label.as_deref().unwrap_or(&trace.name)
+                let label = if include_group && trace.name == "Group Delay (ms)" {
+                    &group_label
                 } else {
                     opts.legend_label.format(&trace.name)
                 };
