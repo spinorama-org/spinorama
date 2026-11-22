@@ -4,6 +4,7 @@
 
 use anyhow::{Result, bail};
 use serde_json::{Value, json};
+use spinorama_dsp::{GROUP_DELAY_AUDIBILITY, GROUP_DELAY_AUDIBILITY_HZ};
 
 use crate::figures::{Axis, Figure, FigureKind, SPL_Y_RANGE_DB, Visibility};
 
@@ -18,8 +19,8 @@ const Y2_RANGE_DB: [f64; 2] = [-5.0, 45.0];
 /// Encodes a figure as the `{data, layout}` Plotly JSON object.
 ///
 /// Byte equality with Python `fig.to_json()` is explicitly not claimed;
-/// the payload carries the same trace names, axes, and values so the
-/// gpui-toolkit renderer and the trace-bundle contract see identical data.
+/// measurement traces keep their names, axes, and values across the
+/// gpui-toolkit renderer and the trace bundle.
 ///
 /// # Errors
 ///
@@ -158,7 +159,7 @@ fn subplot_json_string(figure: &Figure) -> Result<String> {
 }
 
 fn scatter_json_string(figure: &Figure) -> Result<String> {
-    let data: Vec<Value> = figure
+    let mut data: Vec<Value> = figure
         .traces
         .iter()
         .map(|trace| {
@@ -211,6 +212,35 @@ fn scatter_json_string(figure: &Figure) -> Result<String> {
             item
         })
         .collect();
+    if figure.name == "Group Delay" {
+        let monochrome = figure
+            .traces
+            .first()
+            .and_then(|trace| trace.color.as_deref())
+            == Some("#000000");
+        let freq = GROUP_DELAY_AUDIBILITY_HZ;
+        let len = freq.len();
+        for bound in GROUP_DELAY_AUDIBILITY {
+            let [r, g, b] = if monochrome {
+                [bound.gray; 3]
+            } else {
+                bound.rgb
+            };
+            let color = format!("#{r:02x}{g:02x}{b:02x}");
+            for (range, extrapolated) in [(1..len - 1, false), (0..2, true), (len - 2..len, true)] {
+                data.push(json!({
+                    "type": "scatter",
+                    "mode": "lines",
+                    "name": bound.label,
+                    "legendgroup": bound.label,
+                    "x": &freq[range.clone()],
+                    "y": &bound.ms[range],
+                    "line": {"color": color, "dash": if extrapolated { "dash" } else { "solid" }},
+                    "showlegend": !extrapolated,
+                }));
+            }
+        }
+    }
     let has_secondary = figure.traces.iter().any(|t| t.axis == Axis::Secondary);
     let mut layout = json!({
         "title": {"text": figure.title, "font": {"size": 16, "family": "Arial"}, "x": 0.5},

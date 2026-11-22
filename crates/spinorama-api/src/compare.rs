@@ -28,7 +28,9 @@ use fontdue::{Font, FontSettings};
 use image::{Rgb, RgbImage, Rgba, RgbaImage};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use spinorama_dsp::{GROUP_DELAY_RANGE_MS, group_delay_ms};
+use spinorama_dsp::{
+    GROUP_DELAY_AUDIBILITY, GROUP_DELAY_AUDIBILITY_HZ, GROUP_DELAY_RANGE_MS, group_delay_ms,
+};
 
 mod annotations;
 mod contour;
@@ -707,6 +709,12 @@ fn is_trend_trace(lower_name: &str) -> bool {
 /// Whether a trace is drawn without markers: trend/band helpers,
 /// confidence zones, slope helpers, and `N/A` valid-range zones.
 fn is_helper_trace(name: &str) -> bool {
+    if GROUP_DELAY_AUDIBILITY
+        .iter()
+        .any(|bound| bound.label == name)
+    {
+        return true;
+    }
     let lower = name.to_lowercase();
     lower == "n/a"
         || lower == "zero"
@@ -2023,6 +2031,9 @@ pub(crate) fn serve_graph(
         digest.update(identity.as_bytes());
     }
     digest.update(&bundle_bytes);
+    if measurement == "Group Delay" {
+        digest.update(b"gd-audibility-v1");
+    }
     if let Some(inputs) = &summary_inputs {
         for bytes in inputs {
             digest.update((bytes.len() as u64).to_le_bytes());
@@ -2418,6 +2429,15 @@ fn render_bundles(
     );
     let is_eq_response = matches!(graph_name, "filters_eq" | "filters_eq_full");
     let is_group_delay = graph_name == "Group Delay";
+    let audibility_traces: Vec<_> = GROUP_DELAY_AUDIBILITY
+        .iter()
+        .filter(|_| is_group_delay)
+        .map(|bound| Trace {
+            name: bound.label.to_owned(),
+            show_legend: true,
+            ..Trace::default()
+        })
+        .collect();
     let [gd_min, gd_max] = GROUP_DELAY_RANGE_MS;
     let mut y_range = if is_directivity {
         (-180.0, 180.0)
@@ -2497,7 +2517,8 @@ fn render_bundles(
                 + usize::from(show_group && b.traces.iter().any(|trace| trace.phase.is_some()))
         })
         .max()
-        .unwrap_or(0);
+        .unwrap_or(0)
+        + audibility_traces.len();
     #[expect(clippy::cast_precision_loss, reason = "trace counts fit in f64")]
     #[expect(clippy::cast_possible_truncation, reason = "bundle count fits in u32")]
     let legend_rows = if opts.legend {
@@ -2547,6 +2568,17 @@ fn render_bundles(
         }
     };
     let graph_color = |name: &str, speaker: usize| {
+        if is_group_delay
+            && let Some(bound) = GROUP_DELAY_AUDIBILITY
+                .iter()
+                .find(|bound| bound.label == name)
+        {
+            return if opts.colorful {
+                prepare_color(Rgb(bound.rgb))
+            } else {
+                Rgb([bound.gray; 3])
+            };
+        }
         if opts.colorful
             && !name.eq_ignore_ascii_case("N/A")
             && let Some(colors) = opts.palette.colors()
@@ -2850,6 +2882,29 @@ fn render_bundles(
         );
     }
 
+    if is_group_delay {
+        let frequencies = GROUP_DELAY_AUDIBILITY_HZ;
+        for bound in GROUP_DELAY_AUDIBILITY {
+            let color = graph_color(bound.label, 0);
+            for (index, (f, y)) in frequencies.windows(2).zip(bound.ms.windows(2)).enumerate() {
+                let (x0, x1) = (x_of(f[0]), x_of(f[1]));
+                let (lo, hi) = (x0.max(plot_x0), x1.min(plot_x1));
+                if lo >= hi {
+                    continue;
+                }
+                let value_at = |x| y_of(y[0] + (y[1] - y[0]) * ((x - x0) / (x1 - x0)), y_range);
+                let extrapolated = index == 0 || index + 2 == frequencies.len();
+                draw_polyline(
+                    &mut img,
+                    &[(lo, value_at(lo)), (hi, value_at(hi))],
+                    color,
+                    extrapolated,
+                    1.5 * f64::from(SS),
+                );
+            }
+        }
+    }
+
     for (speaker_idx, bundle) in bundles.iter().enumerate() {
         let freqs = bundle.freqs();
         if freqs.is_empty() {
@@ -3059,6 +3114,7 @@ fn render_bundles(
                 .into_iter()
                 .filter(|t| t.show_legend)
                 .chain(include_group.then_some(&group_trace))
+                .chain(audibility_traces.iter().filter(|_| speaker_idx == 0))
                 .enumerate()
             {
                 let label = if include_group && trace.name == "Group Delay (ms)" {

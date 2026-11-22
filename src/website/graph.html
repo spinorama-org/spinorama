@@ -56,6 +56,14 @@
       </div>
     </form>
     <script type="module" src="/js/graph_options-${versions['CACHE']}${min}.js"></script>
+    % if graph == 'Group Delay':
+    <p class="has-text-grey is-size-7">
+      The warning and alarm curves show the lower and upper confidence bounds for detecting
+      positive group-delay peaks with a pink impulse.
+      Dashed sections extrapolate beyond the tested range of 500 Hz to 4 kHz.
+      <a href="https://doi.org/10.1109/TASLP.2021.3087969">Liski et al. (2021), Table III</a>
+    </p>
+    % endif
     <p class="has-text-grey is-size-7">
       Graph image from spinorama.org. Measurement data is available to
       approved noncommercial users through the API; see the documentation.

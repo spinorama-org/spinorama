@@ -5,6 +5,43 @@
 /// Default plot bounds in milliseconds, with room for bass delay and small negatives.
 pub const GROUP_DELAY_RANGE_MS: [f64; 2] = [-5.0, 20.0];
 
+/// Frequencies of the audibility curves, including the two extrapolated endpoints.
+pub const GROUP_DELAY_AUDIBILITY_HZ: [f64; 7] =
+    [20.0, 500.0, 1_000.0, 2_000.0, 3_000.0, 4_000.0, 20_000.0];
+
+/// A group-delay audibility reference curve.
+#[derive(Debug, Clone, Copy)]
+pub struct GroupDelayAudibility {
+    /// Legend label.
+    pub label: &'static str,
+    /// Color for color plots.
+    pub rgb: [u8; 3],
+    /// Gray level for monochrome plots.
+    pub gray: u8,
+    /// Delay in milliseconds at each reference frequency.
+    pub ms: [f64; GROUP_DELAY_AUDIBILITY_HZ.len()],
+}
+
+/// Confidence bounds for detecting a positive group-delay peak with a pink impulse.
+///
+/// From Liski, Mäkivirta and Välimäki (2021), Table III,
+/// DOI 10.1109/TASLP.2021.3087969. The extensions to 20 Hz and 20 kHz
+/// hold the nearest tested value constant.
+pub const GROUP_DELAY_AUDIBILITY: [GroupDelayAudibility; 2] = [
+    GroupDelayAudibility {
+        label: "GD audibility warning",
+        rgb: [179, 107, 0],
+        gray: 130,
+        ms: [0.77, 0.77, 0.65, 0.27, 0.22, 0.25, 0.25],
+    },
+    GroupDelayAudibility {
+        label: "GD audibility alarm",
+        rgb: [197, 59, 68],
+        gray: 75,
+        ms: [1.47, 1.47, 0.99, 0.81, 0.42, 0.69, 0.69],
+    },
+];
+
 /// Estimates smoothed group delay in milliseconds at each measured frequency.
 ///
 /// Phase must already be unwrapped in degrees, with one value per positive,

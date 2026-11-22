@@ -537,6 +537,26 @@ def plot_graph_group_delay(h_spl, params, valid_freq_range):
             name="Group Delay (ms)",
         )
     )
+    # Liski et al. (2021), Table III, DOI 10.1109/TASLP.2021.3087969.
+    # The flat extensions use the nearest tested value.
+    audibility_hz = [20, 500, 1000, 2000, 3000, 4000, 20000]
+    segments = ((slice(1, -1), False), (slice(2), True), (slice(-2, None), True))
+    for label, color, bounds in (
+        ("GD audibility warning", "#b36b00", [0.77, 0.77, 0.65, 0.27, 0.22, 0.25, 0.25]),
+        ("GD audibility alarm", "#c53b44", [1.47, 1.47, 0.99, 0.81, 0.42, 0.69, 0.69]),
+    ):
+        for segment, extrapolated in segments:
+            fig_group_delay.add_trace(
+                go.Scatter(
+                    x=audibility_hz[segment],
+                    y=bounds[segment],
+                    name=label,
+                    legendgroup=label,
+                    showlegend=not extrapolated,
+                    line={"color": color, "dash": "dash" if extrapolated else "solid"},
+                    meta={"spinorama_render_only": True},
+                )
+            )
     gd_min, gd_max = -5, 20
     fig_group_delay.update_xaxes(generate_xaxis())
     fig_group_delay.update_yaxes(generate_yaxis_gd(gd_min, gd_max, 5))

@@ -326,6 +326,9 @@ def extract_trace_bundle(fig: Any, graph_name: str, points: int = 1024) -> dict[
             continue
         if getattr(trace, "visible", True) in (False, "legendonly"):
             continue
+        meta = getattr(trace, "meta", None)
+        if isinstance(meta, dict) and meta.get("spinorama_render_only") is True:
+            continue
         xs = _numeric_list(getattr(trace, "x", None))
         ys = _numeric_list(getattr(trace, "y", None))
         if xs is None or ys is None or len(xs) != len(ys) or len(xs) < 2:

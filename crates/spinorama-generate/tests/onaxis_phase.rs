@@ -216,8 +216,29 @@ fn group_delay_graph_uses_milliseconds_and_preserves_values() {
         layout["layout"]["yaxis"]["range"],
         serde_json::json!([-5.0, 20.0])
     );
+    let traces = layout["data"].as_array().unwrap();
+    for (name, first, last) in [
+        ("GD audibility warning", 0.77, 0.25),
+        ("GD audibility alarm", 1.47, 0.69),
+    ] {
+        let reference: Vec<_> = traces
+            .iter()
+            .filter(|trace| trace["name"] == name)
+            .collect();
+        assert_eq!(reference.len(), 3, "{name}");
+        assert_eq!(
+            reference[0]["x"],
+            serde_json::json!([500.0, 1000.0, 2000.0, 3000.0, 4000.0])
+        );
+        assert_eq!(reference[0]["showlegend"], true);
+        assert_eq!(reference[1]["line"]["dash"], "dash");
+        assert_eq!(reference[1]["y"], serde_json::json!([first, first]));
+        assert_eq!(reference[2]["line"]["dash"], "dash");
+        assert_eq!(reference[2]["y"], serde_json::json!([last, last]));
+    }
     let bundle: serde_json::Value =
         serde_json::from_str(&trace_bundle::to_json_string(&graph).unwrap()).unwrap();
+    assert_eq!(bundle["traces"].as_array().unwrap().len(), 1);
     assert_eq!(bundle["y_range"], serde_json::json!(graph.y_range.unwrap()));
     assert_eq!(
         bundle["traces"][0]["y_values"].as_array().unwrap().len(),

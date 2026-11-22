@@ -47,7 +47,9 @@ it('shows or hides group-delay graphs according to the saved preference', async 
     window.dispatchEvent(new Event('spinorama-config-change'));
     expect(cell.hidden).toBe(false);
     await flush();
-    expect(new URL(cell.querySelector('img').dataset.renderUrl, location.href).searchParams.get('measurement')).toBe('Group Delay');
+    const query = new URL(cell.querySelector('img').dataset.renderUrl, location.href).searchParams;
+    expect(query.get('measurement')).toBe('Group Delay');
+    expect(query.get('render_version')).toBe('19');
 });
 
 it('requests the default on-axis overlay only when phase measurements exist', async () => {
