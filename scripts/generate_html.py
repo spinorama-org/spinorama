@@ -54,32 +54,9 @@ def find_original_speaker_name(sanitized_name):
     return None
 
 
-def generate_annotations_wasm(logger):
-    """Build and publish the shared Rust annotation solver for browser modules."""
-    crate = "src/spinorama/annotations_rust"
-    package = os.path.abspath("{}/annotations-rust".format(cpaths.CPATH_BUILD_WEBSITE))
-    destination = "{}/annotations-rust".format(cpaths.CPATH_DIST_JS)
-    outputs = ["annotations_rust.js", "annotations_rust_bg.wasm"]
-    dependencies = [
-        "{}/Cargo.toml".format(crate),
-        "{}/Cargo.lock".format(crate),
-        *glob("{}/src/*.rs".format(crate)),
-    ]
-    if any(need_update("{}/{}".format(package, output), dependencies) for output in outputs):
-        os.makedirs(package, mode=0o755, exist_ok=True)
-        logger.info("Build annotation solver WebAssembly package")
-        subprocess.run(
-            ["wasm-pack", "build", crate, "--target", "web", "--release", "--out-dir", package],
-            check=True,
-        )
-    os.makedirs(destination, mode=0o755, exist_ok=True)
-    for output in outputs:
-        copy_if_different("{}/{}".format(package, output), "{}/{}".format(destination, output))
-
-
 SITEPROD = "https://www.spinorama.org"
 SITEDEV = "https://dev.spinorama.org"
-CACHE_VERSION = "v6"
+CACHE_VERSION = "v48"
 
 
 def get_files(dir: str, ext: str) -> list[str]:
@@ -94,20 +71,21 @@ def get_files(dir: str, ext: str) -> list[str]:
 
 
 WEBSITE_JS_FILES = (
-    "annotation-layout",
     "compare",
+    "comparison_images",
+    "customization",
     "download",
     "error",
     "eqs",
-    "graph",
+    "eq_comparison_modal",
+    "graph_options",
+    "graph_preferences",
     "index",
     "meta",
     "misc",
     "onload",
     "pagination",
-    "plot",
     "plot-labels",
-    "plot-config",
     "scores",
     "search",
     "similar",
@@ -117,8 +95,25 @@ WEBSITE_JS_FILES = (
     "headphone_index",
     "headphone_eqs",
     "headphone_scores",
-    "headphone_target",
 )
+
+
+def prune_obsolete_js(dist_dir: str, cache_version: str) -> list[str]:
+    """Remove old owned bundle versions unused by any generated HTML page."""
+    used_versions = {cache_version}
+    reference = re.compile(rb"(?:/|\b)js/[\w-]+-(v[0-9]+)(?:\.min)?\.js")
+    for directory, _, files in os.walk(dist_dir):
+        for name in files:
+            if name.endswith(".html"):
+                with open(os.path.join(directory, name), "rb") as source:
+                    used_versions.update(match.decode() for match in reference.findall(source.read()))
+    removed = []
+    for path in glob(os.path.join(dist_dir, "js", "*.js")):
+        match = re.fullmatch(r"(.+)-(v[0-9]+)(?:\.min)?\.js", os.path.basename(path))
+        if match and match[1] in WEBSITE_JS_FILES and match[2] not in used_versions:
+            os.remove(path)
+            removed.append(path)
+    return sorted(removed)
 
 
 def get_versions(filename: str) -> dict[str, str]:
@@ -214,10 +209,6 @@ def adapt_imports(jscode, versions: dict[str, str], js_files: list[str], mini: s
             " from 'handlebars.js';",
             " from '/js3rd/handlebars-{}.min.js';".format(versions["HANDLEBARS"]),
         ),
-        (
-            "import Plotly from 'plotly.js-dist-min';",
-            "",  # because module support is complicated :(
-        ),
     ]
     re_replacements = [
         (
@@ -238,6 +229,7 @@ FREQ_FILTER = [
     "CEA2034",
     "CEA2034 Normalized",
     "On Axis",
+    "Group Delay",
     "Early Reflections",
     "Estimated In-Room Response",
     "Horizontal Reflections",
@@ -257,6 +249,10 @@ CONTOUR_FILTER = [
     "SPL Vertical Contour 3D",
     "SPL Horizontal Contour Normalized 3D",
     "SPL Vertical Contour Normalized 3D",
+    "SPL Horizontal Globe",
+    "SPL Vertical Globe",
+    "SPL Horizontal Globe Normalized",
+    "SPL Vertical Globe Normalized",
 ]
 
 RADAR_FILTER = [
@@ -319,6 +315,7 @@ def generate_measurement(
         "./src/website/tabs_header.html",
         "./src/website/speaker_desc.html",
         "./src/website/nav_simple.html",
+        "./src/website/nav_menu.html",
         "./src/website/banner.html",
         "./src/website/utils.py",
         "./datas/speaker.py",
@@ -355,8 +352,12 @@ def generate_measurement(
         for graph_name in kind:
             graph_filename = "{0}/{1}/{2}.html".format(dirname, key, graph_name)
             graph_deps = [
+                "./scripts/generate_html.py",
                 "./src/website/graph.html",
+                "./src/website/head.html",
+                *glob("./src/website/*.js"),
                 "./src/website/nav_simple.html",
+                "./src/website/nav_menu.html",
                 "./src/website/banner.html",
                 "./src/website/utils.py",
                 *glob(
@@ -369,6 +370,7 @@ def generate_measurement(
                 graph_content = graph_html.render(
                     speaker=speaker_name,
                     graph=graph_name,
+                    has_group_delay="Group Delay" in freq,
                     meta=meta,
                     site=site,
                     min=".min" if flag_optim else "",
@@ -414,13 +416,12 @@ def generate_speaker(
                         speaker_name, key_error
                     )
                 )
-                print("Maybe you forgot to cache the computations? Try running:")
+                print("Regenerate graph payloads and metadata with:")
                 print(
-                    "./scripts/generate_graphs.py --speaker='{}' --update-cache".format(
-                        speaker_name
-                    )
+                    f'make graphs SPEAKER="{speaker_name}"'
                 )
-                print("./scripts/generate_meta.py")
+                print("./target/release/generate-meta --metadata-dir datas/measurements")
+                raise
 
 
 def generate_speakers(mako, dataframe, meta, site, use_search, versions):
@@ -457,8 +458,6 @@ def main():
         cpaths.CPATH_DIST_CSS,
     ):
         os.makedirs(dir, mode=0o755, exist_ok=True)
-
-    generate_annotations_wasm(logger)
 
     # load all metadata from generated json file
     metadata_json_filename, eqdata_json_filename = find_metadata_file()
@@ -660,7 +659,6 @@ def main():
             for hp_name, hp_data in hp_meta.items():
                 if hp_data.get("skip", False):
                     continue
-                brand = hp_data.get("brand", "")
                 default_m = hp_data.get("default_measurement", "asr")
                 m_data = hp_data.get("measurements", {}).get(default_m, {})
                 origin = m_data.get("origin", "ASR")
@@ -923,6 +921,7 @@ def main():
         print("Copying robots files failed with {}".format(key_error))
         sys.exit(1)
 
+    prune_obsolete_js(cpaths.CPATH_DIST, CACHE_VERSION)
     sys.exit(0)
 
 

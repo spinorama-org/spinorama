@@ -29,159 +29,60 @@ export function urlChangePage(url, newpage) {
 
 export function pagination(numberSpeakers) {
     const navigationContainer = document.querySelector('#pagination');
-    const navHeader = '<nav class="pagination" aria-label="pagination">';
-    const navFooter = '</nav>';
-
     const url = new URL(window.location.href);
-    const params = urlParameters2Sort(url);
-    const currentPage = params[3].page;
-    const perPage = params[3].count;
-    const maxPage = Math.floor((numberSpeakers - 1) / perPage) + 1;
-    const prevPage = Math.max(currentPage - 1, 1);
-    const nextPage = Math.min(currentPage + 1, maxPage);
-
-    // console.info(
-    //     'currentPage=' +
-    //         currentPage +
-    //         ' perPage=' +
-    //         perPage +
-    //         ' maxPage=' +
-    //         maxPage +
-    //         ' prevPage=' +
-    //         prevPage +
-    //         ' nextPage=' +
-    //         nextPage +
-    //         ' #speakers=' +
-    //         numberSpeakers
-    // );
-
-    // Show speaker count
-    const countHtml = '<p class="has-text-centered has-text-grey mb-2">' + numberSpeakers + ' speakers</p>';
-
-    // if less than one page
-    if (numberSpeakers <= perPage) {
-        while (navigationContainer.firstChild) {
-            navigationContainer.removeChild(navigationContainer.firstChild);
-        }
-        if (numberSpeakers > 0) {
-            const divCount = document.createElement('div');
-            divCount.innerHTML = countHtml;
-            navigationContainer.appendChild(divCount);
-            show(navigationContainer);
-        } else {
-            hide(navigationContainer);
-        }
+    const { page, count } = urlParameters2Sort(url)[3];
+    const last = Math.ceil(numberSpeakers / count);
+    const current = Math.min(page, last);
+    navigationContainer.replaceChildren();
+    if (!numberSpeakers) {
+        hide(navigationContainer);
         return;
     }
-
-    let html = countHtml + navHeader;
-    if (currentPage <= 3) {
-        let prev_disabled = '';
-        if (currentPage === 1) {
-            prev_disabled = ' is-disabled';
-        }
-        html += '<a href="' + urlChangePage(url, prevPage) + '" class="pagination-previous' + prev_disabled + '">Prev</a>';
-        html += '<a href="' + urlChangePage(url, nextPage) + '" class="pagination-next">Next</a>';
-        html += '<ul class="pagination-list">';
-        for (let i = 1; i <= Math.min(3, maxPage); i++) {
-            let current = '';
-            if (i === currentPage) {
-                current = 'is-current';
-            }
-            html +=
-                '<li><a href="' +
-                urlChangePage(url, i) +
-                '" class="pagination-link ' +
-                current +
-                '" aria-label="Goto page ' +
-                i +
-                '">' +
-                i +
-                '</a></li>';
-        }
-        if (maxPage > 5) {
-            html += '<li><span class="pagination-ellipsis">&hellip;</span></li>';
-            html +=
-                '<li><a href="' +
-                urlChangePage(url, maxPage) +
-                '" class="pagination-link" aria-label="Goto page ' +
-                maxPage +
-                '">' +
-                maxPage +
-                '</a></li>';
-        }
-        html += '</ul>';
-    } else if (maxPage - currentPage <= 3) {
-        let disabled = '';
-        if (currentPage === maxPage) {
-            disabled = ' is-disabled';
-        }
-        html += '<a href="' + urlChangePage(url, prevPage) + '" class="pagination-previous">Prev</a>';
-        html += '<a href=' + urlChangePage(url, nextPage) + ' class="pagination-next' + disabled + '">Next</a>';
-        html += '<ul class="pagination-list">';
-        if (maxPage > 5) {
-            html += '<li><a href="' + urlChangePage(url, 1) + '" class="pagination-link" aria-label="Goto page 1">1</a></li>';
-            html += '<li><span class="pagination-ellipsis">&hellip;</span></li>';
-        }
-        for (let i = Math.max(1, maxPage - 3); i <= maxPage; i++) {
-            let current = '';
-            if (i === currentPage) {
-                current = 'is-current';
-            }
-            html +=
-                '<li><a href="' +
-                urlChangePage(url, i) +
-                '" class="pagination-link ' +
-                current +
-                '" aria-label="Goto page ' +
-                i +
-                '">' +
-                i +
-                '</a></li>';
-        }
-        html += '</ul>';
-    } else {
-        html += '<a href="' + urlChangePage(url, prevPage) + '" class="pagination-previous">Prev</a>';
-        html += '<a href=' + urlChangePage(url, nextPage) + ' class="pagination-next">Next</a>';
-        html += '<ul class="pagination-list">';
-        html += '<li><a href="' + urlChangePage(url, 1) + '" class="pagination-link" aria-label="Goto page 1">1</a></li>';
-        html += '<li><span class="pagination-ellipsis">&hellip;</span></li>';
-        for (let i = currentPage - 2; i <= currentPage + 2; i++) {
-            let current = '';
-            if (i === currentPage) {
-                current = 'is-current';
-            }
-            if (i !== currentPage - 1 && i !== currentPage + 1) {
-                html +=
-                    '<li><a href="' +
-                    urlChangePage(url, i) +
-                    '" class="pagination-link ' +
-                    current +
-                    '" aria-label="Goto page ' +
-                    i +
-                    '">' +
-                    i +
-                    '</a></li>';
-            }
-        }
-        html += '<li><span class="pagination-ellipsis">&hellip;</span></li>';
-        html +=
-            '<li><a href="' +
-            urlChangePage(url, maxPage) +
-            '" class="pagination-link" aria-label="Goto page ' +
-            maxPage +
-            '">' +
-            maxPage +
-            '</a></li>';
-        html += '</ul>';
-    }
-    html += navFooter;
-    // cleanup
-    while (navigationContainer.firstChild) {
-        navigationContainer.removeChild(navigationContainer.firstChild);
-    }
-    const divNavigation = document.createElement('div');
-    divNavigation.innerHTML = html;
-    navigationContainer.appendChild(divNavigation);
     show(navigationContainer);
+    const total = document.createElement('p');
+    total.className = 'has-text-centered has-text-grey mb-2';
+    total.textContent = numberSpeakers + ' speakers';
+    navigationContainer.append(total);
+    if (last === 1) return;
+
+    function link(label, destination, className, enabled = true) {
+        const el = document.createElement(enabled ? 'a' : 'span');
+        el.textContent = label;
+        el.className = className;
+        if (enabled) el.href = urlChangePage(url, destination);
+        else {
+            el.classList.add('is-disabled');
+            el.setAttribute('aria-disabled', 'true');
+        }
+        return el;
+    }
+
+    const nav = document.createElement('nav');
+    nav.className = 'pagination';
+    nav.setAttribute('aria-label', 'Pagination');
+    nav.append(link('Prev', current - 1, 'pagination-previous', current > 1));
+    nav.append(link('Next', current + 1, 'pagination-next', current < last));
+    const list = document.createElement('ul');
+    list.className = 'pagination-list';
+    let previous = 0;
+    for (let n = 1; n <= last; n++) {
+        if (last > 7 && n !== 1 && n !== last && Math.abs(n - current) > 2) continue;
+        if (n > previous + 1) {
+            const gap = document.createElement('li');
+            gap.innerHTML = '<span class="pagination-ellipsis">&hellip;</span>';
+            list.append(gap);
+        }
+        const item = document.createElement('li');
+        const pageLink = link(String(n), n, 'pagination-link');
+        pageLink.setAttribute('aria-label', 'Go to page ' + n);
+        if (n === current) {
+            pageLink.classList.add('is-current');
+            pageLink.setAttribute('aria-current', 'page');
+        }
+        item.append(pageLink);
+        list.append(item);
+        previous = n;
+    }
+    nav.append(list);
+    navigationContainer.append(nav);
 }

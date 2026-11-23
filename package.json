@@ -1,35 +1,32 @@
 {
   "dependencies": {
-    "@babel/core": "8.0.10",
+    "@babel/core": "8.1.3",
     "bulma": "^1.0.4",
     "canvas": "^3.2.3",
     "fuse.js": "^7.5.0",
     "handlebars": "4.7.10",
-    "npm": "12.2.1",
     "npm-check-updates": "23.1.1",
-    "playright": "1.55.1",
-    "plotly.js-dist-min": "^4.2.0",
-    "rollup": "^4.67.2",
-    "tar": "^7.5.22"
+    "rollup": "^4.68.8",
+    "tar": "^7.5.23"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",
-    "@vitest/coverage-v8": "^5.0.5",
-    "@vitest/ui": "^5.0.5",
-    "eslint": "10.14.0",
+    "@vitest/coverage-v8": "^5.1.1",
+    "@vitest/ui": "^5.1.1",
+    "eslint": "10.15.0",
     "eslint-config-prettier": "10.1.8",
-    "globals": "17.13.0",
+    "globals": "17.14.0",
     "husky": "9.1.7",
-    "jsdom": "30.1.3",
+    "jsdom": "31.0.1",
     "npm-check-updates": "23.1.1",
-    "oxlint": "1.90.0",
-    "playright": "0.0.22",
-    "prettier": "3.9.10",
-    "sass": "1.107.1",
-    "terser": "5.51.2",
-    "vite": "8.3.5",
-    "vitest": "^5.0.5",
-    "w3c-html-validator": "2.2.3"
+    "oxlint": "1.94.0",
+    "playwright": "1.65.1",
+    "prettier": "3.10.1",
+    "sass": "1.108.2",
+    "terser": "5.51.4",
+    "vite": "8.3.8",
+    "vitest": "^5.1.1",
+    "w3c-html-validator": "2.2.4"
   },
   "scripts": {
     "local": "./scripts/generate_html.py --dev --sitedev=http://localhost:8888 --skip-speakers",
@@ -39,10 +36,12 @@
     "coverage": "npx vitest run --coverage",
     "format": "npx prettier --write \"src/website/*.js\"",
     "upgrade": "npx npm-check-updates -u",
-    "lint": "oxlint"
+    "lint": "oxlint",
+    "test:dev": "vitest run --config vitest.dev.config.mjs"
   },
   "allowScripts": {
     "canvas@3.2.3": true,
-    "@parcel/watcher@2.6.0": true
+    "@parcel/watcher@2.6.0": true,
+    "fsevents@2.3.3": true
   }
 }

@@ -26,6 +26,13 @@ if [ "${command}" -ne 0 ]; then
 else
     echo "OK checking for DEV site in PROD"
 fi
+command=$(grep -l "https://dev.spinorama.org" dist/js/meta-*.js dist/js/meta-*.min.js 2>/dev/null | wc -l)
+if [ "${command}" -ne 0 ]; then
+    echo "KO found DEV url in PROD JS bundle (dist/js/meta-*)"
+    exit 1;
+else
+    echo "OK checking for DEV site in PROD JS bundle"
+fi
 command=$(grep spinorama.internet-box.ch dist/*.html | wc -l)
 if [ "${command}" -ne 0 ]; then
     echo "KO found old dev url in prod site"
@@ -34,8 +41,17 @@ else
     echo "OK checking for dev site in prod"
 fi
 
+python3 ./scripts/check_public_dist.py ./dist || exit 1
+
 # copy
 echo "Sync starts:"
 for target in "$TARGET"; do
-    rsync -avrz --delete ./dist/* "$target"
+    rsync -avrz --delete ./dist/ "$target/" || exit 1
+    changes=$(rsync -rcln --delete --itemize-changes ./dist/ "$target/") || exit 1
+    if [ -n "$changes" ]; then
+        echo "KO: destination differs from the checked public tree" >&2
+        printf '%s\n' "$changes" >&2
+        exit 1
+    fi
+    echo "OK: destination contents verified"
 done

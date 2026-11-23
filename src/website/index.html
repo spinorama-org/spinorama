@@ -15,7 +15,7 @@
         <div class="grid is-col-min-12 column-gap-0 row-gap-1" id="speakers" data-num="0" data-ssr="true">
           <%
             import itertools
-            head_speakers = list(itertools.islice(meta.items(), 20))
+            head_speakers = list(itertools.islice(meta.items(), 21))
           %>
           % for index, (speaker_name, speaker_data) in enumerate(head_speakers):
             ${speaker_card.speaker_card(speaker_data, index)}

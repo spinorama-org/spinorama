@@ -1,16 +1,25 @@
 [build-system]
-requires = ["setuptools", "wheel", "Cython"]
+requires = ["setuptools", "wheel"]
 
 [project]
 name = "spinorama"
 version = "2.0.0"
 description = "Database of speaker measurements"
+dynamic = ["dependencies"]
 readme = "README.md"
 requires-python = ">=3.12,<3.14"
 license = "GPL-3.0-or-later"
 authors = [
     { name = "Pierre Aubert", email = "pierre@spinorama.org" },
 ]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.3.4", "pytest-cov", "ruff"]
+browser = ["selenium>=4.28.1"]
+reference = ["cython", "maturin", "setuptools", "wheel", "kaleido>=1.0.0"]
+
+[tool.setuptools.dynamic]
+dependencies = {file = ["requirements.txt"]}
 
 [project.urls]
 Homepage = "https://www.spinorama.org"
@@ -22,7 +31,10 @@ package-dir = {"" = "src"}
 
 [tool.setuptools.packages.find]
 where = ["src"]
-exclude = ["graphextract", "graphextract.*", "spinorama.extract", "spinorama.extract.*"]
+exclude = []
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
 
 [tool.pyright]
 include = [".", "src", "tests"]
@@ -67,11 +79,6 @@ lint.unfixable = []
 [tool.sonar]
 projectKey = "spinorama"
 sources = "src"
-
-[tool.pytest.ini_options]
-markers = [
-    "qt: marks tests that use Qt",
-]
 
 [tool.pyrefly]
 project-includes = [

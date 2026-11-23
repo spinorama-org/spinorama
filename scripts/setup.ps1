@@ -1,3 +1,5 @@
+param([switch]$InstallOnly)
+
 # A library to display spinorama charts
 #
 # Copyright (C) 2020-2025 Pierre Aubert pierre(at)spinorama(dot)org
@@ -19,6 +21,8 @@
 ## ----------------------------------------------------------------------
 
 $ErrorActionPreference = "Stop"
+$RootDir = Split-Path -Parent $PSScriptRoot
+Set-Location $RootDir
 
 $PYVERSION = "3.12"
 
@@ -27,8 +31,7 @@ $PYVERSION = "3.12"
 # See https://docs.python.org/3/using/windows.html#win-utf8-mode
 #     https://docs.python.org/3/using/cmdline.html#envvar-PYTHONUTF8
 $env:PYTHONUTF8 = "1"
-[System.Environment]::SetEnvironmentVariable("PYTHONUTF8", "1", "User")
-Write-Host "Set PYTHONUTF8=1 (session + user environment)"
+Write-Host "Set PYTHONUTF8=1 (current session)"
 
 # ------------ CHECK PREREQUISITES
 $missing = @()
@@ -46,123 +49,76 @@ if ($missing.Count -gt 0) {
 # Verify Python version
 $pyVer = python --version 2>&1
 Write-Host "Detected: $pyVer"
+python -c 'import sys; sys.exit(sys.version_info[:2] != (3, 12))'
+if ($LASTEXITCODE -ne 0) { throw "Python $PYVERSION is required" }
 
 # ------------ PYTHONPATH
-$env:PYTHONPATH = ".\src;.\src\website"
+$env:PYTHONPATH = "$RootDir;$RootDir\src;$RootDir\src\website;$RootDir\scripts"
 
 # ------------ PYTHON VENV
 Write-Host "`n--- Creating Python virtual environment ---"
+if (Test-Path .venv) {
+    & .\.venv\Scripts\python.exe -c 'import sys; sys.exit(sys.version_info[:2] != (3, 12))'
+    if ($LASTEXITCODE -ne 0) { throw "Move the incompatible .venv aside, then rerun setup.ps1" }
+}
 python -m venv .venv
+if ($LASTEXITCODE -ne 0) { throw "Failed to create .venv" }
 & .\.venv\Scripts\Activate.ps1
+$ProjectPython = Join-Path $RootDir ".venv\Scripts\python.exe"
 
 # ------------ PIP PACKAGES
 Write-Host "`n--- Installing Python dependencies ---"
-# setup.py is invoked directly below, so PEP 517 build-system requirements are
-# not installed in an isolated build environment for us. Python 3.12 venvs do
-# not include setuptools by default.
-python -m pip install -U pip setuptools wheel
-$reqFiles = @(
-    "requirements.txt",
-    "requirements-test.txt",
-    "requirements-dev.txt",
-    "requirements-api.txt",
-    "requirements-meta.txt",
-    "requirements-scrape.txt"
-)
-foreach ($req in $reqFiles) {
-    if (Test-Path $req) {
-        Write-Host "Installing $req ..."
-        pip install -U -r $req
+& $ProjectPython -m pip install -r (Join-Path $RootDir "requirements.txt")
+if ($LASTEXITCODE -ne 0) { throw "Failed to install Python dependencies" }
+
+# ------------ USER-LOCAL RUST
+if (-not $env:CARGO_HOME) { $env:CARGO_HOME = Join-Path $env:USERPROFILE ".cargo" }
+if (-not $env:RUSTUP_HOME) { $env:RUSTUP_HOME = Join-Path $env:USERPROFILE ".rustup" }
+$env:PATH = "$(Join-Path $env:CARGO_HOME 'bin');$env:PATH"
+$Rustup = Join-Path $env:CARGO_HOME "bin\rustup.exe"
+if (-not (Test-Path $Rustup)) {
+    $RustTarget = if ([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture -eq "Arm64") {
+        "aarch64-pc-windows-msvc"
     } else {
-        Write-Host "Skipping $req (not found)" -ForegroundColor Yellow
+        "x86_64-pc-windows-msvc"
+    }
+    $Installer = Join-Path ([System.IO.Path]::GetTempPath()) ("rustup-" + [guid]::NewGuid() + ".exe")
+    try {
+        Invoke-WebRequest -Uri "https://static.rust-lang.org/rustup/dist/$RustTarget/rustup-init.exe" -OutFile $Installer
+        & $Installer -y --profile minimal --default-toolchain stable --no-modify-path
+        if ($LASTEXITCODE -ne 0) { throw "Failed to install rustup" }
+    } finally {
+        Remove-Item $Installer -ErrorAction SilentlyContinue
+    }
+} else {
+    & $Rustup show active-toolchain
+    if ($LASTEXITCODE -ne 0) {
+        & $Rustup toolchain install stable --profile minimal
+        if ($LASTEXITCODE -ne 0) { throw "Failed to install Rust stable" }
+        & $Rustup default stable
+        if ($LASTEXITCODE -ne 0) { throw "Failed to select Rust stable" }
     }
 }
 
-# ------------ NODE PACKAGES
-Write-Host "`n--- Installing Node dependencies ---"
-npm install .
-
-# ------------ LINT
-Write-Host "`n--- Running flake8 lint check ---"
-flake8 . --count --select=E9,F63,F7,F82 --show-source --statistics --exclude .venv
-
-# ------------ 3RD PARTIES
-Write-Host "`n--- Installing 3rd-party assets ---"
-
-# Versions must match scripts/update_3rdparties.sh
-$PLOTLY      = "3.4.0"
-$HANDLEBARS  = "4.7.8"
-$BULMA       = "1.0.4"
-$FUSE        = "7.0.0"
-
-$ASSETS      = ".\dist"
-$ASSETS_JS   = "$ASSETS\js3rd"
-$ASSETS_CSS  = "$ASSETS\css"
-$ASSETS_JSON = "$ASSETS\json"
-
-New-Item -ItemType Directory -Force -Path $ASSETS, $ASSETS_JS, $ASSETS_CSS, $ASSETS_JSON | Out-Null
-
-# Handlebars
-$hbsFile = "$ASSETS_JS\handlebars-$HANDLEBARS.min.js"
-if (-not (Test-Path $hbsFile)) {
-    Write-Host "Downloading Handlebars $HANDLEBARS ..."
-    Invoke-WebRequest -Uri "https://cdn.jsdelivr.net/npm/handlebars@$HANDLEBARS/dist/handlebars.min.js" -OutFile $hbsFile
-}
-
-# Bulma (compile from SCSS)
-npm install bulma
-npx sass --load-path=node_modules src/website/bulma4spin.scss "dist\css\bulma-$BULMA.min.css" --style=compressed --no-source-map
-
-# Fuse.js
-npm install fuse.js
-Copy-Item "node_modules\fuse.js\dist\fuse.min.mjs" "$ASSETS_JS\fuse-$FUSE.min.mjs" -Force
-
-# Plotly
-npm install plotly.js-dist-min
-Copy-Item "node_modules\plotly.js-dist-min\plotly.min.js" "$ASSETS_JS\plotly-$PLOTLY.min.mjs" -Force
-
-# ------------ CREATE DIRECTORIES
-Write-Host "`n--- Creating build directories ---"
+# ------------ LOCKED NODE PACKAGES
+npm ci
+if ($LASTEXITCODE -ne 0) { throw "Failed to install Node dependencies" }
 New-Item -ItemType Directory -Force -Path "build", "dist" | Out-Null
+if ($InstallOnly) { return }
 
-# ------------ COMPILE CYTHON
-Write-Host "`n--- Building Cython extension ---"
-Push-Location src\spinorama\compute_scores_cython
-try {
-    $env:PYTHONPATH = "..\..\.."
-    python setup.py build_ext --inplace
-    # On Windows the extension is a .pyd, not .so
-    $pydFile = Get-ChildItem -Filter "compute_scores_cython.*.pyd" -ErrorAction SilentlyContinue | Select-Object -First 1
-    if ($pydFile) {
-        Write-Host "Cython extension built: $($pydFile.Name)"
-    } else {
-        Write-Host "Warning: Cython .pyd not found after build" -ForegroundColor Yellow
-    }
-} finally {
-    Pop-Location
-    $env:PYTHONPATH = ".\src;.\src\website"
+# ------------ WEBSITE ASSETS
+# Read the same asset versions as the Unix script and HTML generator.
+$Versions = @{}
+Get-Content (Join-Path $PSScriptRoot "update_3rdparties.sh") | ForEach-Object {
+    if ($_ -match '^(HANDLEBARS|BULMA|FUSE)=(.+)$') { $Versions[$Matches[1]] = $Matches[2] }
 }
+New-Item -ItemType Directory -Force -Path "dist/js3rd", "dist/css", "dist/json" | Out-Null
+Copy-Item "node_modules/handlebars/dist/handlebars.min.js" "dist/js3rd/handlebars-$($Versions['HANDLEBARS']).min.js" -Force
+Copy-Item "node_modules/fuse.js/dist/fuse.min.mjs" "dist/js3rd/fuse-$($Versions['FUSE']).min.mjs" -Force
+npx --no-install sass --load-path=node_modules src/website/bulma4spin.scss "dist/css/bulma-$($Versions['BULMA']).min.css" --style=compressed --no-source-map
+if ($LASTEXITCODE -ne 0) { throw "Failed to compile website CSS" }
 
-# ------------ COMPILE AND INSTALL RUST
-Write-Host "`n--- Building and installing Rust extensions ---"
-if (-not (Get-Command "maturin" -ErrorAction SilentlyContinue)) {
-    throw "maturin not found after dependency installation"
-}
-
-maturin develop --release --manifest-path "src\spinorama\compute_scores_rust\Cargo.toml"
-if ($LASTEXITCODE -ne 0) {
-    throw "Failed to install compute_scores_rust"
-}
-
-maturin develop --release --manifest-path "src\spinorama\annotations_rust\Cargo.toml"
-if ($LASTEXITCODE -ne 0) {
-    throw "Failed to install annotations_rust"
-}
-
-# Do not silently fall back to the Python implementations after setup.
-python -c "import annotations_rust, compute_scores_rust; from spinorama.plot import annotations; assert annotations._c_place_annotations is not None; print('Rust extensions installed successfully')"
-if ($LASTEXITCODE -ne 0) {
-    throw "Rust extension import verification failed"
-}
-
+# ------------ BUILD NATIVE BINARIES
+& (Join-Path $env:CARGO_HOME "bin/cargo.exe") build --locked --release --workspace
+if ($LASTEXITCODE -ne 0) { throw "Failed to build the Rust workspace" }
 Write-Host "`n--- Setup complete ---" -ForegroundColor Green

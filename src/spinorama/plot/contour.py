@@ -157,12 +157,12 @@ def plot_contour_3d(spl_phase, params, valid_freq_range):
     def transform(spl: pd.DataFrame, db_max: float, clip_min: float, clip_max: float):
         if "-180°" not in spl and "180°" in spl:
             spl["-180°"] = spl["180°"]
-        df_spl = spl.reindex(columns=sorted(spl.columns, key=a2v)) - db_max
+        df_spl = spl.reindex(columns=sorted(spl.columns, key=a2v))
         # freq, angle, spl, color
         selector = (df_spl["Freq"] >= min_freq) & (df_spl["Freq"] <= 20000)
         freq = df_spl.Freq.loc[selector].to_numpy()
         angle = [a2v(i) for i in df_spl.loc[:, df_spl.columns != "Freq"].columns]
-        spl = df_spl.loc[selector, df_spl.columns != "Freq"].clip(z_min, z_max).T.to_numpy()
+        spl = (df_spl.loc[selector, df_spl.columns != "Freq"] - db_max).clip(z_min, z_max).T.to_numpy()
         color = np.clip(np.multiply(np.floor_divide(spl, 3), 3), clip_min, clip_max)
         return freq, angle, spl, color
 

@@ -23,6 +23,7 @@ import { getEQdata } from './download.js';
 import { openModal, closeModal, getPeq, getID, sanitizeFilename } from './misc.js';
 import { process, urlParameters2Sort } from './search.js';
 import { pagination } from './pagination.js';
+import { createEqComparisonModal } from './eq_comparison_modal.js';
 
 function getPictureEqCompare(brand, model, suffix) {
     return encodeURI('speakers/' + sanitizeFilename(brand) + ' ' + sanitizeFilename(model) + '/eq_compare.' + suffix);
@@ -116,8 +117,30 @@ getEQdata()
                 const target = click.dataset.target;
                 const modal = divEQ.querySelector('#' + target);
                 if (modal !== null) {
+                    const speaker = `${sanitizeFilename(context.brand)} ${sanitizeFilename(context.model)}`;
+                    const targets = [...modal.querySelectorAll('picture')].map(picture => ({
+                        picture, update: createEqComparisonModal(modal, speaker, picture),
+                    }));
+                    let observer;
+                    const visible = new Set();
+                    const updateVisible = () => targets.forEach(target => {
+                        if (!observer || visible.has(target.picture)) target.update();
+                    });
                     click.addEventListener('click', () => {
-                        return openModal(modal);
+                        openModal(modal);
+                        if (!observer && typeof IntersectionObserver !== 'undefined') {
+                            observer = new IntersectionObserver(entries => entries.forEach(entry => {
+                                const target = targets.find(item => item.picture === entry.target);
+                                if (entry.isIntersecting) {
+                                    visible.add(entry.target);
+                                    target.update();
+                                } else visible.delete(entry.target);
+                            }), { root: modal.querySelector('.modal-card-body'), rootMargin: '100px' });
+                            targets.forEach(target => observer.observe(target.picture));
+                        } else updateVisible();
+                    });
+                    window.addEventListener('spinorama-config-change', () => {
+                        if (modal.classList.contains('is-active')) updateVisible();
                     });
                     const childs = modal.querySelectorAll(
                         '.modal-background, .modal-close, .modal-card-head .delete, .modal-card-foot .button'

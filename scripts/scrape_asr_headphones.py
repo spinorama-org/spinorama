@@ -44,11 +44,17 @@ import os
 import tempfile
 import time
 import zipfile
+from urllib.parse import urlparse
 
 import requests
 from bs4 import BeautifulSoup
 
-from load_headphone_csv import parse_headphone_csv
+if __package__:
+    from .asr_headphone_index import validate_headphone_index
+    from .load_headphone_csv import parse_headphone_csv
+else:
+    from asr_headphone_index import validate_headphone_index
+    from load_headphone_csv import parse_headphone_csv
 
 logger = logging.getLogger("spinorama")
 
@@ -73,6 +79,7 @@ HEADERS = {
 DEVICE_TYPE_MAP: dict[str, str] = {
     "Over-Ear": "over-ear",
     "Wireless Over-Ear": "over-ear",
+    "Wireless In-Ear": "in-ear",
     "On-Ear": "on-ear",
     "In-Ear": "in-ear",
 }
@@ -162,6 +169,9 @@ def _extract_texts_from_zip(content: bytes) -> list[tuple[str, str]]:
         if name.startswith("__MACOSX"):
             continue
         lower = name.lower()
+        if lower.endswith((".xlsx", ".xls")):
+            logger.warning("Spreadsheet measurement cannot be imported yet: %s", name)
+            continue
         if not lower.endswith((".csv", ".txt")):
             continue
         try:
@@ -172,6 +182,13 @@ def _extract_texts_from_zip(content: bytes) -> list[tuple[str, str]]:
 
     results.sort(key=lambda x: _score_filename(x[0]), reverse=True)
     return results
+
+
+def _valid_fr_dataframe(df) -> bool:
+    if df is None or len(df) < 10:
+        return False
+    freq_col = "Freq_L" if "Freq_L" in df.columns else "Freq"
+    return bool(df[freq_col].max() >= 1000)
 
 
 def _validate_fr_text(text: str) -> bool:
@@ -186,12 +203,7 @@ def _validate_fr_text(text: str) -> bool:
             df = parse_headphone_csv(tmp_path)
         finally:
             logger.setLevel(old_level)
-        if df is None or len(df) < 10:
-            return False
-        freq_col = "Freq_L" if "Freq_L" in df.columns else "Freq"
-        if df[freq_col].max() < 1000:
-            return False
-        return True
+        return _valid_fr_dataframe(df)
     finally:
         os.unlink(tmp_path)
 
@@ -216,33 +228,56 @@ def fetch_headphone_index() -> list[dict]:
         resp.raise_for_status()
         data = resp.json()
     except (requests.RequestException, ValueError) as e:
-        logger.error("Failed to fetch headphone index: %s", e)
-        return []
+        raise RuntimeError("Failed to fetch headphone index") from e
 
-    entries = data.get("headphoneall", [])
+    entries = validate_headphone_index(data)
     total = data.get("totalRecordCount", len(entries))
     logger.info("ASR API returned %d headphones (total: %d)", len(entries), total)
     return entries
 
 
+def _get_review_resource(url: str) -> requests.Response:
+    """Retry transient failures without hiding permanent HTTP errors."""
+    for attempt in range(3):
+        try:
+            response = requests.get(url, headers=HEADERS, timeout=30)
+            response.raise_for_status()
+            return response
+        except requests.RequestException as error:
+            status = error.response.status_code if error.response is not None else None
+            if attempt == 2 or (status is not None and status != 429 and status < 500):
+                raise
+            logger.warning("Retrying ASR request after error: %s", error)
+            time.sleep(2 ** attempt)
+    raise AssertionError("unreachable")
+
+
 def _find_attachments(thread_url: str) -> list[tuple[str, str]]:
     """Find file attachments in a review thread.
 
-    Returns [(display_filename, url), ...] sorted by FR-likelihood score (best first).
+    Returns attachments from the linked review post, sorted by FR-likelihood score.
     """
     try:
-        resp = requests.get(thread_url, headers=HEADERS, timeout=30)
-        resp.raise_for_status()
+        resp = _get_review_resource(thread_url)
     except requests.RequestException as e:
-        logger.error("Failed to fetch %s: %s", thread_url, e)
-        return []
+        raise RuntimeError(f"Failed to fetch headphone review {thread_url}: {e}") from e
 
     soup = BeautifulSoup(resp.text, "html.parser")
+    fragment = urlparse(thread_url).fragment
+    if fragment.startswith("post-") and fragment[5:].isdigit():
+        review_post = soup.find("article", id=f"js-{fragment}")
+    else:
+        review_post = soup.select_one("article.message--post")
+    if review_post is None:
+        raise RuntimeError(f"Review post not found at {thread_url}")
     attachments: list[tuple[str, str]] = []
 
-    for link in soup.select("a.file-preview"):
+    for link in review_post.select("a.file-preview"):
         href = str(link.get("href", ""))
         filename = link.get_text(strip=True)
+        if filename.lower().endswith((".xlsx", ".xls")):
+            logger.warning("Spreadsheet measurement cannot be imported yet: %s", filename)
+            continue
         if not filename.lower().endswith((".csv", ".txt", ".zip")):
             continue
 
@@ -303,6 +338,7 @@ def _download_best_fr(
 ) -> str | None:
     """Try attachments in priority order, return the first valid FR CSV text."""
     limit = min(len(attachments), max_downloads)
+    download_errors: list[str] = []
     for i, (filename, url) in enumerate(attachments[:limit]):
         if i > 0:
             time.sleep(DOWNLOAD_DELAY_S)
@@ -316,16 +352,19 @@ def _download_best_fr(
         )
 
         try:
-            resp = requests.get(url, headers=HEADERS, timeout=30)
-            resp.raise_for_status()
+            resp = _get_review_resource(url)
         except requests.RequestException as e:
             logger.error("  download failed %s: %s", url, e)
+            download_errors.append(url)
             continue
 
         text = _try_extract_fr(resp.content, filename)
         if text is not None:
             return text
 
+    if download_errors:
+        message = f"Failed to download headphone attachments: {', '.join(download_errors)}"
+        raise RuntimeError(message)
     return None
 
 
@@ -343,7 +382,7 @@ def has_valid_csv(name: str) -> bool:
         df = parse_headphone_csv(csv_path)
     finally:
         logger.setLevel(old_level)
-    return df is not None and len(df) >= 10
+    return _valid_fr_dataframe(df)
 
 
 # --- Main scrape loop ---
@@ -352,19 +391,20 @@ def has_valid_csv(name: str) -> bool:
 def scrape_asr_headphones(
     dry_run: bool = False,
     rescrape_bad: bool = False,
+    headphone: str | None = None,
 ) -> list[dict]:
     """Scrape ASR headphone reviews.
 
     By default only headphones not already present in the local dataset (no
-    directory under ``datas/headphones/``) are scanned. When *rescrape_bad* is
-    True, headphones whose existing CSV fails validation are re-scraped (the
-    bad file is removed first).
+    CSV under ``datas/headphones/``) are scanned. When *rescrape_bad* is
+    True, headphones whose existing CSV fails validation are re-scraped.
     """
     entries = fetch_headphone_index()
     if not entries:
         return []
 
     all_results: list[dict] = []
+    failures: list[str] = []
 
     for entry in entries:
         device_type = entry.get("DeviceType", "")
@@ -394,6 +434,8 @@ def scrape_asr_headphones(
             continue
 
         full_name = f"{brand} {model}"
+        if headphone is not None and full_name != headphone:
+            continue
         review_url = entry.get("ReviewLink", "")
         review_date = entry.get("ReviewDate", "").replace("-", "")
         price = entry.get("Price_Each_USD", "")
@@ -405,13 +447,9 @@ def scrape_asr_headphones(
             if has_valid_csv(full_name):
                 logger.info("Skipping %s (valid CSV)", full_name)
                 continue
-            if os.path.exists(csv_path):
-                logger.info("Removing bad CSV for %s", full_name)
-                os.unlink(csv_path)
-        else:
-            if os.path.isdir(headphone_dir):
-                logger.info("Skipping %s (already in dataset)", full_name)
-                continue
+        elif os.path.isfile(csv_path):
+            logger.info("Skipping %s (CSV already exists)", full_name)
+            continue
 
         result = {
             "brand": brand,
@@ -432,7 +470,12 @@ def scrape_asr_headphones(
         time.sleep(PAGE_DELAY_S)
 
         # Find and score attachments
-        attachments = _find_attachments(review_url)
+        try:
+            attachments = _find_attachments(review_url)
+        except RuntimeError as error:
+            logger.error("%s: %s", full_name, error)
+            failures.append(f"{full_name}: {error}")
+            continue
 
         if not attachments:
             logger.info("No attachments for %s", full_name)
@@ -442,12 +485,24 @@ def scrape_asr_headphones(
         logger.info("Found %d attachments for %s", len(attachments), full_name)
 
         # Try to find the best valid FR CSV
-        fr_text = _download_best_fr(attachments)
+        try:
+            fr_text = _download_best_fr(attachments)
+        except RuntimeError as error:
+            logger.error("%s: %s", full_name, error)
+            failures.append(f"{full_name}: {error}")
+            continue
 
         if fr_text is not None:
             os.makedirs(os.path.dirname(csv_path), exist_ok=True)
-            with open(csv_path, "w", encoding="utf-8") as f:
-                f.write(fr_text)
+            fd, tmp_path = tempfile.mkstemp(dir=os.path.dirname(csv_path), suffix=".tmp")
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                    handle.write(fr_text)
+                os.chmod(tmp_path, 0o644)
+                os.replace(tmp_path, csv_path)
+            finally:
+                if os.path.exists(tmp_path):
+                    os.unlink(tmp_path)
             result["csv_downloaded"] = True
             logger.info("Saved FR for %s", full_name)
         else:
@@ -459,6 +514,8 @@ def scrape_asr_headphones(
 
         all_results.append(result)
 
+    if failures:
+        raise RuntimeError("Headphone review refresh incomplete:\n" + "\n".join(failures))
     return all_results
 
 
@@ -472,6 +529,7 @@ def main():
         action="store_true",
         help="Re-scrape headphones whose existing CSV fails validation",
     )
+    parser.add_argument("--headphone", help="Only inspect the named headphone")
     parser.add_argument("--log-level", type=str, default="INFO", help="Logging level")
     args = parser.parse_args()
 
@@ -480,6 +538,7 @@ def main():
     results = scrape_asr_headphones(
         dry_run=args.dry_run,
         rescrape_bad=args.rescrape_bad,
+        headphone=args.headphone,
     )
 
     downloaded = sum(1 for r in results if r["csv_downloaded"])

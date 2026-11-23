@@ -8,18 +8,16 @@ abstract: >
 
 This project has two audiences: people who want to run the analysis tools and
 people who want to develop or contribute data. The setup script creates the
-complete environment. A smaller installation is also provided for users who
-only need Python analysis or the metadata manager.
+complete environment. The Python environment can also be installed separately.
 
 ## Requirements
 
 | Tool | Version | Required for |
 |---|---|---|
-| Python | 3.12 or 3.13 (`>=3.12,<3.14`) | Python tools and metadata manager |
+| Python | 3.12 (setup scripts) | Python tools and metadata manager |
 | Git | Any recent version | Source checkout and contributions |
 | Node.js/npm | LTS | Website build and JavaScript tests |
-| Rust/cargo | Current stable | Optional scoring extension |
-| maturin | Current | Optional Rust extension build |
+| Rust/cargo | Current stable | Generators, metadata validation, and API |
 | Quarto | Current | Documentation build |
 
 ## Complete setup
@@ -31,28 +29,33 @@ Clone the repository and run the setup script from its root:
 ```{.shell}
 git clone https://github.com/spinorama-org/spinorama.git
 cd spinorama
-./scripts/setup.sh
+make setup
 ```
 
-On Linux the script uses `apt` for system packages; on macOS it uses Homebrew.
-It creates `.venv`, installs the Python requirement files, installs Node
-dependencies, downloads third-party assets, and builds the optional native
-extensions when their toolchains are available.
+`make install` installs only dependencies: Python packages in `.venv`, a minimal
+Rust toolchain through user-local rustup, and JavaScript packages from the lockfile.
+`make setup` also prepares website assets and builds the Rust generators and API.
+Neither command installs system packages or runs linting. Install Python 3.12,
+Node.js/npm, Git, and a C compiler/linker beforehand. Set `SPINORAMA_PYTHON` to
+select a Python executable. Existing `CARGO_HOME` and `RUSTUP_HOME` are respected;
+the defaults are `~/.cargo` and `~/.rustup`.
 
-Activate the environment in every new shell:
+Use `make install-dev` for Python test and lint tools, rustfmt, and Clippy. Use
+`make python-reference` for optional Python extensions. Selenium browser tests
+need `python -m pip install -e '.[browser]'` in the activated environment.
+Run `make python-reference` before `make test-python` for the full Python
+reference suite; native Rust tests do not need Python extensions.
+
+Activate the environment in every new Bash or Zsh session:
 
 ```{.shell}
-source .venv/bin/activate
-export PYTHONPATH="$PWD/src:$PWD/src/website${PYTHONPATH:+:$PYTHONPATH}"
+source env.sh
 ```
-
-The `PYTHONPATH` setting is needed because the repository uses a `src` layout
-and is normally run from a checkout rather than an installed wheel.
 
 ### Windows
 
 Install [Python 3.12](https://www.python.org/downloads/),
-[Node.js](https://nodejs.org/), and [Git](https://git-scm.com/), then run:
+[Node.js](https://nodejs.org/), [Git](https://git-scm.com/), and MSVC Build Tools, then run:
 
 ```powershell
 .\scripts\setup.ps1
@@ -65,41 +68,46 @@ Activate the environment and set the import path in each PowerShell session:
 $env:PYTHONPATH = "$PWD\src;$PWD\src\website"
 ```
 
-The setup script also enables UTF-8 mode for Python on Windows.
+The setup script installs user-local rustup and enables UTF-8 mode for the current
+PowerShell session. Pass `-InstallOnly` to skip assets and native compilation.
 
-## Smaller Python setup
+## Python environment
 
-If the system dependencies and the repository's Python environment already
-exist, install only the runtime and metadata dependencies:
+To install the Python environment separately from the system tools, run:
 
 ```{.shell}
 python3.12 -m venv .venv
 source .venv/bin/activate
-python -m pip install -r requirements.txt -r requirements-meta.txt
-export PYTHONPATH="$PWD/src:$PWD/src/website"
+python -m pip install -r requirements.txt
+export PYTHONPATH="$PWD:$PWD/src:$PWD/src/website:$PWD/scripts"
 ```
 
-Install the test and development requirements when contributing code:
+`requirements.txt` includes the Python runtime and metadata editor dependencies.
+Development, browser, and reference tools are opt-in extras in `pyproject.toml`.
+To activate the installed environment without downloading anything, source:
 
 ```{.shell}
-python -m pip install -r requirements-test.txt -r requirements-dev.txt
+source env.sh
 ```
+
+The script also works when sourced through its absolute path from another directory.
+It reuses the current SSH agent and leaves your working directory unchanged.
 
 ## Run the applications
 
-Open the Qt metadata manager with:
+Open the Python GPUI metadata manager with:
 
 ```{.shell}
-python -m metaedit.app
+make metaedit
 ```
 
-Use `python -m metaedit.app --speaker "Brand Model"` to open an existing
-speaker directly. See [Add speaker metadata](03_metadata.qmd) for the complete
-workflow and Git/PR requirements.
+Use `make metaedit SPEAKER="Brand Model"` to open an existing speaker directly.
+See [Add speaker metadata](03_metadata.qmd) for TOML editing and validation.
 
 Compute graphs and preference scores from a directory of measurements with:
 
 ```{.shell}
+python -m pip install -e '.[reference]'
 python scripts/compute_spin.py /path/to/measurement-data
 ```
 
@@ -114,8 +122,32 @@ From the repository root, with the virtual environment active:
 ```{.shell}
 PYTHONPATH=src pytest -q tests
 npx vitest
-./scripts/check_meta.py
+make check-meta
 ```
+
+Run the deployed-site checks with Chromium:
+
+```{.shell}
+npm install
+npx playwright install chromium
+make test-dev
+```
+
+`make test-dev` runs Vitest against `https://dev.spinorama.org`. It checks
+JavaScript asset loading, pagination across up to five available pages, and search.
+The checks select a speaker from the live catalogue and accept changes to speaker
+names, counts, and ordering between runs. HTTP errors,
+failed requests, and browser JavaScript errors fail the suite. Failed tests save
+screenshots under `output/playwright/dev/`.
+
+To check a local server or another deployment, set the site URL:
+
+```{.shell}
+SPINORAMA_TEST_URL=http://localhost:8888 npm run test:dev
+```
+
+In GitHub Actions, run the `Spinorama Javascript` workflow manually to include
+the `dev-smoke` job. Set `base_url` to choose a deployment.
 
 Useful formatting and lint checks are:
 
@@ -129,13 +161,33 @@ Run `./scripts/check_html.sh` when checking generated HTML. The complete
 project setup and CI may run additional checks for native extensions and
 generated assets.
 
-## Build the documentation
+## Update headphone pages
 
-Install Quarto separately, then install the Python packages used by the
-documentation examples:
+Run the headphone pipeline from the repository root:
 
 ```{.shell}
-python -m pip install -r manual/requirements-quarto.txt
+./update_headphones.sh dev
+```
+
+The script builds the Rust generators and GPUI renderer, refreshes the ASR
+catalogue, computes EQs and scores, then generates metadata, graph pictures,
+and HTML before deployment. A failed step stops the update.
+
+To rebuild one headphone locally with the existing catalogue:
+
+```{.shell}
+./update_headphones.sh --headphone "Brand Model" --force --skip-catalogue-refresh --skip-deploy
+```
+
+Use `--skip-build` to reuse compiled binaries and `--skip-check-html` to skip
+the Docker-based HTML validator. `--jobs N` controls EQ and graph workers.
+Use `./update_headphones.sh --help` for all options.
+
+## Build the documentation
+
+Install Quarto separately, then render the manual:
+
+```{.shell}
 quarto render manual
 ```
 

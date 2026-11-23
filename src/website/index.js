@@ -342,7 +342,7 @@ function getReviewCount() {
     return document.querySelectorAll('#selectReviewer')[0].options.length;
 }
 
-const speakerContainer = document.querySelector('[data-num="0"');
+const speakerContainer = document.querySelector('[data-num="0"]');
 
 function display(data, speakerHtml, parentDiv) {
     const url = new URL(window.location);

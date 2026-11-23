@@ -16,44 +16,75 @@
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
+set -euo pipefail
+shopt -s nullglob
+
 echo "Update starts"
 export PYTHONPATH=src:src/website:src/spinorama:scripts:.
 
-DISTDIR=/var/www/html/spinorama-api
+# Private API data lives outside every nginx document root. The API
+# and image-rendering binaries read it through SPINORAMA_API_FILES /
+# SPINORAMA_SPINFILES; nginx only proxies their sockets.
+DATA_DIR=${SPINORAMA_DATA_DIR:-/home/spin/spinorama-data/api}
+case "$DATA_DIR" in
+    /var/www|/var/www/*|[^/]*|'')
+        echo "KO: SPINORAMA_DATA_DIR must stay outside nginx roots: $DATA_DIR" >&2
+        exit 2
+        ;;
+esac
+# Paths are embedded in remote shell commands and must be canonical absolute paths.
+if [[ "$DATA_DIR" =~ [^a-zA-Z0-9_./-] ]] || [[ "$DATA_DIR/" == *"/../"* ]] || [[ "$DATA_DIR/" == *"/./"* ]]; then
+    echo "KO: invalid SPINORAMA_DATA_DIR" >&2
+    exit 2
+fi
 RUNDIR=/home/spin/run/spin-api
+MANIFEST=$(mktemp)
+trap 'rm -f "$MANIFEST"' EXIT
+python3 "$(dirname "$0")/api_staging_manifest.py" "$DATA_DIR" "$RUNDIR" > "$MANIFEST"
 
-DIST_TARGET=ovhspin:$DISTDIR
+DATA_TARGET=ovhspin:$DATA_DIR
 RUN_TARGET=ovhspin:$RUNDIR
 
-rsync -arv ./scripts/gunicorn_start.sh requirements-api.txt requirements-api.lock requirements-render.txt $RUN_TARGET
-rsync -arv ./datas/*.py $RUN_TARGET/datas
-rsync -arv ./dist/json/metadata.json* ./dist/json/headphone.json* $DIST_TARGET/assets
-rsync -arv ./datas/headphones/ $DIST_TARGET/assets/headphones
+# Older runs could leave $RUNDIR/etc as a regular file (rsync created
+# it when the directory did not exist yet); move it aside.
+ssh ovhspin "mkdir -p '$DATA_DIR/assets/headphones' '$DATA_DIR/speakers' \
+    '$DATA_DIR/headphones-graphs' '$RUNDIR/datas' && \
+    if [ -f '$RUNDIR/etc' ]; then mv '$RUNDIR/etc' '$RUNDIR/etc.conf.bak'; fi && \
+    mkdir -p '$RUNDIR/etc'"
+
+rsync -arv ./scripts/spinorama-api-start.sh $RUN_TARGET
+rsync -arv ./datas/origins.toml $RUN_TARGET/datas/
+rsync -arv ./dist/json/metadata*.json* ./dist/json/headphone*.json* \
+    ./dist/json/eqdata.json* ./dist/json/headphone_eqdata.json* $DATA_TARGET/assets/
+rsync -arv ./datas/headphones/ $DATA_TARGET/assets/headphones/
 # Pristine curve JSON and trace bundles (private; the API and the compare
-# renderer serve them, the public website never does).
-rsync -arv ./dist-private/speakers/ $DIST_TARGET/speakers
-rsync -arv ./dist-private/headphones/ $DIST_TARGET/headphones-graphs 2>/dev/null || true
-rsync -arv --exclude '__pycache__/' ./src/api "$RUN_TARGET/"
-rsync -arv ./scripts/compare_render_server.py $RUN_TARGET/scripts/
-rsync -arv ./src/spinorama/__init__.py ./src/spinorama/_logging.py ./src/spinorama/image_export.py ./src/spinorama/compare_render.py $RUN_TARGET/src/spinorama/
-rsync -arv ./conf/etc/systemd/spinorama-render.service $RUN_TARGET/etc/
-rsync ./conf/etc/supervisor/conf.d/spinorama-app.conf $RUN_TARGET/etc
+# renderer read them, the public website never does).
+rsync -arv ./dist-private/speakers/ $DATA_TARGET/speakers/
+if [ -d ./dist-private/headphones ]; then
+    rsync -arv ./dist-private/headphones/ "$DATA_TARGET/headphones-graphs/"
+fi
+rsync ./conf/etc/supervisor/conf.d/spinorama-app.conf $RUN_TARGET/etc/
 rsync ./conf/etc/nginx/sites-available/spinorama-api "$RUN_TARGET/etc/spinorama-api.nginx"
+rsync ./conf/etc/nginx/sites-available/spinorama-prod "$RUN_TARGET/etc/spinorama-prod.nginx"
+rsync ./conf/etc/nginx/conf.d/bot-protection.conf "$RUN_TARGET/etc/"
+rsync ./conf/etc/nginx/snippets/bot-protection-server.conf "$RUN_TARGET/etc/"
+rsync ./conf/etc/nginx/snippets/spinorama-banned.conf "$RUN_TARGET/etc/"
 rsync ./conf/etc/nginx/snippets/deny-repository-metadata.conf "$RUN_TARGET/etc/"
 
-echo "1. as spin user"
-echo "cd $RUNDIR && python3 -m venv .venv && source .venv/bin/activate && pip install -U 'pip>=26.2' && pip install -U -r requirements-api.lock"
+# Verify the destination bytes, including private trees, before giving activation instructions.
+rsync "$MANIFEST" "$RUN_TARGET/staging.sha256"
+ssh ovhspin "sha256sum -c '$RUNDIR/staging.sha256'"
+echo "OK: staged content verified against SHA-256 manifest"
 
-echo "2. Initialize the key database once: cd $RUNDIR && .venv/bin/python -m api.keys init"
+echo "1. Deploy the Rust API binary (built on the dev host): ./scripts/deploy_binaries.sh prod"
+echo "   The binary lands in ~/spinorama-bin/spinorama-api; no Python venv is needed anymore."
+
+echo "2. Initialize the key database once: ~/spinorama-bin/spinorama-api keys init"
 echo "The updated API refuses all requests until authentication is configured."
-echo "3. Install the proxy configuration and restart (see api/README.md for key administration):"
-echo "sudo cp $RUNDIR/etc/spinorama-app.conf /etc/supervisor/conf.d/"
-echo "sudo install -m 644 $RUNDIR/etc/deny-repository-metadata.conf /etc/nginx/snippets/deny-repository-metadata.conf"
-echo "sudo cp $RUNDIR/etc/spinorama-api.nginx /etc/nginx/sites-available/spinorama-api"
-echo "sudo nginx -t"
-echo "sudo supervisorctl restart spinorama-api"
-echo "sudo nginx -s reload"
+echo "3. On first setup install the Supervisor definition and configure the accounts database."
+echo "   Preserve the production fingerprint secret in the service environment."
+echo "   Validate and activate nginx and the API launcher from this checkout:"
+echo "   ./scripts/deploy_nginx_prod.sh --check && ./scripts/deploy_nginx_prod.sh --apply"
 echo "4. Set SPINORAMA_FINGERPRINT_SECRET in the API service environment (keep it stable and private), then restart the API."
-echo "5. Compare renderer: pip install -r requirements-render.txt into its venv, install conf/etc/systemd/spinorama-render.service, systemctl enable --now spinorama-render"
 
 exit 0;

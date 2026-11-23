@@ -42,9 +42,13 @@ rm -f src/spinorama/c_compute_scores.c
 rm -f src/spinorama/c_compute_scores.so
 rm -f src/spinorama/c_compute_scores.*.so
 rm -f src/spinorama/c_compute_scores.*~
+# rust stuff
+rm -fr target
 # spinorama
 rm -fr ./.cache
 rm -fr ./dist
+rm -fr ./dist-private
+rm -fr ./dist-gpui
 rm -fr ./build
 rm -f *.log */*.log
 rm -fr /tmp/ray

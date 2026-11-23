@@ -18,6 +18,8 @@
 
 import { urlSite, metadataFilenameHead, metadataFilenameChunks, eqdataFilename } from './meta.js';
 import { getID, sanitizeFilename } from './misc.js';
+import { loadOptions } from './graph_preferences.js';
+import { buildGraphUrl, isDefaultOptions, isDynamicMeasurement } from './graph_options.js';
 
 function processOrigin(origin) {
     if (origin.includes('Vendors-')) {
@@ -27,11 +29,6 @@ function processOrigin(origin) {
 }
 
 function processGraph(name) {
-    if (name.includes('CEA2034')) {
-        return name;
-    } else if (name.includes('Globe')) {
-        return name.replace('Globe', 'Contour');
-    }
     return name;
 }
 
@@ -92,6 +89,19 @@ export function constructSpeakerImageUrl(metaSpeakers, graph, speaker, origin, v
     );
 }
 
+export function constructPreferredSpeakerImageUrl(metaSpeakers, graph, speaker, origin, version, width) {
+    const measurement = processGraph(graph);
+    if (!isDynamicMeasurement(measurement)) return null;
+    const options = {
+        ...loadOptions(),
+        dark: document.documentElement.dataset.theme === 'dark',
+        colorful: localStorage.getItem('spinorama-graph-colors') === 'color',
+    };
+    if (!measurement.endsWith(' 3D') && isDefaultOptions(options)) return null;
+    const descriptor = getSpeakerDescriptor(metaSpeakers, speaker, origin, version);
+    return buildGraphUrl({ ...descriptor, measurement }, options, width);
+}
+
 const COMPARE_OVERLAY_MEASUREMENTS = new Set([
     'CEA2034',
     'CEA2034 Normalized',
@@ -126,6 +136,25 @@ export function constructCompareUrl(metaSpeakers, graph, sideA, sideB, width) {
         b_version: b.version,
         w: String(width),
     });
+    const options = loadOptions();
+    params.set('render_version', '12');
+    params.set('palette', options.palette);
+    params.set('legend_position', options.legend_position);
+    params.set('legend_label', options.legend_label);
+    params.set('font_family', options.font_family);
+    if (options.font_color) params.set('font_color', options.font_color);
+    for (const key of ['trend', 'zones', 'annotations', 'grid', 'legend', 'phase', 'group_delay', 'phase_wrap', 'phase_remove_delay']) {
+        params.set(key, options[key] ? '1' : '0');
+    }
+    for (const key of ['fontdelta', 'margin_l', 'margin_r', 'margin_t', 'margin_b', 'legend_x', 'legend_y']) {
+        if (options[key] && options[key] !== '0') params.set(key, options[key]);
+    }
+    params.set('smooth', options.smooth);
+    if (options.splrange) params.set('splrange', options.splrange);
+    params.set('dark', document.documentElement.dataset.theme === 'dark' ? '1' : '0');
+    const colorful = localStorage.getItem('spinorama-graph-colors') === 'color';
+    params.set('colorful', colorful ? '1' : '0');
+    params.set('markers', (colorful ? options.markers_color === true : options.markers_bw !== false) ? '1' : '0');
     return '/compare-render/compare.webp?' + params.toString();
 }
 

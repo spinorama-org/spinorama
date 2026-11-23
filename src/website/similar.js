@@ -11,10 +11,13 @@ import {
     getMetadata,
     assignOptions,
     constructSpeakerImageUrl,
+    constructPreferredSpeakerImageUrl,
     constructCompareUrl,
     isCompareOverlayMeasurement,
 } from './download.js';
-import { knownMeasurements } from './plot.js';
+import { knownMeasurements } from './plot-labels.js';
+import { loadComparisonImage, loadPreferredSingleImage } from './comparison_images.js';
+import { applyPlotLayout } from './graph_preferences.js';
 
 function getNearSpeakers(metadata) {
     const metaSpeakers = {};
@@ -31,7 +34,7 @@ function getNearSpeakers(metadata) {
 
 function makeImage(src, alt) {
     const img = document.createElement('img');
-    img.src = src;
+    if (src) img.src = src;
     img.alt = alt;
     img.loading = 'lazy';
     img.decoding = 'async';
@@ -40,11 +43,22 @@ function makeImage(src, alt) {
     return img;
 }
 
+function makeFigure(src, alt, caption) {
+    const figure = document.createElement('figure');
+    const cap = document.createElement('figcaption');
+    cap.className = 'is-size-7 has-text-weight-semibold';
+    cap.textContent = caption;
+    figure.appendChild(cap);
+    figure.appendChild(makeImage(src, alt));
+    return figure;
+}
+
 getMetadata()
     .then((metadata) => {
         const urlSimilar = '/similar.html?';
         const urlParams = new URLSearchParams(window.location.search);
         const plotContainer = document.querySelector('[data-num="0"]');
+        applyPlotLayout();
         const formContainer = plotContainer.querySelector('.plotForm');
         const graphSelector = formContainer.querySelector('#similar-select-graph');
         const speakerSelector = formContainer.querySelector('#similar-select-speaker');
@@ -56,25 +70,41 @@ getMetadata()
 
         function pairInto(container, measurement, nameA, nameB) {
             container.replaceChildren();
+            container.classList.remove('graph-similar-pair');
+            // Stacked like the Python site: the reference speaker on
+            // top of each comparison, the neighbour below, each
+            // captioned with its name.
             const showSideBySide = () => {
+                container.classList.add('graph-similar-pair');
                 container.replaceChildren(
-                    makeImage(constructSpeakerImageUrl(metaSpeakers, measurement, nameA, null, null), `${measurement} for ${nameA}`),
-                    makeImage(constructSpeakerImageUrl(metaSpeakers, measurement, nameB, null, null), `${measurement} for ${nameB}`)
+                    makeFigure(
+                        constructSpeakerImageUrl(metaSpeakers, measurement, nameA, null, null),
+                        `${measurement} for ${nameA}`,
+                        `${nameA} (reference)`
+                    ),
+                    makeFigure(constructSpeakerImageUrl(metaSpeakers, measurement, nameB, null, null), `${measurement} for ${nameB}`, nameB)
                 );
+                for (const [index, speaker] of [nameA, nameB].entries()) {
+                    const image = container.querySelectorAll('figure img')[index];
+                    loadPreferredSingleImage(image, constructPreferredSpeakerImageUrl(metaSpeakers, measurement, speaker, null, null, 900));
+                }
             };
             if (!isCompareOverlayMeasurement(measurement)) {
                 showSideBySide();
                 return;
             }
-            const img = makeImage(
-                constructCompareUrl(metaSpeakers, measurement, defaultSide(nameA), defaultSide(nameB), 900),
-                `${measurement} comparison: ${nameA} vs ${nameB}`
+            const figure = makeFigure(
+                null,
+                `${measurement} comparison: ${nameA} vs ${nameB}`,
+                `${nameA} (reference) vs ${nameB}`
             );
-            img.addEventListener('error', showSideBySide, { once: true });
-            container.appendChild(img);
+            container.appendChild(figure);
+            loadComparisonImage(figure.querySelector('img'),
+                constructCompareUrl(metaSpeakers, measurement, defaultSide(nameA), defaultSide(nameB), 900),
+                showSideBySide);
         }
 
-        function updatePlots() {
+        function updatePlots(updateHistory = true) {
             const speakerName = speakerSelector.value;
             const graphName = graphSelector.value;
             const neighbors = [];
@@ -91,7 +121,7 @@ getMetadata()
             }
             urlParams.set('measurement', graphName);
             urlParams.set('speaker0', speakerName);
-            history.pushState({ page: 1 }, 'Change measurement', urlSimilar + urlParams.toString());
+            if (updateHistory === true) history.pushState({ page: 1 }, 'Change measurement', urlSimilar + urlParams.toString());
         }
 
         const initSpeaker = (() => {
@@ -101,8 +131,9 @@ getMetadata()
         })();
         assignOptions(speakers, speakerSelector, initSpeaker);
         assignOptions(knownMeasurements, graphSelector, knownMeasurements[0]);
-        graphSelector.addEventListener('change', updatePlots, false);
-        speakerSelector.addEventListener('change', updatePlots, false);
+        graphSelector.addEventListener('change', () => updatePlots(), false);
+        speakerSelector.addEventListener('change', () => updatePlots(), false);
+        window.addEventListener('spinorama-config-change', () => { applyPlotLayout(); updatePlots(false); });
         updatePlots();
     })
     .catch((err) => console.log(err.message));

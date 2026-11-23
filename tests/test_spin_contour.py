@@ -26,6 +26,7 @@ import pandas as pd
 
 from spinorama.misc import sort_angles
 from spinorama.compute.misc import compute_contour, reshape
+from spinorama.plot.contour import plot_contour_3d
 
 
 class SpinoramaContourSizeTests(unittest.TestCase):
@@ -72,6 +73,10 @@ class SpinoramaContourTests(unittest.TestCase):
         af, am, az = compute_contour(self.df.loc[self.df.Freq >= 10])
         self.assertEqual(af.size, am.size)
         self.assertEqual(af.size, az.size)
+
+    def test_surface_normalization_keeps_frequency_values(self):
+        surface = plot_contour_3d(self.df, {}, (20, 20000))
+        np.testing.assert_allclose(surface.data[0].x, [100, 200, 1000, 2000, 10000, 20000])
 
     def test_smoke_freq(self):
         af, _, _ = compute_contour(self.df.loc[self.df.Freq >= 100])

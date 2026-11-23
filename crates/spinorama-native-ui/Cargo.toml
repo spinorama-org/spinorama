@@ -1,0 +1,62 @@
+[package]
+name = "spinorama-native-ui"
+version.workspace = true
+edition.workspace = true
+publish = false
+description = "Spinorama native viewer (GPUI) for macOS, Linux, Windows, iOS, and Android"
+autobins = false
+
+# Member of the spinorama workspace (see the root Cargo.toml);
+# dependency versions are inherited from [workspace.dependencies].
+# Copied from gpui-toolkit/crates/gpui-spinorama (0.11.6) and adapted:
+# library crate + thin binaries so the iOS/Android host crates under
+# ios/ and android/ can reuse the same app entity.
+
+[features]
+# Headless Metal capture benchmark (`--capture-bench`, macOS only).
+capture-bench = ["dep:gpui_macos", "dep:image", "gpui_macos/test-support", "gpui/test-support"]
+
+[lib]
+name = "spinorama_native_ui"
+path = "src/lib.rs"
+
+[[bin]]
+name = "spinorama"
+path = "src/main.rs"
+
+[[bin]]
+name = "spinorama-render-images"
+path = "src/render_images_main.rs"
+required-features = ["capture-bench"]
+
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
+
+[dependencies]
+annotations_rust.workspace = true
+gpui.workspace = true
+gpui-miniapp.workspace = true
+gpui-ui-kit.workspace = true
+d3rs = { workspace = true, features = ["gpui", "gpu-2d", "gpu-3d", "vello-gpui"] }
+gpui-builder.workspace = true
+gpui-design.workspace = true
+ndarray = { workspace = true, default-features = false }
+serde.workspace = true
+serde_json.workspace = true
+base64.workspace = true
+spinorama-pack.workspace = true
+urlencoding.workspace = true
+reqwest = { workspace = true, features = ["json"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+gpui_macos = { workspace = true, optional = true }
+image = { workspace = true, optional = true }
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+tokio.workspace = true
+keyring.workspace = true
+reqwest = { workspace = true, features = ["rustls"] }
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+wasm-bindgen.workspace = true
+web-sys = { workspace = true, features = ["Window", "Location", "Document", "Element"] }

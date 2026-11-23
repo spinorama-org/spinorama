@@ -77,12 +77,10 @@ class JSImportTests(unittest.TestCase):
         self.assertIn("/js3rd", transformed)
         self.assertIn(self.versions["FUSE"], transformed)
 
-    def test_import_plotly(self):
-        code = "import Plotly from 'plotly.js-dist-min';"
+    def test_unregistered_library_import_is_preserved(self):
+        code = "import ExternalLibrary from 'external-library';"
         transformed = adapt_imports(code, self.versions, self.jsfiles, self.mini)
-        self.assertNotIn("/js3rd", transformed)
-        self.assertNotIn("/js", transformed)
-        self.assertNotIn("Plotly", transformed)
+        self.assertEqual(transformed, code)
 
     def test_import_multi(self):
         code = """
@@ -98,28 +96,23 @@ import {
     getSpeakerData
 } from './download.js';
 import {
-    knownMeasurements,
-    setContour,
-    setGlobe,
-    setGraph,
-    setCEA2034,
-    setRadar,
-    setSurface,
-} from './plot.js';
+    buildGraphUrl,
+    initGraphOptions,
+} from './graph_options.js';
         """
 
         minimized = adapt_imports(code, self.versions, self.jsfiles, self.mini)
         self.assertIn("/js3rd", minimized)
         self.assertIn("/js/download-{}.min.js".format(CACHE_VERSION), minimized)
         self.assertIn("/js/meta-{}.min.js".format(CACHE_VERSION), minimized)
-        self.assertIn("/js/plot-{}.min.js".format(CACHE_VERSION), minimized)
+        self.assertIn("/js/graph_options-{}.min.js".format(CACHE_VERSION), minimized)
         self.assertIn(self.versions["FUSE"], minimized)
 
         transformed = adapt_imports(code, self.versions, self.jsfiles, "")
         self.assertIn("/js3rd", transformed)
         self.assertIn("/js/download-{}.js".format(CACHE_VERSION), transformed)
         self.assertIn("/js/meta-{}.js".format(CACHE_VERSION), transformed)
-        self.assertIn("/js/plot-{}.js".format(CACHE_VERSION), transformed)
+        self.assertIn("/js/graph_options-{}.js".format(CACHE_VERSION), transformed)
         self.assertIn(self.versions["FUSE"], transformed)
 
     def test_meta_template_compiles(self):
@@ -134,8 +127,9 @@ import {
         self.assertIn("startsWith('$' + '{')", rendered)
         self.assertIn('JSON.parse(metadataFilenameChunksValue)', rendered)
 
-    def test_annotation_layout_is_bundled(self):
-        self.assertIn("annotation-layout", WEBSITE_JS_FILES)
+    def test_bundled_modules_have_sources(self):
+        for module in WEBSITE_JS_FILES:
+            self.assertTrue(Path(cpaths.CPATH_WEBSITE, f"{module}.js").is_file(), module)
 
     def test_copy_if_different_preserves_mtime_for_identical_output(self):
         with tempfile.TemporaryDirectory() as temporary_dir:
@@ -202,7 +196,6 @@ import {
                         WEBSITE_JS_FILES=("meta", "misc"),
                         create=True,
                     ),
-                    patch.object(generate_html, "generate_annotations_wasm"),
                     patch.object(generate_html.subprocess, "run", side_effect=copy_minifier_input),
                 ):
                     suffix = ".min" if optimized else ""
@@ -228,3 +221,29 @@ import {
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_obsolete_bundles_are_pruned_only_after_all_html_references_disappear(tmp_path):
+    scripts = tmp_path / "js"
+    scripts.mkdir()
+    (tmp_path / "index.html").write_text('<script src="/js/meta-v8.min.js"></script>')
+    (tmp_path / "legacy.html").write_text('<script src="/js/search-v6.min.js"></script>')
+    for name in ["meta-v8.min.js", "meta-v7.min.js", "search-v7.min.js",
+                 "search-v6.min.js", "meta-v6.min.js", "external-v7.min.js"]:
+        (scripts / name).write_text("synthetic")
+    removed = generate_html.prune_obsolete_js(str(tmp_path), "v8")
+    assert sorted(Path(path).name for path in removed) == ["meta-v7.min.js", "search-v7.min.js"]
+    assert (scripts / "meta-v8.min.js").exists()
+    assert (scripts / "meta-v6.min.js").exists(), "Retain dependencies of any referenced bundle version"
+    assert (scripts / "external-v7.min.js").exists(), "Do not delete assets outside the generated module list"
+
+
+def test_required_speaker_render_failure_is_fatal(monkeypatch):
+    def fail_render(*args):
+        raise KeyError("synthetic required output")
+
+    monkeypatch.setattr(generate_html, "generate_measurement", fail_render)
+    with unittest.TestCase().assertRaises(KeyError):
+        generate_html.generate_speaker(
+            {}, {}, "", False, {}, "Synthetic", {"Lab": {"v1": {}}}, None, None
+        )

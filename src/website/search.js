@@ -227,7 +227,7 @@ function keywordsParameters2Sort(url) {
 function paginationParameters2Sort(url) {
     const pagination = {
         page: 1,
-        count: 20,
+        count: ['/', '/index.html'].includes(url.pathname) ? 21 : 20,
         active: true,
     };
 
@@ -237,7 +237,7 @@ function paginationParameters2Sort(url) {
             pagination.page = page;
             pagination.active = true;
         } else {
-            console.warning('Ignored parameter page that must be a positive integer (got ' + page + '!');
+            console.warn('Ignored parameter page that must be a positive integer (got ' + page + '!');
         }
     }
     if (url.searchParams.has('count')) {
@@ -246,7 +246,7 @@ function paginationParameters2Sort(url) {
             pagination.count = count;
             pagination.active = true;
         } else {
-            console.warning('Ignored parameter count that must be an integer greater than 1 (got ' + count + '!');
+            console.warn('Ignored parameter count that must be an integer greater than 1 (got ' + count + '!');
         }
     }
     return pagination;
@@ -1001,15 +1001,6 @@ export function isSearch(key, results, minScore, keywords) {
     return shouldShow;
 }
 
-export function isWithinPage(position, pagination) {
-    const page = pagination.page;
-    const count = pagination.count;
-    if (!pagination.active || (position >= (page - 1) * count && position < page * count)) {
-        return true;
-    }
-    return false;
-}
-
 export function rank1(fuse, brands, models, word) {
     const normalized = word.trim().toLowerCase();
     // Known brand/model tokens should also match suffixed variants, e.g.
@@ -1175,20 +1166,16 @@ export function search(data, params) {
     const [minScore, resultsFullText] = rank(fuse_exact, brands, models, keywords);
 
     const resultsFiltered = [];
-    let maxDisplay = 0;
     sortMetadata2(data, sorter, resultsFullText).forEach((key) => {
-        const speaker = data.get(key);
-        const testFiltered = isFiltered(speaker, filters);
-        const testKeywords = isSearch(key, resultsFullText, minScore, keywords);
-        if (testFiltered && testKeywords) {
-            if (isWithinPage(maxDisplay, pagination)) {
-                resultsFiltered.push(key);
-            }
-            maxDisplay += 1;
+        if (isFiltered(data.get(key), filters) && isSearch(key, resultsFullText, minScore, keywords)) {
+            resultsFiltered.push(key);
         }
     });
-    // console.debug('search for: >' + keywords + '< found #' + maxDisplay);
-    return [maxDisplay, resultsFiltered];
+    const total = resultsFiltered.length;
+    if (!pagination.active) return [total, resultsFiltered];
+    const page = Math.max(1, Math.min(pagination.page, Math.ceil(total / pagination.count)));
+    const start = (page - 1) * pagination.count;
+    return [total, resultsFiltered.slice(start, start + pagination.count)];
 }
 
 export function process(data, params, printer) {

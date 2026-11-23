@@ -42,6 +42,13 @@
             </div>
           </div>
 
+          <div class="custom-card">
+            <h2 class="title is-6 mb-2">Graph colors</h2>
+            <div class="field has-addons mb-0">
+              <p class="control"><button type="button" class="button is-small graph-color-btn" data-graph-colors="black">B&W</button></p>
+              <p class="control"><button type="button" class="button is-small graph-color-btn" data-graph-colors="color">Colors</button></p>
+            </div>
+          </div>
           <!-- Units -->
           <div class="custom-card">
             <h2 class="title is-6 mb-2">Units</h2>
@@ -61,17 +68,106 @@
           </div>
         </div>
 
-        <!-- Plot settings — populated by JS -->
         <h2 class="title is-5 mt-5 mb-3">Plot settings</h2>
-        <div id="global-config-panel"></div>
-
+        <form id="plot-preferences" class="box" aria-label="Plot settings">
+          <div class="field is-grouped is-grouped-multiline">
+            <label class="control checkbox"><input type="checkbox" name="grid"> Show grid</label>
+            <label class="control checkbox"><input type="checkbox" name="legend"> Show legend</label>
+            <label class="control checkbox"><input type="checkbox" name="annotations"> Show annotations</label>
+            <label class="control checkbox"><input type="checkbox" name="trend"> Show trend lines</label>
+            <label class="control checkbox"><input type="checkbox" name="zones"> Show recommended zones</label>
+          </div>
+          <div class="field is-grouped is-grouped-multiline">
+            <label class="control">Smoothing
+              <span class="select is-small"><select name="smooth">
+                <option value="0">None</option><option value="0.0417">1/24 octave</option>
+                <option value="0.0833">1/12 octave</option><option value="0.1667">1/6 octave</option>
+                <option value="0.3333">1/3 octave</option><option value="0.5">1/2 octave</option>
+                <option value="1">1 octave</option>
+              </select></span>
+            </label>
+            <label class="control">SPL vertical range
+              <span class="select is-small"><select name="splrange">
+                <option value="">Auto</option><option value="20">20 dB</option><option value="30">30 dB</option><option value="40">40 dB</option>
+                <option value="50">50 dB</option><option value="60">60 dB</option>
+                <option value="80">80 dB</option><option value="100">100 dB</option>
+              </select></span>
+            </label>
+            <label class="control">Paired graph layout
+              <span class="select is-small"><select name="layout_direction">
+                <option value="default">Default</option><option value="horizontal">Horizontal</option><option value="vertical">Vertical</option>
+              </select></span>
+            </label>
+          </div>
+          <div class="field is-grouped is-grouped-multiline">
+            <label class="control">Font size adjustment <input class="input is-small" type="number" name="fontdelta" min="-6" max="6" step="1"></label>
+            <label class="control">Font family <span class="select is-small"><select name="font_family">
+              <option value="default">Default</option><option value="arial">Arial</option><option value="helvetica">Helvetica</option>
+              <option value="georgia">Georgia</option><option value="times">Times New Roman</option><option value="courier">Courier New</option>
+            </select></span></label>
+            <label class="control checkbox"><input type="checkbox" name="font_color_enabled"> Custom font color</label>
+            <label class="control">Font color <input type="color" name="font_color" aria-label="Font color"></label>
+          </div>
+          <p class="help">If a font is unavailable, a similar installed font is used.</p>
+          <fieldset class="field is-grouped is-grouped-multiline">
+            <legend>Additional margins (pixels)</legend>
+            <label class="control">Left <input class="input is-small" type="number" name="margin_l" min="0" max="160" step="1"></label>
+            <label class="control">Right <input class="input is-small" type="number" name="margin_r" min="0" max="160" step="1"></label>
+            <label class="control">Top <input class="input is-small" type="number" name="margin_t" min="0" max="160" step="1"></label>
+            <label class="control">Bottom <input class="input is-small" type="number" name="margin_b" min="0" max="160" step="1"></label>
+          </fieldset>
+          <fieldset class="field is-grouped is-grouped-multiline">
+            <legend>Legend</legend>
+            <label class="control">Position <span class="select is-small"><select name="legend_position">
+              <option value="default">Default</option><option value="top">Top</option><option value="right">Right</option>
+              <option value="bottom">Bottom</option><option value="left">Left</option>
+            </select></span></label>
+            <label class="control">Labels <span class="select is-small"><select name="legend_label">
+              <option value="default">Default</option><option value="short">Short</option><option value="long">Long</option>
+            </select></span></label>
+            <label class="control">Horizontal offset <input class="input is-small" type="number" name="legend_x" min="-1" max="1" step="0.01"></label>
+            <label class="control">Vertical offset <input class="input is-small" type="number" name="legend_y" min="-1" max="1" step="0.01"></label>
+          </fieldset>
+          <fieldset class="field is-grouped is-grouped-multiline">
+            <legend>On-axis phase</legend>
+            <label class="control checkbox"><input type="checkbox" name="phase"> Show phase</label>
+            <label class="control checkbox"><input type="checkbox" name="group_delay"> Show group delay</label>
+            <label class="control checkbox"><input type="checkbox" name="phase_wrap"> Wrap phase</label>
+            <label class="control checkbox"><input type="checkbox" name="phase_remove_delay"> Remove estimated delay</label>
+          </fieldset>
+          <fieldset class="field">
+            <legend class="label">Markers</legend>
+            <label class="control checkbox"><input type="checkbox" name="markers_bw"> Show markers in B&amp;W</label>
+            <label class="control checkbox"><input type="checkbox" name="markers_color"> Show markers in colors</label>
+          </fieldset>
+          <div class="field">
+            <label class="label" for="graph-palette">Color palette</label>
+            <div class="select is-small"><select id="graph-palette" name="palette">
+              <option value="default">Default</option><option value="klippel">Klippel</option><option value="vibrant">Vibrant</option>
+              <option value="pastel">Pastel</option><option value="dark">Dark</option>
+              <option value="monochrome">Monochrome</option>
+            </select></div>
+            <p class="help">Used when graph colors are selected in Preferences. Previews show light-theme colors.</p>
+            <div class="palette-previews" data-palette-preview="palette" role="group" aria-label="Color palette previews"></div>
+          </div>
+          <div class="field">
+            <label class="label" for="contour-scale">Contour colorscale</label>
+            <div class="select is-small"><select id="contour-scale" name="contour_scale">
+              <option value="default">Default</option><option value="viridis">Viridis</option>
+              <option value="plasma">Plasma</option><option value="cool">Cool</option><option value="hot">Hot</option>
+            </select></div>
+            <div class="palette-previews" data-palette-preview="contour_scale" role="group" aria-label="Contour colorscale previews"></div>
+          </div>
+          <fieldset class="field is-grouped is-grouped-multiline">
+            <legend>Contour colorbar</legend>
+            <label class="control checkbox"><input type="checkbox" name="colorbar"> Show colorbar</label>
+            <label class="control">Thickness (pixels; 0 = default) <input class="input is-small" type="number" name="colorbar_thickness" min="0" max="50" step="1"></label>
+            <label class="control">Length (%; 0 = default) <input class="input is-small" type="number" name="colorbar_length" min="0" max="100" step="1"></label>
+          </fieldset>
+          <button type="button" class="button is-small" data-action="reset">Reset plot settings</button>
+        </form>
       </div>
     </div>
-
-    <script type="module">
-      import { loadConfigFromStorage, initGlobalConfigPanel } from '/js/plot-config-${versions['CACHE']}${min}.js';
-      const config = loadConfigFromStorage('Graph');
-      initGlobalConfigPanel(config);
-    </script>
+    <script type="module" src="/js/customization-${versions['CACHE']}${min}.js"></script>
   </body>
 </html>

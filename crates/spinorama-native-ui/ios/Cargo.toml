@@ -1,0 +1,18 @@
+[package]
+name = "spinorama-native-ui-ios"
+version.workspace = true
+edition.workspace = true
+publish = false
+description = "iOS static library and Swift host for the Spinorama native app"
+
+[lib]
+name = "spinorama_ios"
+crate-type = ["staticlib", "cdylib"]
+
+[target.'cfg(any(target_os = "ios", target_os = "tvos"))'.dependencies]
+spinorama-native-ui = { path = ".." }
+gpui.workspace = true
+gpui-ios.workspace = true
+gpui-ui-kit.workspace = true
+log.workspace = true
+oslog.workspace = true

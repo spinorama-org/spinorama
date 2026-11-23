@@ -1,16 +1,22 @@
-cython
+# Python tools still used by website generation, analysis, and ingestion.
+brotli
+beautifulsoup4>=4.12.3
+flammkuchen
 frozendict
 mako
-maturin
-more_itertools
-nptyping
+more-itertools
 numpy>1.26.4
 pandas>=2.1.0
-plotly>=6.3.0
 Pillow>=10.0
+plotly>=6.3.0
+requests>=2.32.0
 scipy>=1.14.1
-flammkuchen
-kaleido>=1.0.0
-brotli
+# generate_common imports PyTables directly for HDF5 caches.
+tables
 
+# Python GPUI metadata editor.
+gpui-toolkit~=0.11.1
+pydantic>=2.8.2,<3
+tomlkit>=0.13,<1
 
+# Optional dev, browser, and reference tools: see pyproject.toml extras.

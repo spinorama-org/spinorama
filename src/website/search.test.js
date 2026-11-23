@@ -23,7 +23,7 @@ import { beforeAll, describe, expect, it, beforeEach, afterEach, vi } from 'vite
 
 import { getID, getReviews } from './misc.js';
 // Import 'process' and 'setupEventListener' and alias the original 'search' to avoid naming conflicts with the mock
-import { isFiltered, isWithinPage, urlParameters2Sort, search as actualSearch } from './search.js';
+import { isFiltered, urlParameters2Sort, search as actualSearch } from './search.js';
 
 import { JSDOM } from 'jsdom'; // For DOM manipulation in tests
 
@@ -973,44 +973,6 @@ describe('test full text search and filtering', () => {
     });
 });
 
-describe('check within page', () => {
-    it('test boundaries page 1 with 10 per page', () => {
-        const pagination_1_10 = {
-            active: true,
-            page: 1,
-            count: 10,
-        };
-        expect(isWithinPage(0, pagination_1_10)).toBeTruthy();
-        expect(isWithinPage(1, pagination_1_10)).toBeTruthy();
-        expect(isWithinPage(9, pagination_1_10)).toBeTruthy();
-        expect(isWithinPage(10, pagination_1_10)).toBeFalsy();
-    });
-
-    it('test boundaries page 1 with 20 per page', () => {
-        const pagination_1_20 = {
-            active: true,
-            page: 1,
-            count: 20,
-        };
-        expect(isWithinPage(0, pagination_1_20)).toBeTruthy();
-        expect(isWithinPage(1, pagination_1_20)).toBeTruthy();
-        expect(isWithinPage(19, pagination_1_20)).toBeTruthy();
-        expect(isWithinPage(20, pagination_1_20)).toBeFalsy();
-    });
-
-    it('test boundaries page 2 with 10 per page', () => {
-        const pagination_2_10 = {
-            active: true,
-            page: 2,
-            count: 10,
-        };
-        expect(isWithinPage(9, pagination_2_10)).toBeFalsy();
-        expect(isWithinPage(10, pagination_2_10)).toBeTruthy();
-        expect(isWithinPage(19, pagination_2_10)).toBeTruthy();
-        expect(isWithinPage(20, pagination_2_10)).toBeFalsy();
-    });
-});
-
 describe('non regression for bug discussions/279', () => {
     let metadata = null;
     let kef = null;
@@ -1084,7 +1046,7 @@ describe('non regression for bug discussions/279', () => {
         const [maxResults, results] = actualSearch(metadata, params);
         expect(results).toBeDefined();
         expect(results).toBeTypeOf('object');
-        expect(results.length).toBe(20);
+        expect(results.length).toBe(21);
         expect(maxResults).toBe(kef.size);
         expect(maxResults).toBe(35);
     });
@@ -1095,9 +1057,19 @@ describe('non regression for bug discussions/279', () => {
         const [maxResults, results] = actualSearch(metadata, params);
         expect(results).toBeDefined();
         expect(results).toBeTypeOf('object');
-        expect(results.length).toBe(20);
+        expect(results.length).toBe(21);
         expect(maxResults).toBe(kef.size);
         expect(maxResults).toBe(35);
+    });
+
+    it('covers every filtered speaker exactly once and clamps stale page links', () => {
+        const page = (n) => actualSearch(metadata, urlParameters2Sort(new URL(TEST_URL + '?brand=KEF&page=' + n)))[1];
+        const first = page(1);
+        const last = page(2);
+        expect(first).toHaveLength(21);
+        expect(last).toHaveLength(14);
+        expect(new Set([...first, ...last])).toEqual(new Set(kef.keys()));
+        expect(page(99)).toEqual(last);
     });
 
     it('search by brand KEF and sort by date', () => {

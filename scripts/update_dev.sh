@@ -23,7 +23,7 @@
 # TARGET=pierre@es.spinorama.org:/var/www/html/spinorama-dev
 #TARGET=pierre@dev.spinorama.org:/var/www/html/spinorama-dev
 # TARGET=pierre@web:/var/www/html/spinorama-dev
-TARGET=pierre@192.168.1.18:/var/www/html/spinorama-dev
+TARGET=web01.spin:/var/www/html/spinorama-dev
 # check
 command=$(grep www.spinorama.org dist/*.html | wc -l)
 if [ $command -ne 0 ]; then
@@ -32,6 +32,17 @@ if [ $command -ne 0 ]; then
 else
     echo "OK checking for prod site in dev"
 fi
+# the JS bundle embeds the site URL too (meta-*.js); a prod-flavoured
+# build deployed to dev makes the frontend fetch prod JSON cross-origin
+prod_bundles=$(grep -lF "https://www.spinorama.org" dist/js/meta-*.js 2>/dev/null)
+if [ -n "$prod_bundles" ]; then
+    echo "KO found prod url in dev JS bundle (dist/js/meta-*)"
+    printf '%s\n' "$prod_bundles"
+    echo "Rebuild for dev with: make build-dev-site"
+    exit 1;
+else
+    echo "OK checking for prod site in dev JS bundle"
+fi
 command=$(grep spinorama.internet-box.ch dist/*.html | wc -l)
 if [ $command -ne 0 ]; then
     echo "KO found old dev url in prod site"
@@ -39,6 +50,19 @@ if [ $command -ne 0 ]; then
 else
     echo "OK checking for dev site in prod"
 fi
+python3 ./scripts/check_public_dist.py ./dist || exit 1
+# Refresh the private bundles used to render graph-option changes too.
+sh "$(dirname "$0")/update_graph_data_dev.sh" || exit 1
+# Install and validate the dev cache policy before uploading site assets.
+sh "$(dirname "$0")/deploy_nginx_dev.sh" || exit 1
 # copy
 echo "Sync"
-rsync -arvz --delete ./dist/* "$TARGET"
+rsync -arvz --delete ./dist/ "$TARGET/" || exit 1
+changes=$(rsync -rcln --delete --itemize-changes ./dist/ "$TARGET/") || exit 1
+if [ -n "$changes" ]; then
+    echo "KO: destination differs from the checked public tree" >&2
+    printf '%s\n' "$changes" >&2
+    exit 1
+fi
+echo "OK: destination contents verified"
+echo "API code changes require: make deploy-binaries-dev, then restart spinorama-api on web01.spin."

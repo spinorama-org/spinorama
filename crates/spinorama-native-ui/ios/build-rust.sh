@@ -1,0 +1,53 @@
+#!/bin/bash
+# Build the Rust static library for iOS simulator or device.
+#
+# This script is called from Xcode's pre-build phase and also works standalone.
+# It detects the target architecture from PLATFORM_NAME/ARCHS (set by Xcode)
+# or defaults to the iOS simulator.
+#
+# Output: lib/libspinorama_ios.a
+
+set -euo pipefail
+
+# Navigate to the workspace root (spinorama workspace root)
+WORKSPACE_ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"
+IOS_DIR="$(cd "$(dirname "$0")" && pwd)"
+
+echo "=== Building Rust static library for iOS ==="
+echo "  Workspace: $WORKSPACE_ROOT"
+echo "  iOS dir:   $IOS_DIR"
+
+# Determine Rust target from Xcode environment or default to simulator
+if [ "${PLATFORM_NAME:-}" = "iphoneos" ]; then
+    RUST_TARGET="aarch64-apple-ios"
+    PROFILE="release"
+elif [ "${PLATFORM_NAME:-}" = "iphonesimulator" ]; then
+    RUST_TARGET="aarch64-apple-ios-sim"
+    PROFILE="release"
+else
+    # Default: simulator (for standalone builds)
+    RUST_TARGET="aarch64-apple-ios-sim"
+    PROFILE="release"
+fi
+
+echo "  Target:    $RUST_TARGET"
+echo "  Profile:   $PROFILE"
+
+# Build the static library
+cd "$WORKSPACE_ROOT"
+
+TARGET_ROOT="${CARGO_TARGET_DIR:-target}"
+if [ "$PROFILE" = "release" ]; then
+    cargo build -p spinorama-native-ui-ios --target "$RUST_TARGET" --release
+    LIB_DIR="$TARGET_ROOT/$RUST_TARGET/release"
+else
+    cargo build -p spinorama-native-ui-ios --target "$RUST_TARGET"
+    LIB_DIR="$TARGET_ROOT/$RUST_TARGET/debug"
+fi
+
+# Copy the .a file to the Xcode project's lib/ directory
+mkdir -p "$IOS_DIR/lib"
+cp "$LIB_DIR/libspinorama_ios.a" "$IOS_DIR/lib/"
+
+echo "=== Rust static library built: $IOS_DIR/lib/libspinorama_ios.a ==="
+ls -lh "$IOS_DIR/lib/libspinorama_ios.a"
