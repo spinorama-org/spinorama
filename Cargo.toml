@@ -13,9 +13,13 @@ resolver = "3"
 exclude = ["src/spinorama/compute_scores_rust"]
 members = [
   "crates/spinorama-annotations",
-  "crates/spinorama-api", 
+  "crates/spinorama-api",
   "crates/spinorama-dsp",
-  "crates/spinorama-generate"
+  "crates/spinorama-generate",
+  "crates/spinorama-native-ui",
+  "crates/spinorama-native-ui/android",
+  "crates/spinorama-native-ui/ios",
+  "crates/spinorama-pack"
 ]
 
 [workspace.package]
@@ -50,3 +54,32 @@ toml = "0.9"
 wasm-bindgen = "0.2"
 webp = { version = "0.3", default-features = false }
 zip = { version = "9.5.1", default-features = false, features = ["deflate-flate2", "bzip2"] }
+
+# Native app (crates/spinorama-native-ui): GPUI toolkit crates. The gpui framework
+# itself comes from the sotf-3rdparties fork, the toolkit crates from the
+# gpui-toolkit repo (same source as the d3rs dependency above). All git
+# deps track the default branch, matching the toolkit workspace.
+gpui = { package = "sotf-gpui-toolkit-gpui", git = "https://github.com/pierreaubert/sotf-3rdparties", version = "0.2.3", default-features = false }
+gpui_macos = { package = "sotf-gpui-toolkit-gpui-macos", git = "https://github.com/pierreaubert/sotf-3rdparties", version = "0.1.2", default-features = false, features = ["font-kit"] }
+gpui-android = { git = "https://github.com/pierreaubert/gpui-toolkit", version = "0.11" }
+gpui-builder = { git = "https://github.com/pierreaubert/gpui-toolkit", version = "0.11" }
+gpui-design = { git = "https://github.com/pierreaubert/gpui-toolkit", version = "0.11" }
+gpui-ios = { git = "https://github.com/pierreaubert/gpui-toolkit", version = "0.11" }
+gpui-miniapp = { git = "https://github.com/pierreaubert/gpui-toolkit", version = "0.11" }
+gpui-ui-kit = { git = "https://github.com/pierreaubert/gpui-toolkit", version = "0.11" }
+
+# Native app support crates.
+android-activity = { version = "0.6", features = ["native-activity"] }
+android_logger = "0.15"
+keyring = { version = "3", default-features = false, features = ["apple-native", "windows-native", "sync-secret-service"] }
+log = "0.4"
+oslog = "0.2"
+reqwest = { version = "0.13", default-features = false, features = ["json"] }
+tokio = { version = "1", features = ["rt-multi-thread", "fs", "macros", "io-util", "process", "signal"] }
+urlencoding = "2.1"
+web-sys = "0.3"
+
+# Encrypted measurement pack (crates/spinorama-pack).
+chacha20poly1305 = { version = "0.10", default-features = false, features = ["alloc"] }
+spinorama-pack = { path = "crates/spinorama-pack" }
+zeroize = { version = "1", features = ["derive"] }

@@ -37,7 +37,7 @@ PYTHON_LINT_PATHS ?= src scripts tests
 	lint-python-strict check annotations clean generate-check generate-fmt generate-clippy \
 	generate-test generate-build renderer-build graphs images images-dev check-meta check-meta-files check-public-dist \
 	workspace-check workspace-fmt workspace-clippy workspace-test workspace-build \
-	api-check api-fmt api-clippy api-test api-build deploy-dev deploy-nginx-dev \
+	api-check api-fmt api-clippy api-test api-build pack-keygen pack-demo pack-full native-ui native-ui-check-mobile deploy-dev deploy-nginx-dev \
 	deploy-binaries-dev deploy-binaries-prod deploy-binaries-all stage-api-prod metaedit test-metaedit python-reference
 
 GRAPH_SELECTION = $(if $(strip $(SPEAKER)),--speaker "$(SPEAKER)") $(if $(strip $(VERSION)),--mversion "$(VERSION)")
@@ -148,6 +148,22 @@ api-test: ## Run Rust API server tests.
 
 api-build: ## Build the release spinorama-api binary.
 	$(CARGO) build --release --manifest-path $(WORKSPACE_MANIFEST) -p spinorama-api
+
+pack-keygen: ## Print a fresh measurement-pack key (store as server env, never in the app).
+	$(CARGO) run --release -p spinorama-pack --bin generate-pack -- keygen
+
+pack-demo: ## Build the encrypted 10-speaker demo pack (needs SPINORAMA_DEMO_PACK_KEY_B64).
+	$(CARGO) run --release -p spinorama-pack --bin generate-pack -- build --demo --spin-files dist-private/speakers --metadata dist/json/metadata.json --speakers-file $(or $(DEMO_SPEAKERS_FILE),build/demo-speakers.json) --output build/packs/demo.spack
+
+pack-full: ## Build the encrypted full measurement pack (needs SPINORAMA_PACK_KEY_B64).
+	$(CARGO) run --release -p spinorama-pack --bin generate-pack -- build --spin-files dist-private/speakers --metadata dist/json/metadata.json --output build/packs/measurements.spack
+
+native-ui: ## Build the native app for this host (macOS/Linux/Windows desktop binary: spinorama).
+	$(CARGO) build --release -p spinorama-native-ui --bin spinorama
+
+native-ui-check-mobile: ## Type-check the iOS and Android host crates (needs NDK for Android).
+	$(CARGO) check -p spinorama-native-ui-ios --target aarch64-apple-ios-sim
+	bash crates/spinorama-native-ui/android/check.sh
 
 .PHONY: pictures
 pictures: ## Copy website pictures from the sibling spinorama-pictures/web checkout.

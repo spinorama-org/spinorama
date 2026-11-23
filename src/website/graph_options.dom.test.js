@@ -74,6 +74,23 @@ it('renders the default 3D graph using the corrected frequency axis', async () =
     expect(url.searchParams.get('measurement')).toBe('SPL Horizontal Contour 3D');
 });
 
+it('renders the default Globe using the polar layout and can fall back to the saved picture', async () => {
+    const saved = '/speakers/Example/Lab/test/SPL%20Vertical%20Globe%20Normalized.webp';
+    document.body.innerHTML = `<form id="graph-options"></form><div class="graph"><img src="${saved}"></div>`;
+    fetch.mockResolvedValueOnce({ ok: false, status: 404 });
+    initGraphOptions();
+    await flush();
+    const img = document.querySelector('img');
+    const query = new URL(fetch.mock.calls[0][0], location.href).searchParams;
+    expect(query.get('measurement')).toBe('SPL Vertical Globe Normalized');
+    expect(query.get('render_version')).toBe('20');
+    expect(img.getAttribute('src')).toBe(saved);
+    expect(img.style.visibility).toBe('');
+    window.dispatchEvent(new Event('spinorama-config-change'));
+    await flush();
+    expect(img.getAttribute('src')).toBe('blob:picture');
+});
+
 it('serializes a speaker grid and refreshes contour images after changes', async () => {
     let finish;
     fetch.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));

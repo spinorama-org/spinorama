@@ -2034,6 +2034,9 @@ pub(crate) fn serve_graph(
     if measurement == "Group Delay" {
         digest.update(b"gd-audibility-v1");
     }
+    if is_globe {
+        digest.update(b"globe-polar-v1");
+    }
     if let Some(inputs) = &summary_inputs {
         for bytes in inputs {
             digest.update((bytes.len() as u64).to_le_bytes());

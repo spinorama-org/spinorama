@@ -168,6 +168,14 @@ fn api_smoke() {
         .env("SPINORAMA_API_BIND", format!("tcp:127.0.0.1:{PORT}"))
         .env("SPINORAMA_COMPARE_CACHE", dir.join("compare-cache"))
         .env("SPINORAMA_FINGERPRINT_SECRET", "test-secret")
+        .env(
+            "SPINORAMA_PACK_KEY_B64",
+            "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
+        )
+        .env(
+            "SPINORAMA_DEMO_PACK_KEY_B64",
+            "ERERERERERERERERERERERERERERERERERERERERERE=",
+        )
         .stdout(Stdio::null())
         .stderr(Stdio::from(
             std::fs::File::create(dir.join("events.jsonl")).expect("event log"),
@@ -257,6 +265,28 @@ fn api_smoke() {
     );
     assert_eq!(request("/demo/v1/headphones", None).0, 404);
     assert_eq!(request("/demo/v1/speakers", Some("wrong")).0, 200);
+
+    // Pack keys: full key requires auth, demo key is public, and
+    // neither leaks the other pack's key.
+    assert_eq!(request("/v1/pack/key", None).0, 401);
+    assert_eq!(request("/v1/pack/key", Some("wrong")).0, 401);
+    let (status, body) = request("/v1/pack/key", Some(&token));
+    assert_eq!(status, 200, "pack key: {body}");
+    assert!(
+        body.contains("\"AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=\""),
+        "full pack key released to key holder: {body}"
+    );
+    assert!(body.contains("\"demo\":false"), "pack key kind: {body}");
+    let (status, body) = request("/demo/v1/pack/key", None);
+    assert_eq!(status, 200, "demo pack key: {body}");
+    assert!(
+        body.contains("\"ERERERERERERERERERERERERERERERERERERERERERE=\""),
+        "demo pack key: {body}"
+    );
+    assert!(
+        !body.contains("AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="),
+        "demo endpoint must not leak the full pack key: {body}"
+    );
 
     // Compare picture: public, rendered once then served from cache.
     let compare_path = "/compare.webp?measurement=CEA2034&w=900\

@@ -18,9 +18,8 @@
 
 /*eslint no-undef: "error"*/
 
-// Display options for standalone graph pages. Non-default options are
-// rendered on the fly by the API (/graph-render/graph.webp) and
-// cached; the default view stays the pre-rendered static picture.
+// Graphs with customized options or API-specific layouts are rendered and
+// cached by /graph-render/graph.webp.
 
 const DYNAMIC_MEASUREMENTS = new Set([
     'CEA2034',
@@ -95,7 +94,7 @@ export function parseGraphPath(pathname) {
 
 export function buildGraphUrl(info, options, width) {
     const params = new URLSearchParams({
-        render_version: info.measurement === 'Group Delay' ? '19' : '18',
+        render_version: renderVersion(info.measurement),
         measurement: info.measurement,
         speaker: info.speaker,
         origin: info.origin,
@@ -130,6 +129,12 @@ export function buildGraphUrl(info, options, width) {
     }
     if (options.font_color) params.set('font_color', options.font_color);
     return `/graph-render/graph.webp?${params.toString()}`;
+}
+
+function renderVersion(measurement) {
+    if (measurement.includes(' Globe')) return '20';
+    if (measurement === 'Group Delay') return '19';
+    return '18';
 }
 
 export function isDefaultOptions(options) {
@@ -251,7 +256,17 @@ export function initGraphOptions() {
                     if (source === target.wanted) {
                         target.failed = true;
                         img.removeAttribute('aria-busy');
-                        target.status.textContent = 'Graph could not be loaded. Change an option to retry.';
+                        if (target.useSavedGlobeOnError) {
+                            if (target.applied !== staticSrc) img.src = staticSrc;
+                            if (target.objectUrl) URL.revokeObjectURL(target.objectUrl);
+                            target.objectUrl = null;
+                            target.applied = staticSrc;
+                            delete img.dataset.renderUrl;
+                            img.style.visibility = '';
+                            target.status.textContent = 'Showing the saved Globe plot.';
+                        } else {
+                            target.status.textContent = 'Graph could not be loaded. Change an option to retry.';
+                        }
                     }
                 } finally {
                     target.loading = null;
@@ -275,7 +290,11 @@ export function initGraphOptions() {
         };
         const needsOverlay = info.measurement === 'On Axis' && img.hasAttribute('data-phase-available') && effective.group_delay !== false;
         const needsSurface = info.measurement.endsWith(' 3D');
-        const source = info.measurement !== 'Group Delay' && !needsOverlay && !needsSurface && isDefaultOptions(effective) ? staticSrc : buildGraphUrl(info, effective, 1400);
+        const isGlobe = info.measurement.includes(' Globe');
+        const defaults = isDefaultOptions(effective);
+        const needsDynamic = info.measurement === 'Group Delay' || needsOverlay || needsSurface || isGlobe || !defaults;
+        const source = needsDynamic ? buildGraphUrl(info, effective, 1400) : staticSrc;
+        target.useSavedGlobeOnError = isGlobe && defaults;
         target.wanted = source;
         target.failed = false;
         const pending = source !== target.applied || Boolean(target.loading);

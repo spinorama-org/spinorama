@@ -56,7 +56,7 @@ def find_original_speaker_name(sanitized_name):
 
 SITEPROD = "https://www.spinorama.org"
 SITEDEV = "https://dev.spinorama.org"
-CACHE_VERSION = "v47"
+CACHE_VERSION = "v48"
 
 
 def get_files(dir: str, ext: str) -> list[str]:

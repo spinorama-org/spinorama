@@ -544,6 +544,49 @@ fn query_value<'a>(request: &'a Request, key: &str) -> Option<&'a str> {
     request.query.get(key).map(String::as_str)
 }
 
+/// How long a released pack key may be cached by the app.
+const PACK_KEY_TTL_SECS: i64 = 30 * 86_400;
+
+/// Releases the measurement-pack key (`GET /v1/pack/key`, or the
+/// demo pack's key under `/demo/v1/pack/key`).
+///
+/// The pack file itself is ciphertext and can be distributed
+/// anywhere; this endpoint is the only place its key leaves the
+/// server, and only to an authenticated key holder (full pack) or
+/// to anyone for the demo pack (which contains only the demo
+/// speakers). Keys are configured with `SPINORAMA_PACK_KEY_B64` /
+/// `SPINORAMA_DEMO_PACK_KEY_B64`; unconfigured means 503, never a
+/// fallback key.
+fn pack_key_response(demo: bool) -> Response {
+    use base64::Engine as _;
+    let env_name = if demo {
+        "SPINORAMA_DEMO_PACK_KEY_B64"
+    } else {
+        "SPINORAMA_PACK_KEY_B64"
+    };
+    let configured = std::env::var(env_name).ok().and_then(|text| {
+        let trimmed = text.trim();
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(trimmed)
+            .ok()?;
+        (bytes.len() == 32).then(|| trimmed.to_owned())
+    });
+    let Some(key) = configured else {
+        return Response::json(
+            503,
+            &serde_json::json!({ "detail": "measurement pack is not configured on this server" }),
+        );
+    };
+    let expires_at = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+        + PACK_KEY_TTL_SECS;
+    Response::json(
+        200,
+        &serde_json::json!({ "key": key, "expires_at": expires_at, "demo": demo }),
+    )
+}
+
 fn speaker_measurements_list(state: &State, segments: &[String], demo: bool) -> Response {
     let (speaker_name, speaker_version) = (&segments[2], &segments[4]);
     if !safe_segment(speaker_name) || !safe_segment(speaker_version) {
@@ -899,7 +942,9 @@ fn route(state: &State, request: &mut Request) -> Response {
             | ["v1", "speaker", _, "version", _, "measurements"]
             | ["v1", "speaker", _, "version", _, "measurements", _]
     );
+    let is_pack_key_route = segments.as_slice() == ["v1", "pack", "key"];
     let is_api_route = is_speaker_route
+        || is_pack_key_route
         || matches!(
             segments.as_slice(),
             ["v1", "headphones"]
@@ -910,7 +955,7 @@ fn route(state: &State, request: &mut Request) -> Response {
                 | ["v1", "headphone", _, "frequency_response"]
                 | ["v1", "validate"]
         );
-    if !is_api_route || (demo && !is_speaker_route) {
+    if !is_api_route || (demo && !is_speaker_route && !is_pack_key_route) {
         return Response::json(404, &serde_json::json!({ "detail": "Not Found" }));
     }
     let (key_id, _email) = if demo {
@@ -925,6 +970,7 @@ fn route(state: &State, request: &mut Request) -> Response {
     request.key_id = Some(key_id.clone());
 
     match segments.as_slice() {
+        ["v1", "pack", "key"] => pack_key_response(demo),
         ["v1", "brands"] => {
             if demo {
                 let mut brands: Vec<String> = Vec::new();
@@ -1225,6 +1271,7 @@ fn openapi_spec() -> String {
             "/v1/speaker/{speaker_name}/versions": { "get": operation("Speaker versions") },
             "/v1/speaker/{speaker_name}/version/{speaker_version}/measurements": { "get": operation("Measurement names") },
             "/v1/speaker/{speaker_name}/version/{speaker_version}/measurements/{measurement_name}": { "get": operation("Measurement data") },
+            "/v1/pack/key": { "get": operation("Release the native-app measurement-pack key (30-day cache)") },
             "/v1/headphones": { "get": operation("List headphones") },
             "/v1/headphone/brands": { "get": operation("Headphone brands") },
             "/v1/headphone/shapes": { "get": operation("Headphone shapes") },
@@ -1232,6 +1279,7 @@ fn openapi_spec() -> String {
             "/v1/headphone/{headphone_name}/versions": { "get": operation("Headphone versions") },
             "/v1/headphone/{headphone_name}/frequency_response": { "get": operation("Headphone frequency response (CSV)") },
             "/demo/v1/brands": { "get": demo_operation("List brands (demo set, no key required)") },
+            "/demo/v1/pack/key": { "get": demo_operation("Release the demo measurement-pack key (no key required)") },
             "/demo/v1/speakers": { "get": demo_operation("List the 10 demo speakers (no key required)") },
             "/demo/v1/speaker/{speaker_name}/metadata": { "get": demo_operation("Demo speaker metadata (ASR measurements only)") },
             "/demo/v1/speaker/{speaker_name}/versions": { "get": demo_operation("Demo speaker versions (ASR only)") },

@@ -91,3 +91,18 @@ logs
 
 # Product pictures belong in the sibling spinorama-pictures repository.
 /datas/pictures/
+
+# Encrypted measurement packs (build artifacts; ciphertext, but large)
+*.spack
+/build/packs/
+
+# Mobile build artifacts
+crates/spinorama-native-ui/ios/lib/
+crates/spinorama-native-ui/ios/Spinorama.xcodeproj/
+crates/spinorama-native-ui/android/gradle/app/build/
+crates/spinorama-native-ui/android/gradle/build/
+crates/spinorama-native-ui/android/gradle/.gradle/
+crates/spinorama-native-ui/android/gradle/app/src/main/jniLibs/*/*.so
+
+# Native app binaries
+/build/native/
