@@ -2,15 +2,16 @@
 //!
 //! Rust replacement for the Python `scripts/compare_render_server.py` +
 //! `spinorama/compare_render.py` pair. The overlay uses one colour per
-//! speaker (A solid, B dashed) and one marker shape per measurement —
-//! the same shape for both speakers — so curves cannot be separated
-//! by colour for digitising; the single-speaker variant draws every
-//! curve in black with the same markers. Pictures are drawn from the
+//! curve (measurement): the first speaker draws each curve as a
+//! continuous line, the second dashed, in the same colour, with one
+//! marker shape per measurement; the single-speaker variant draws
+//! every curve in black with the same markers. Pictures are drawn from the
 //! pristine trace bundles under
 //! `<spin_files>/<speaker>/<origin>/<version>/traces/<measurement>.json`,
 //! hardened (seeded texture + diagonal watermark + lossy WebP) so the
-//! underlying data is never served, and cached on disk by content hash:
-//! repeat requests are plain file reads. Renders are serialised and
+//! underlying data is never served, and cached on disk by content hash
+//! for one day: repeat requests within the day are plain file reads.
+//! Renders are serialised and
 //! budgeted per minute, mirroring the Python service; budget exhaustion
 //! answers 503 with `Retry-After` so the frontend can fall back to the
 //! side-by-side pictures.
@@ -40,7 +41,7 @@ mod spider;
 mod summary;
 
 /// Cache namespace; bump when the rendered picture changes shape.
-pub(crate) const COMPARE_CACHE_VERSION: &str = "compare-v37-group-delay";
+pub(crate) const COMPARE_CACHE_VERSION: &str = "compare-v38-legend-spacing";
 
 const CONTOUR_MEASUREMENTS: [&str; 8] = [
     "SPL Horizontal Contour",
@@ -115,9 +116,22 @@ const SS: u32 = 2;
 /// Bundle value marking "no data" in the int16 payloads.
 const SENTINEL: i16 = -32768;
 
-/// The two comparison colours: one per speaker (A, then B), taken
-/// from the site palette so overlays stay in the house colours.
+/// Per-speaker colours where colour still encodes the speaker
+/// (spider score polygons: one trace per speaker).
 const SPEAKER_COLORS: [Rgb<u8>; 2] = [Rgb([0x5c, 0x77, 0xa5]), Rgb([0xdc, 0x84, 0x2a])];
+
+/// Fallback per-curve colours when a bundle trace carries no colour
+/// of its own, indexed by a hash of the curve name.
+const GRAPH_COLORS: [Rgb<u8>; 8] = [
+    Rgb([31, 119, 180]),
+    Rgb([214, 39, 40]),
+    Rgb([44, 140, 64]),
+    Rgb([148, 75, 175]),
+    Rgb([210, 110, 20]),
+    Rgb([20, 140, 150]),
+    Rgb([140, 80, 45]),
+    Rgb([190, 55, 120]),
+];
 
 /// Curve colour of the single-speaker graph: black for every curve.
 const SINGLE_COLOR: Rgb<u8> = Rgb([0, 0, 0]);
@@ -645,10 +659,13 @@ impl CompareState {
     }
 
     fn budget_available(&self, now: Instant) -> bool {
+        // 60/min: one speaker page asks for ~30 unique graphs, and the
+        // serialised renderer needs ~0.4 s each, so 20/min made a
+        // single cold page load exhaust the budget (503s for humans).
         let limit = std::env::var("SPINORAMA_COMPARE_MAX_RENDERS_PER_MIN")
             .ok()
             .and_then(|value| value.parse::<usize>().ok())
-            .map_or(20, |value| value.max(1));
+            .map_or(60, |value| value.max(1));
         let mut renders = self.renders.lock().unwrap_or_else(|e| e.into_inner());
         while renders
             .front()
@@ -821,26 +838,38 @@ fn marker_for(name: &str) -> Option<Marker> {
     Some(MARKERS[(hash as usize) % MARKERS.len()])
 }
 
-/// Colour of one trace: black for a single speaker, one colour per
-/// speaker in a comparison, grey for `N/A` zones. The bundle's own
-/// per-measurement colours are deliberately ignored.
-fn trace_color(trace_name: &str, speaker_idx: usize, speaker_count: usize) -> Rgb<u8> {
+/// Stable fallback colour for a curve name (same hash as the
+/// renderer's `color_index`).
+fn curve_color(trace_name: &str) -> Rgb<u8> {
+    let hash = trace_name.bytes().fold(0usize, |hash, byte| {
+        hash.wrapping_mul(33).wrapping_add(usize::from(byte))
+    });
+    GRAPH_COLORS[hash % GRAPH_COLORS.len()]
+}
+
+/// Colour of one trace: black for a single speaker; in a comparison,
+/// one colour per curve — the bundle's own colour when it carries
+/// one, else [`curve_color`] — shared by both speakers, which are
+/// told apart by line style (first continuous, second dashed).
+/// `N/A` zones stay grey.
+fn trace_color(trace_name: &str, bundle_color: Option<Rgb<u8>>, speaker_count: usize) -> Rgb<u8> {
     if trace_name.eq_ignore_ascii_case("N/A") {
         return ZONE_COLOR;
     }
     if speaker_count >= 2 {
-        SPEAKER_COLORS[speaker_idx % SPEAKER_COLORS.len()]
+        bundle_color.unwrap_or_else(|| curve_color(trace_name))
     } else {
         SINGLE_COLOR
     }
 }
 
-/// One decoded bundle trace. The bundle's per-trace `color` is
-/// ignored on purpose: rendering colours by speaker, not measurement.
+/// One decoded bundle trace, with the bundle's per-trace colour
+/// retained for comparison rendering.
 #[derive(Default)]
 struct Trace {
     name: String,
     axis: String,
+    color: Option<Rgb<u8>>,
     values: Vec<f64>,
     polygon: Vec<[f64; 2]>,
     opacity: f64,
@@ -985,6 +1014,10 @@ fn parse_bundle(text: &str) -> Result<Bundle> {
                         .and_then(Value::as_str)
                         .unwrap_or("y")
                         .to_owned(),
+                    color: trace
+                        .get("color")
+                        .and_then(Value::as_str)
+                        .and_then(|text| parse_font_color(Some(&text.to_owned()))),
                     values: decode_values(trace),
                     polygon: trace
                         .get("polygon")
@@ -1634,6 +1667,22 @@ pub(crate) fn serve(
     })
 }
 
+/// Rendered pictures are reused for one day; older cache files are
+/// re-rendered so renderer changes reach users without a manual
+/// cache purge.
+const CACHE_TTL: Duration = Duration::from_secs(24 * 60 * 60);
+
+fn read_fresh_cache(cache_file: &Path) -> Option<Vec<u8>> {
+    let fresh = std::fs::metadata(cache_file)
+        .and_then(|meta| meta.modified())
+        .is_ok_and(|modified| modified.elapsed().is_ok_and(|age| age < CACHE_TTL));
+    if !fresh {
+        return None;
+    }
+    let body = std::fs::read(cache_file).ok()?;
+    (!body.is_empty()).then_some(body)
+}
+
 /// Cache lookup + one-render lock + budget + atomic cache write,
 /// shared by the compare and single-graph endpoints.
 fn cached_render(
@@ -1641,19 +1690,32 @@ fn cached_render(
     cache_file: &Path,
     render: impl FnOnce() -> Result<Vec<u8>>,
 ) -> CompareResult<ComparePicture> {
-    if let Ok(body) = std::fs::read(cache_file)
-        && !body.is_empty()
-    {
+    if let Some(body) = read_fresh_cache(cache_file) {
         return Ok(ComparePicture {
             body,
             cache_hit: true,
         });
     }
 
-    let Ok(_guard) = state.render_lock.try_lock() else {
-        let mut failure = CompareFailure::new(503, "renderer busy");
-        failure.retry_after = Some(5);
-        return Err(failure);
+    // Wait briefly for the serialised renderer instead of answering
+    // 503 at the first overlap: a speaker page fires ~30 graph
+    // requests at once, and renders take only ~0.4 s each, so a short
+    // queue turns most "renderer busy" 503s into slightly slow 200s.
+    let _guard = {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            match state.render_lock.try_lock() {
+                Ok(guard) => break guard,
+                Err(std::sync::TryLockError::WouldBlock) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(25));
+                }
+                Err(_) => {
+                    let mut failure = CompareFailure::new(503, "renderer busy");
+                    failure.retry_after = Some(5);
+                    return Err(failure);
+                }
+            }
+        }
     };
     if !state.budget_available(Instant::now()) {
         let mut failure = CompareFailure::new(503, "render budget exhausted");
@@ -1661,9 +1723,7 @@ fn cached_render(
         return Err(failure);
     }
     // Re-check under the lock: another request may have rendered it.
-    if let Ok(body) = std::fs::read(cache_file)
-        && !body.is_empty()
-    {
+    if let Some(body) = read_fresh_cache(cache_file) {
         return Ok(ComparePicture {
             body,
             cache_hit: true,
@@ -2524,8 +2584,12 @@ fn render_bundles(
         + audibility_traces.len();
     #[expect(clippy::cast_precision_loss, reason = "trace counts fit in f64")]
     #[expect(clippy::cast_possible_truncation, reason = "bundle count fits in u32")]
+    // Per speaker the legend needs its entry rows plus ~3 extra
+    // rows: the speaker title and the gaps around it. Reserving only
+    // the entry rows made the legend crowd the axis and the next
+    // speaker's title.
     let legend_rows = if opts.legend {
-        ((n_traces as f64 / 3.0).ceil() as u32).max(1) * (bundles.len() as u32) + 5
+        (((n_traces as f64 / 3.0).ceil() as u32).max(1) + 3) * (bundles.len() as u32) + 2
     } else {
         1
     };
@@ -2534,7 +2598,7 @@ fn render_bundles(
             opts.legend_position,
             LegendPosition::Left | LegendPosition::Right
         );
-    let side_rows = (n_traces as u32 + 2) * bundles.len() as u32;
+    let side_rows = (n_traces as u32 + 3) * bundles.len() as u32;
     #[expect(clippy::cast_possible_truncation, reason = "height fits in u32")]
     #[expect(clippy::cast_sign_loss, reason = "height is positive")]
     let height = ((f64::from(width) * 2.0 / 3.0) as u32 + legend_rows * 22).max(if side_legend {
@@ -2586,35 +2650,31 @@ fn render_bundles(
             && !name.eq_ignore_ascii_case("N/A")
             && let Some(colors) = opts.palette.colors()
         {
-            let index = if bundles.len() == 1 {
-                if opts.palette == Palette::Klippel {
-                    klippel_index(name).unwrap_or_else(|| color_index(name))
-                } else {
-                    color_index(name)
-                }
+            let index = if bundles.len() == 1 && opts.palette == Palette::Klippel {
+                klippel_index(name).unwrap_or_else(|| color_index(name))
             } else {
-                speaker
+                color_index(name)
             };
             let color = colors[index % colors.len()];
             return prepare_color(color);
         }
-        if opts.colorful && bundles.len() == 1 && !name.eq_ignore_ascii_case("N/A") {
-            let index = color_index(name);
-            const GRAPH_COLORS: [Rgb<u8>; 8] = [
-                Rgb([31, 119, 180]),
-                Rgb([214, 39, 40]),
-                Rgb([44, 140, 64]),
-                Rgb([148, 75, 175]),
-                Rgb([210, 110, 20]),
-                Rgb([20, 140, 150]),
-                Rgb([140, 80, 45]),
-                Rgb([190, 55, 120]),
-            ];
-            prepare_color(GRAPH_COLORS[index % GRAPH_COLORS.len()])
-        } else if bundles.len() > 1 && !opts.colorful && !name.eq_ignore_ascii_case("N/A") {
-            SINGLE_COLOR
+        if bundles.len() > 1 && !name.eq_ignore_ascii_case("N/A") {
+            // One colour per curve, shared by both speakers (first
+            // continuous, second dashed): the bundle's own colour
+            // when present, else the per-curve fallback palette.
+            let bundle_color = bundles
+                .get(speaker)
+                .and_then(|bundle| bundle.traces.iter().find(|trace| trace.name == name))
+                .and_then(|trace| trace.color);
+            prepare_color(trace_color(name, bundle_color, bundles.len()))
+        } else if opts.colorful && bundles.len() == 1 && !name.eq_ignore_ascii_case("N/A") {
+            prepare_color(GRAPH_COLORS[color_index(name) % GRAPH_COLORS.len()])
         } else {
-            let color = trace_color(name, speaker, bundles.len());
+            let bundle_color = bundles
+                .first()
+                .and_then(|bundle| bundle.traces.iter().find(|trace| trace.name == name))
+                .and_then(|trace| trace.color);
+            let color = trace_color(name, bundle_color, bundles.len());
             if opts.colorful && !name.eq_ignore_ascii_case("N/A") {
                 prepare_color(color)
             } else {
@@ -2923,9 +2983,9 @@ fn render_bundles(
             } else {
                 y_range
             };
-            // One colour per speaker (black when alone); the curve
-            // identity comes from its marker shape, shared across
-            // speakers for the same measurement.
+            // One colour per curve, shared across speakers; the
+            // speakers differ by line style (first continuous,
+            // second dashed) and share the curve's marker shape.
             let color = graph_color(&trace.name, speaker_idx);
             let is_phase = phase_axis && trace.axis == "y2";
             if is_phase && let Some(phase) = &trace.phase {
@@ -3103,7 +3163,10 @@ fn render_bundles(
                 legend_y + f64::from(font_px),
                 text_color,
             );
-            legend_y += s(20.0);
+            // Real gap between the speaker title and its first
+            // legend row (the old fixed advance was smaller than
+            // the title's own font height).
+            legend_y += f64::from(font_px) * 1.25;
             let group_trace = Trace {
                 name: "Group Delay (ms)".to_owned(),
                 show_legend: true,
@@ -3132,7 +3195,9 @@ fn render_bundles(
                     small_px,
                     legend_width / columns as f64 - s(40.0),
                 );
-                let baseline = centered_baseline(font, label, label_px, legend_y + s(9.0));
+                // Uniform baseline for the whole row: centering per
+                // label (with its fitted size) staggered the columns.
+                let baseline = centered_baseline(font, label, small_px, legend_y + s(9.0));
                 let color = graph_color(&trace.name, speaker_idx);
                 draw_polyline(
                     &mut img,
@@ -3168,7 +3233,8 @@ fn render_bundles(
                     legend_y += s(22.0);
                 }
             }
-            legend_y += s(22.0);
+            // Separation before the next speaker's title.
+            legend_y += s(30.0);
         }
     }
 
@@ -3425,7 +3491,7 @@ mod tests {
     fn comparison_palette_changes_the_rendered_image() {
         let a = parse_bundle(&bundle_json(&[0, -100, -200, -300], &[0, 0, 0, 0])).unwrap();
         let b = parse_bundle(&bundle_json(&[-50, -150, -250, -350], &[0, 0, 0, 0])).unwrap();
-        let render = |colorful| {
+        let render = |palette| {
             render_bundles(
                 &[&a, &b],
                 &["A", "B"],
@@ -3433,17 +3499,22 @@ mod tests {
                 900,
                 &["Lab", "Lab"],
                 &RenderOptions {
-                    colorful,
+                    colorful: true,
+                    palette,
                     ..RenderOptions::default()
                 },
             )
             .unwrap()
         };
-        assert_ne!(render(false), render(true));
+        assert_ne!(
+            render(Palette::Vibrant),
+            render(Palette::Pastel),
+            "curve colours come from the selected palette"
+        );
     }
 
     #[test]
-    fn dark_default_palette_keeps_blue_and_orange_hues() {
+    fn dark_compare_shares_the_curve_colour() {
         let a = parse_bundle(&bundle_json(&[0, -100, -200, -300], &[0, 0, 0, 0])).unwrap();
         let b = parse_bundle(&bundle_json(&[-50, -150, -250, -350], &[0, 0, 0, 0])).unwrap();
         let options = RenderOptions {
@@ -3460,8 +3531,10 @@ mod tests {
                 .count()
         };
         let blue = |r: u8, g: u8, b: u8| b > r.saturating_add(20) && b > g.saturating_add(8);
-        let orange = |r: u8, g: u8, b: u8| {
-            r > b.saturating_add(35) && r > g.saturating_add(15) && g > b.saturating_add(10)
+        // The bundle's pure-red curve colour, lightened by the dark
+        // prepare/invert pair, lands as a light red.
+        let light_red = |r: u8, g: u8, b: u8| {
+            r > g.saturating_add(80) && (60..=175).contains(&g) && (60..=175).contains(&b)
         };
         let single = render_bundles(&[&a], &["A"], "filters_eq", 900, &["Lab"], &options).unwrap();
         assert!(count(&single, blue) > 40, "single graph should retain blue");
@@ -3475,12 +3548,8 @@ mod tests {
         )
         .unwrap();
         assert!(
-            count(&comparison, blue) > 40,
-            "first speaker should retain blue"
-        );
-        assert!(
-            count(&comparison, orange) > 40,
-            "second speaker should retain orange"
+            count(&comparison, light_red) > 40,
+            "both speakers share the curve colour in dark mode"
         );
     }
 
@@ -3956,18 +4025,30 @@ mod tests {
     }
 
     #[test]
-    fn trace_colors_are_black_single_and_one_per_speaker_compared() {
-        assert_eq!(trace_color("On Axis", 0, 1), Rgb([0, 0, 0]));
-        assert_eq!(trace_color("Listening Window", 0, 1), Rgb([0, 0, 0]));
-        assert_eq!(trace_color("On Axis", 0, 2), SPEAKER_COLORS[0]);
-        assert_eq!(trace_color("On Axis", 1, 2), SPEAKER_COLORS[1]);
-        // Every measurement of one speaker shares that speaker's colour.
-        assert_eq!(trace_color("Sound Power", 1, 2), SPEAKER_COLORS[1]);
-        assert_eq!(trace_color("N/A", 0, 2), ZONE_COLOR);
+    fn trace_colors_are_black_single_and_one_per_curve_compared() {
+        assert_eq!(trace_color("On Axis", None, 1), Rgb([0, 0, 0]));
+        // A single speaker ignores bundle colours: black curves.
+        assert_eq!(
+            trace_color("On Axis", Some(Rgb([255, 0, 0])), 1),
+            Rgb([0, 0, 0])
+        );
+        // In a comparison both speakers share the curve's colour:
+        // the bundle colour when present, else the fallback palette.
+        assert_eq!(
+            trace_color("On Axis", Some(Rgb([255, 0, 0])), 2),
+            Rgb([255, 0, 0])
+        );
+        assert_eq!(trace_color("On Axis", None, 2), curve_color("On Axis"));
+        assert_ne!(
+            trace_color("On Axis", None, 2),
+            trace_color("Sound Power", None, 2),
+            "different curves get different colours"
+        );
+        assert_eq!(trace_color("N/A", None, 2), ZONE_COLOR);
     }
 
     #[test]
-    fn rendered_pictures_use_speaker_colors_not_bundle_colors() {
+    fn rendered_pictures_use_curve_colors_in_compare_and_black_single() {
         // Chromatic predicates, not raw distance: grey axes/text sit
         // within a loose distance of the blue, but have no chroma.
         // Hardening (texture + lossy WebP) only shifts channels a bit.
@@ -3977,14 +4058,10 @@ mod tests {
                 .to_rgb8();
             img.pixels().filter(|p| pred(p[0], p[1], p[2])).count()
         }
-        let is_a_blue = |r: u8, g: u8, b: u8| b > r.saturating_add(35) && b > g.saturating_add(12);
-        let is_b_orange = |r: u8, g: u8, b: u8| {
-            r > b.saturating_add(80) && r > g.saturating_add(40) && g > b.saturating_add(25)
-        };
         let is_pure_red =
             |r: u8, g: u8, b: u8| r > g.saturating_add(120) && r > b.saturating_add(120) && g < 70;
         let is_black = |r: u8, g: u8, b: u8| r < 45 && g < 45 && b < 45;
-        // Bundle traces claim pure red; rendering must ignore that.
+        // Bundle traces carry pure red as their per-curve colour.
         let bundle_a =
             parse_bundle(&bundle_json(&[0, -100, -200, -300], &[0, 0, 0, 0])).expect("bundle a");
         let bundle_b =
@@ -4001,12 +4078,9 @@ mod tests {
             },
         )
         .expect("compare render");
-        assert!(count_where(&compared, is_a_blue) > 40, "speaker A colour");
-        assert!(count_where(&compared, is_b_orange) > 40, "speaker B colour");
-        assert_eq!(
-            count_where(&compared, is_pure_red),
-            0,
-            "bundle colour leaked"
+        assert!(
+            count_where(&compared, is_pure_red) > 40,
+            "both speakers share the curve colour"
         );
 
         let single = render_bundles(
@@ -4019,13 +4093,7 @@ mod tests {
         )
         .expect("single render");
         assert!(count_where(&single, is_black) > 40, "black curves");
-        // The single view uses no speaker colours at all.
-        assert_eq!(count_where(&single, is_a_blue), 0, "speaker colour leaked");
-        assert_eq!(
-            count_where(&single, is_b_orange),
-            0,
-            "speaker colour leaked"
-        );
+        // The single view ignores bundle colours: black curves only.
         assert_eq!(count_where(&single, is_pure_red), 0, "bundle colour leaked");
     }
 
@@ -4123,6 +4191,30 @@ mod tests {
         let third = serve_graph(&root.join("files"), &state, &no_grid).expect("render no grid");
         assert!(!third.cache_hit);
         assert_ne!(third.body, first.body);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn cached_render_expires_after_a_day() {
+        let root = std::env::temp_dir().join(format!("cache-ttl-test-{}", std::process::id()));
+        let cache_file = root.join("cache/pic.webp");
+        std::fs::create_dir_all(cache_file.parent().unwrap()).unwrap();
+        std::fs::write(&cache_file, b"stale").unwrap();
+        let state = CompareState::new(root.join("cache"));
+        // Fresh file: served from cache, the render closure is unused.
+        let hit = cached_render(&state, &cache_file, || Ok(b"new".to_vec())).expect("cache hit");
+        assert!(hit.cache_hit);
+        assert_eq!(hit.body, b"stale");
+        // Two-day-old file: re-rendered and overwritten.
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&cache_file)
+            .unwrap();
+        file.set_modified(std::time::SystemTime::now() - Duration::from_secs(2 * 24 * 60 * 60))
+            .unwrap();
+        let miss = cached_render(&state, &cache_file, || Ok(b"new".to_vec())).expect("re-render");
+        assert!(!miss.cache_hit);
+        assert_eq!(miss.body, b"new");
         let _ = std::fs::remove_dir_all(&root);
     }
 

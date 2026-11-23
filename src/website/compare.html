@@ -53,7 +53,15 @@
 	  </nav>
 	</div>
       </div>
-            <div class="graph-grid graph-grid--single" id="plotZone">
+            <form id="compare-graph-options" class="box py-3" aria-label="Graph display options">
+        <div class="field is-grouped is-grouped-centered is-grouped-multiline">
+          <span class="control"><strong>Quick config:</strong></span>
+          <label class="control checkbox"><input type="checkbox" name="trend" checked> Trend lines</label>
+          <label class="control checkbox"><input type="checkbox" name="zones" checked> Recommended zones</label>
+          <label class="control checkbox"><input type="checkbox" name="annotations" checked> Annotations</label>
+        </div>
+      </form>
+      <div class="graph-grid graph-grid--single" id="plotZone">
         <div class="graph-cell" id="plotError"></div>
         <div class="graph-cell" id="plot0"></div>
         <div class="graph-cell" id="plot1"></div>

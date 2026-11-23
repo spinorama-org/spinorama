@@ -18,7 +18,7 @@ import {
 } from './download.js';
 import { knownMeasurements } from './plot-labels.js';
 import { loadComparisonImage, loadPreferredSingleImage } from './comparison_images.js';
-import { applyPlotLayout } from './graph_preferences.js';
+import { applyPlotLayout, loadOptions, STORAGE_KEY } from './graph_preferences.js';
 
 function updateVersion(metaSpeakers, speaker, selector, origin, version) {
     const versions = Object.keys(metaSpeakers[speaker].measurements);
@@ -215,6 +215,36 @@ getMetadata()
             else if (event.key === 'b' || event.key === '2') speakersSelector[1].focus();
             else if (event.key === 'g' || event.key === 'c' || event.key === '3') graphsSelector.focus();
         });
+
+        // Quick config (same checkboxes and storage as the speaker
+        // pages): trend lines, recommended zones, annotations. The
+        // compare and side-by-side URL builders re-read the stored
+        // options on every render, so persisting + re-rendering is
+        // all it takes.
+        const optionFields = {
+            trend: root.querySelector('#compare-graph-options [name="trend"]'),
+            zones: root.querySelector('#compare-graph-options [name="zones"]'),
+            annotations: root.querySelector('#compare-graph-options [name="annotations"]'),
+        };
+        const storedOptions = loadOptions();
+        for (const key of Object.keys(optionFields)) {
+            if (optionFields[key]) optionFields[key].checked = storedOptions[key];
+        }
+        const optionsForm = root.querySelector('#compare-graph-options');
+        if (optionsForm) {
+            optionsForm.addEventListener('change', () => {
+                const updated = loadOptions();
+                for (const key of Object.keys(optionFields)) {
+                    if (optionFields[key]) updated[key] = optionFields[key].checked;
+                }
+                try {
+                    localStorage.setItem(STORAGE_KEY, JSON.stringify(updated));
+                } catch {
+                    // storage unavailable: options last for this page only
+                }
+                showComparison(false);
+            });
+        }
 
         window.addEventListener('spinorama-config-change', () => { applyPlotLayout(); showComparison(false); });
         showComparison();

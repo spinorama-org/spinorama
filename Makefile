@@ -191,13 +191,13 @@ deploy-dev: build-dev-site ## Build and deploy the dev website and its nginx pol
 deploy-nginx-dev: ## Install and validate only the dev nginx configuration.
 	sh scripts/deploy_nginx_dev.sh
 
-deploy-binaries-dev: ## Build remotely and deploy Rust binaries to dev (excludes the GPUI renderer).
+deploy-binaries-dev: ## Build remotely and deploy the full Rust toolchain (generate-* + API) to dev.
 	sh scripts/deploy_binaries.sh dev
 
-deploy-binaries-prod: ## Build remotely and deploy Rust binaries to production (excludes the GPUI renderer).
+deploy-binaries-prod: ## Build remotely and deploy only spinorama-api to production (www).
 	sh scripts/deploy_binaries.sh prod
 
-deploy-binaries-all: ## Build remotely and deploy Rust binaries to dev and production.
+deploy-binaries-all: ## Build remotely and deploy per site: full toolchain to dev, spinorama-api to production.
 	sh scripts/deploy_binaries.sh all
 
 stage-api-prod: ## Stage private API data and nginx files on production; prints installation commands.

@@ -241,7 +241,7 @@ pub(super) fn render(
                         colors[i % colors.len()]
                     })
                     .or(trace.color)
-                    .unwrap_or(SPEAKER_COLORS[index % SPEAKER_COLORS.len()]);
+                    .unwrap_or_else(|| curve_color(&trace.name));
                 if opts.dark {
                     Rgb(chosen
                         .0

@@ -132,9 +132,9 @@ export function buildGraphUrl(info, options, width) {
 }
 
 function renderVersion(measurement) {
-    if (measurement.includes(' Globe')) return '20';
-    if (measurement === 'Group Delay') return '19';
-    return '18';
+    if (measurement.includes(' Globe')) return '21';
+    if (measurement === 'Group Delay') return '20';
+    return '19';
 }
 
 export function isDefaultOptions(options) {

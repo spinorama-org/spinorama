@@ -49,7 +49,7 @@ it('shows or hides group-delay graphs according to the saved preference', async 
     await flush();
     const query = new URL(cell.querySelector('img').dataset.renderUrl, location.href).searchParams;
     expect(query.get('measurement')).toBe('Group Delay');
-    expect(query.get('render_version')).toBe('19');
+    expect(query.get('render_version')).toBe('20');
 });
 
 it('requests the default on-axis overlay only when phase measurements exist', async () => {
@@ -83,7 +83,7 @@ it('renders the default Globe using the polar layout and can fall back to the sa
     const img = document.querySelector('img');
     const query = new URL(fetch.mock.calls[0][0], location.href).searchParams;
     expect(query.get('measurement')).toBe('SPL Vertical Globe Normalized');
-    expect(query.get('render_version')).toBe('20');
+    expect(query.get('render_version')).toBe('21');
     expect(img.getAttribute('src')).toBe(saved);
     expect(img.style.visibility).toBe('');
     window.dispatchEvent(new Event('spinorama-config-change'));

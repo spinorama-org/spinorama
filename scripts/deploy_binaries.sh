@@ -1,8 +1,12 @@
 #!/bin/sh
-# Deploy the Rust binaries (generate-graph, generate-peq, generate-meta,
-# generate-radar, generate-eq-compare, generate-headphone-meta,
-# generate-headphone-graph, generate-peq-headphone, spinorama-api)
-# to a server.
+# Deploy the Rust binaries to a server, per site:
+#   dev  (web01): generate-graph, generate-peq, generate-meta,
+#                 generate-radar, generate-eq-compare,
+#                 generate-headphone-meta, generate-headphone-graph,
+#                 generate-peq-headphone, spinorama-api
+#   www  (ovhspin, production): spinorama-api only — it is the only
+#                 binary the production services run; the generate-*
+#                 tools are workstation/build-host tools.
 #
 # Usage: scripts/deploy_binaries.sh [dev|prod|all]
 #
@@ -33,7 +37,8 @@ REMOTE_BIN=spinorama-bin
 REMOTE_BUILD=spinorama-workspace-build
 # shellcheck disable=SC1007
 REPO_ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
-BINARIES="generate-graph generate-peq generate-meta generate-radar generate-eq-compare generate-headphone-meta generate-headphone-graph generate-peq-headphone spinorama-api"
+BINARIES_DEV="generate-graph generate-peq generate-meta generate-radar generate-eq-compare generate-headphone-meta generate-headphone-graph generate-peq-headphone spinorama-api"
+BINARIES_PROD="spinorama-api"
 
 case "$TARGET" in
     dev|prod|all) ;;
@@ -47,10 +52,18 @@ rsync -az --delete \
     --exclude target --exclude '*.tmp' \
     "$REPO_ROOT/crates/" "$DEV_HOST:$REMOTE_BUILD/crates/"
 
-echo "==> Building workspace on $DEV_HOST (native x86_64-linux)"
+# Build only the packages the requested target installs: a
+# --workspace build also compiles spinorama-native-ui (GPUI), whose
+# fontconfig system dependency is not installed on the dev host, and
+# a prod-only run needs nothing from spinorama-generate.
+case "$TARGET" in
+    prod) PACKAGES="-p spinorama-api" ;;
+    *) PACKAGES="-p spinorama-generate -p spinorama-api" ;;
+esac
+echo "==> Building $PACKAGES on $DEV_HOST (native x86_64-linux)"
 # A pipeline ending in tail hides Cargo's exit status in a POSIX shell.
 ssh "$DEV_HOST" "cd ~/$REMOTE_BUILD && \
-    if cargo build --locked --release --workspace >deploy-build.log 2>&1; then \
+    if cargo build --locked --release $PACKAGES >deploy-build.log 2>&1; then \
         tail -3 deploy-build.log; \
     else \
         status=\$?; cat deploy-build.log >&2; exit \$status; \
@@ -58,10 +71,15 @@ ssh "$DEV_HOST" "cd ~/$REMOTE_BUILD && \
 
 install_and_smoke() {
     host=$1
-    echo "==> Installing on $host:~/$REMOTE_BIN"
+    if [ "$host" = "$DEV_HOST" ]; then
+        bins=$BINARIES_DEV
+    else
+        bins=$BINARIES_PROD
+    fi
+    echo "==> Installing on $host:~/$REMOTE_BIN ($bins)"
     ssh "$host" "mkdir -p \$HOME/$REMOTE_BIN"
     if [ "$host" = "$DEV_HOST" ]; then
-        for bin in $BINARIES; do
+        for bin in $bins; do
             # Move the installed binary aside first: overwriting a
             # running executable in place fails with ETXTBSY
             # (spinorama-api is served by supervisor), while renaming
@@ -71,7 +89,7 @@ install_and_smoke() {
         done
     else
         tmp=$(mktemp -d)
-        for bin in $BINARIES; do
+        for bin in $bins; do
             rsync -az "$DEV_HOST:$REMOTE_BUILD/target/release/$bin" "$tmp/"
             # Same ETXTBSY guard as above before rsync overwrites.
             ssh "$host" "mv -f ~/$REMOTE_BIN/$bin ~/$REMOTE_BIN/$bin.old 2>/dev/null || true"
@@ -79,20 +97,26 @@ install_and_smoke() {
         done
         rm -rf "$tmp"
     fi
-    ssh "$host" "chmod +x \$HOME/$REMOTE_BIN/generate-graph \$HOME/$REMOTE_BIN/generate-peq \$HOME/$REMOTE_BIN/generate-meta \$HOME/$REMOTE_BIN/generate-radar \$HOME/$REMOTE_BIN/generate-eq-compare \$HOME/$REMOTE_BIN/generate-headphone-meta \$HOME/$REMOTE_BIN/generate-headphone-graph \$HOME/$REMOTE_BIN/generate-peq-headphone \$HOME/$REMOTE_BIN/spinorama-api"
+    for bin in $bins; do
+        ssh "$host" "chmod +x \$HOME/$REMOTE_BIN/$bin"
+    done
     echo "==> Smoke test on $host"
-    ssh "$host" "\$HOME/$REMOTE_BIN/generate-peq --graphic-eq-list | head -3"
-    # --version exits 0 without touching data, proving the ELF runs.
-    ssh "$host" "\$HOME/$REMOTE_BIN/generate-radar --version"
-    ssh "$host" "\$HOME/$REMOTE_BIN/generate-eq-compare --version"
-    # The headphone bins have no --version flag; --help exits 0 without
-    # touching data, proving the ELF runs.
-    ssh "$host" "\$HOME/$REMOTE_BIN/generate-headphone-meta --help >/dev/null"
-    ssh "$host" "\$HOME/$REMOTE_BIN/generate-headphone-graph --help >/dev/null"
-    ssh "$host" "\$HOME/$REMOTE_BIN/generate-peq-headphone --help >/dev/null"
-    # generate-graph without arguments must fail with its own message,
-    # which proves the ELF runs under the target glibc.
-    ssh "$host" "\$HOME/$REMOTE_BIN/generate-graph 2>&1 | head -2 || true"
+    case " $bins " in
+        *" generate-peq "*)
+            ssh "$host" "\$HOME/$REMOTE_BIN/generate-peq --graphic-eq-list | head -3"
+            # --version exits 0 without touching data, proving the ELF runs.
+            ssh "$host" "\$HOME/$REMOTE_BIN/generate-radar --version"
+            ssh "$host" "\$HOME/$REMOTE_BIN/generate-eq-compare --version"
+            # The headphone bins have no --version flag; --help exits 0 without
+            # touching data, proving the ELF runs.
+            ssh "$host" "\$HOME/$REMOTE_BIN/generate-headphone-meta --help >/dev/null"
+            ssh "$host" "\$HOME/$REMOTE_BIN/generate-headphone-graph --help >/dev/null"
+            ssh "$host" "\$HOME/$REMOTE_BIN/generate-peq-headphone --help >/dev/null"
+            # generate-graph without arguments must fail with its own message,
+            # which proves the ELF runs under the target glibc.
+            ssh "$host" "\$HOME/$REMOTE_BIN/generate-graph 2>&1 | head -2 || true"
+            ;;
+    esac
     ssh "$host" "\$HOME/$REMOTE_BIN/spinorama-api keys 2>&1 | head -1 || true"
     echo "API service must be restarted to use the new binary; an administrator on $host must run: sudo supervisorctl restart spinorama-api"
 }
@@ -102,14 +126,7 @@ if [ "$TARGET" = "dev" ] || [ "$TARGET" = "all" ]; then
 fi
 
 if [ "$TARGET" = "prod" ] || [ "$TARGET" = "all" ]; then
-    required=$(ssh "$DEV_HOST" "objdump -T ~/$REMOTE_BUILD/target/release/generate-graph \
-        ~/$REMOTE_BUILD/target/release/generate-peq \
-        ~/$REMOTE_BUILD/target/release/generate-radar \
-        ~/$REMOTE_BUILD/target/release/generate-eq-compare \
-        ~/$REMOTE_BUILD/target/release/generate-headphone-meta \
-        ~/$REMOTE_BUILD/target/release/generate-headphone-graph \
-        ~/$REMOTE_BUILD/target/release/generate-peq-headphone \
-        ~/$REMOTE_BUILD/target/release/spinorama-api | grep -o 'GLIBC_[0-9.]*' | sort -Vu | tail -1")
+    required=$(ssh "$DEV_HOST" "objdump -T ~/$REMOTE_BUILD/target/release/spinorama-api | grep -o 'GLIBC_[0-9.]*' | sort -Vu | tail -1")
     required=${required#GLIBC_}
     prod_glibc=$(ssh "$PROD_HOST" "ldd --version | head -1 | grep -o '[0-9.]*$'")
     newest=$(printf '%s\n%s\n' "$required" "$prod_glibc" | sort -V | tail -1)
