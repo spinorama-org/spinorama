@@ -1,9 +1,10 @@
 impl SpinoramaApp {
     /// Render contour plot from directivity data (old format, typically -60 to +60 range)
     ///
-    /// Raster quads like the SPL contour and published pictures;
-    /// marching-squares isolines/bands are not used (they connect
-    /// segments across gaps where the line should break).
+    /// Uses the same bilinearly resampled raster as the SPL contour
+    /// and published pictures; marching-squares isolines/bands are
+    /// not used (they connect segments across gaps where the line
+    /// should break).
     fn render_contour_from_directivity(
         &self,
         title: &str,
@@ -68,11 +69,14 @@ impl SpinoramaApp {
         let log_freq_min = 100.0_f64.ln();
         let log_freq_max = 20000.0_f64.ln();
 
-        // HeatmapData renders using quads without anti-aliasing gaps.
-        let heatmap_data = Some(HeatmapData::new(
-            log_freq_values.clone(),
-            angles.clone(),
-            grid_values.clone(),
+        let nx = ((self.content_width / 2.0) as usize).clamp(freq_count, 900);
+        let ny = ((self.content_height / 2.0) as usize).clamp(angle_count, 450);
+        let heatmap_data = Some(directivity_heatmap_data(
+            &log_freq_values,
+            &angles,
+            &grid_values,
+            nx,
+            ny,
         ));
 
         let chart_width = self.content_width;
@@ -149,7 +153,7 @@ impl SpinoramaApp {
                                         .h(px(chart_height))
                                         .relative()
                                         .bg(theme.surface)
-                                        // Render heatmap - uses quads, no anti-aliasing gaps
+                                        // Resampled raster - uses quads, no anti-aliasing gaps
                                         .when_some(heatmap_data.clone(), |el, data| {
                                             el.child(render_heatmap(
                                                 data,
@@ -230,5 +234,35 @@ impl SpinoramaApp {
                         ))
                 }),
         )
+    }
+}
+
+fn directivity_heatmap_data(
+    log_freq_values: &[f64],
+    angles: &[f64],
+    grid_values: &[f64],
+    nx: usize,
+    ny: usize,
+) -> HeatmapData {
+    let (xs, ys, values) = resample_spl_field(log_freq_values, angles, grid_values, nx, ny);
+    HeatmapData::new(xs, ys, values)
+}
+
+#[cfg(test)]
+mod directivity_contour_smoothing_tests {
+    use super::directivity_heatmap_data;
+
+    #[test]
+    fn directivity_contour_is_bilinearly_resampled() {
+        let data = directivity_heatmap_data(
+            &[100.0_f64.ln(), 20_000.0_f64.ln()],
+            &[-90.0, 90.0],
+            &[0.0, 10.0, 20.0, 30.0],
+            3,
+            3,
+        );
+
+        assert_eq!((data.width, data.height), (3, 3));
+        assert_eq!(data.get(1, 1), Some(15.0));
     }
 }
