@@ -68,7 +68,7 @@ impl SpinoramaApp {
         Some([reference, corrected])
     }
 
-    fn render_measurement_info(&self, cx: &mut Context<Self>) -> Div {
+    pub(super) fn render_measurement_info(&self, cx: &mut Context<Self>) -> Div {
         let theme = cx.theme();
         let Some(name) = self.selected_speaker.as_deref() else {
             return div().child("Select a speaker first.");

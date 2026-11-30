@@ -1567,6 +1567,34 @@ impl SpinoramaApp {
                 },
             )
             .child(content)
+            // Data & EQ lives on the main speaker page, below the
+            // plot (the website's first tab); the dedicated info page
+            // remains for deep links.
+            .when(
+                !self.chart_only && !fill && !values_open && self.is_native_speaker_detail(),
+                |el| {
+                    el.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(ds.spacing.section_gap))
+                            .pt(px(ds.spacing.section_gap))
+                            .child(
+                                div()
+                                    .id("speaker-data-eq")
+                                    .debug_selector(|| "speaker-data-eq".into())
+                                    .role(Role::Heading)
+                                    .aria_level(2)
+                                    .aria_label("Data & EQ")
+                                    .text_size(px(ds.typography.large_size))
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(theme.text_primary)
+                                    .child("Data & EQ"),
+                            )
+                            .child(self.render_measurement_info(cx)),
+                    )
+                },
+            )
             // Close dropdowns when clicking on content area
             .on_click(cx.listener(|this, _, _window, cx| {
                 if this.speaker_dropdown_open
@@ -3168,6 +3196,32 @@ mod frequency_layout_tests {
 mod display_tests {
     use super::SpinoramaApp;
     use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext};
+
+    #[gpui::test]
+    async fn speaker_page_embeds_data_and_eq_below_the_plot(cx: &mut TestAppContext) {
+        cx.set_global(gpui_ui_kit::theme::ThemeState::new());
+        cx.set_global(gpui_design::DesignSystemState::new());
+        let window = cx.add_window(|_, cx| {
+            let mut app = SpinoramaApp::new_offline(cx);
+            app.catalog = Some(serde_json::from_str(crate::analytics::FIXTURE).unwrap());
+            app.catalog_load = crate::types::LoadState::Loaded;
+            app.open_catalog_speaker("A Pair", cx);
+            app
+        });
+        cx.simulate_window_resize(
+            window.into(),
+            gpui::size(gpui::px(1200.0), gpui::px(1400.0)),
+        );
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        cx.run_until_parked();
+        window
+            .update(&mut cx, |app, _, _| {
+                assert_eq!(app.page, super::super::navigation::Page::Speaker)
+            })
+            .unwrap();
+        assert!(cx.debug_bounds("speaker-data-eq").is_some());
+        assert!(cx.debug_bounds("speaker-info-model").is_some());
+    }
 
     #[gpui::test]
     async fn options_bar_toggles_and_dropdowns_change_display_options(cx: &mut TestAppContext) {
