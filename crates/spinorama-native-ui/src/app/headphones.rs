@@ -261,6 +261,12 @@ struct Selection {
     deviation: bool,
 }
 
+impl Selection {
+    pub(super) fn name(&self) -> Option<&str> {
+        (!self.name.is_empty()).then_some(self.name.as_str())
+    }
+}
+
 pub(super) struct Headphones {
     pub(super) catalog: Option<HeadphoneCatalog>,
     pub(super) load: LoadState,
@@ -277,6 +283,12 @@ pub(super) struct Headphones {
     saved_images: Vec<HeadphoneGraphKind>,
     saved_images_check: Option<Task<()>>,
     pub(super) back: Page,
+}
+
+impl Headphones {
+    pub(super) fn selected_name(&self) -> Option<String> {
+        self.selection.name().map(str::to_owned)
+    }
 }
 
 pub(super) enum Plot {

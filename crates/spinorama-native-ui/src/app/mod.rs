@@ -64,11 +64,12 @@ include!("render_options_bar.rs");
 include!("render_polar.rs");
 mod render_sphere;
 
+mod analysis;
 #[cfg(not(target_family = "wasm"))]
 mod autoeq_generate;
-mod analysis;
 mod catalogs;
 mod collection;
+mod command_palette;
 mod compare;
 mod compare_values;
 mod contour_views;
@@ -78,10 +79,10 @@ mod equalizer;
 mod frequency_interaction;
 mod frequency_panel;
 mod gallery;
-mod local_measurement;
 mod headphone_plot;
 mod headphones;
 mod link_screen;
+mod local_measurement;
 mod navigation;
 mod picture_viewer;
 mod plot_preferences;

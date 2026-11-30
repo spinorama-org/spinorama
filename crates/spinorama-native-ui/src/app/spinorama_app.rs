@@ -209,6 +209,12 @@ pub struct SpinoramaApp {
     /// Last applied screen-capture protection state (restricted
     /// measurement on screen); see `crate::secure_window`.
     capture_protected: bool,
+    pub(super) palette_open: bool,
+    pub(super) palette_query: String,
+    pub(super) palette_selected: usize,
+    pub(super) palette_entries: Vec<(String, String, &'static str)>,
+    pub(super) palette_labels: Vec<String>,
+    pub(super) palette_focus: gpui::FocusHandle,
     /// One-shot back target: a graph opened from the gallery returns there.
     pub(super) gallery_return: bool,
     pub(super) data_export_status: Option<String>,
@@ -512,6 +518,12 @@ impl SpinoramaApp {
             speaker_plot_tasks: Vec::new(),
             page: Page::Speaker,
             capture_protected: false,
+            palette_open: false,
+            palette_query: String::new(),
+            palette_selected: 0,
+            palette_entries: Vec::new(),
+            palette_labels: Vec::new(),
+            palette_focus: cx.focus_handle(),
             gallery_return: false,
             data_export_status: None,
             local_measurement_index: None,

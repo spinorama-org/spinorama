@@ -617,8 +617,47 @@ impl SpinoramaApp {
             .pb(insets.bottom)
             .pl(insets.left)
             .pr(insets.right)
+            .on_key_down(cx.listener(|app, event: &gpui::KeyDownEvent, window, cx| {
+                let keystroke = &event.keystroke;
+                let chord = keystroke.modifiers.platform || keystroke.modifiers.control;
+                if chord && keystroke.key == "k" {
+                    cx.stop_propagation();
+                    app.toggle_command_palette(window, cx);
+                } else if app.palette_open {
+                    match keystroke.key.as_str() {
+                        "backspace" => {
+                            cx.stop_propagation();
+                            app.palette_backspace();
+                            cx.notify();
+                        }
+                        "space" => {
+                            cx.stop_propagation();
+                            app.palette_type(" ");
+                            cx.notify();
+                        }
+                        key if key.chars().count() == 1
+                            && !keystroke.modifiers.platform
+                            && !keystroke.modifiers.control
+                            && !keystroke.modifiers.alt =>
+                        {
+                            cx.stop_propagation();
+                            let text = if keystroke.modifiers.shift {
+                                key.to_uppercase()
+                            } else {
+                                key.to_owned()
+                            };
+                            app.palette_type(&text);
+                            cx.notify();
+                        }
+                        _ => {}
+                    }
+                }
+            }))
             .when(self.sidebar_visible, |el| el.child(self.render_sidebar(cx)))
             .child(div().flex_1().min_w_0().min_h_0().child(body))
+            .when(self.palette_open, |el| {
+                el.child(self.render_command_palette(cx))
+            })
     }
 
     fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1495,6 +1534,13 @@ impl SpinoramaApp {
                 matches!(self.page, Page::Speaker | Page::SpeakerInfo),
                 |el| el.children(self.speaker_link_button(compact_plot_toolbar, cx)),
             )
+            .child(Self::plot_control_action(
+                "command-palette-open",
+                Button::new("command-palette-open", "\u{2318}K").size(ButtonSize::Sm),
+                "Command palette",
+                cx,
+                |app, window, cx| app.toggle_command_palette(window, cx),
+            ))
             .children(self.display_panel_button(cx))
             .when(
                 self.page == Page::Compare && self.compare.expanded && !self.compare.saved_panel,
