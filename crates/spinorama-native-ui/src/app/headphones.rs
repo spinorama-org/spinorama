@@ -712,8 +712,30 @@ impl SpinoramaApp {
         let results = search.rows(catalog);
         let error = results.as_ref().err().copied();
         let share = search.share_url(list).filter(|_| error.is_none());
+        let results = results.unwrap_or_default();
+        // Website-style ranking table data (headphone_scores columns).
+        let ranking_rows: Vec<_> = if ranking {
+            results
+                .iter()
+                .map(|(name, headphone)| {
+                    let number = |value: Option<f64>| {
+                        value.map_or_else(|| "—".to_string(), |v| format!("{v:.1}"))
+                    };
+                    (
+                        name.to_string(),
+                        Facet::Category.display(&headphone.shape),
+                        number(headphone.score),
+                        number(headphone.score_eq),
+                        headphone
+                            .price()
+                            .map_or_else(|| "?".into(), |p| format!("{p:.0}")),
+                    )
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         let rows: Vec<_> = results
-            .unwrap_or_default()
             .into_iter()
             .enumerate()
             .map(|(index, (name, headphone))| {
@@ -1012,63 +1034,144 @@ impl SpinoramaApp {
                             )
                         });
                 };
-                let el = el.child(
-                    uniform_list("headphone-results", page_count, move |range, _, cx| {
-                        range
-                            .map(|index| {
-                                let (name, label, summary) = page_rows[index].clone();
-                                let app = app.clone();
-                                let open = move |window: &mut Window, cx: &mut App| {
-                                    dismiss_text_input(window, cx);
-                                    let _ = app.update(cx, |app, cx| {
-                                        app.open_headphone(name.clone(), cx);
-                                    });
-                                };
-                                product_result_row(
-                                    "headphone-result",
-                                    index + index_offset,
-                                    label,
-                                    summary,
-                                    cx,
-                                    open,
-                                )
-                            })
-                            .collect()
+                let entity = cx.entity().downgrade();
+                let open_entity = entity.clone();
+                let page_slice: Vec<_> = ranking_rows
+                    .iter()
+                    .skip(index_offset)
+                    .take(HEADPHONE_PAGE_SIZE)
+                    .cloned()
+                    .collect();
+                let sort_state = {
+                    let column = match search.sort {
+                        Sort::Brand => Some("brand"),
+                        Sort::Price => Some("price"),
+                        Sort::Score => Some("score"),
+                        Sort::ScoreEq => Some("eq"),
+                        Sort::Recent => None,
+                    };
+                    column.map(|column_id| {
+                        let direction = match (search.sort, search.reverse) {
+                            (Sort::Brand, false) | (_, true) => {
+                                gpui_ui_kit::table::SortDirection::Ascending
+                            }
+                            _ => gpui_ui_kit::table::SortDirection::Descending,
+                        };
+                        gpui_ui_kit::table::SortState {
+                            column_id: column_id.into(),
+                            direction,
+                        }
                     })
-                    .track_scroll(&search.scroll)
-                    .flex_1()
-                    .min_h_0(),
-                );
-                if total_pages > 1 {
-                    let app = cx.entity().clone();
-                    el.child(
-                        div()
-                            .id("headphone-pagination-area")
-                            .debug_selector(|| "headphone-pagination".into())
-                            .flex()
-                            .justify_center()
-                            .child(
-                                gpui_ui_kit::Pagination::new("headphone-pagination")
-                                    .page(page)
-                                    .total_pages(total_pages)
-                                    .siblings(1)
-                                    .size(gpui_ui_kit::PaginationSize::Sm)
-                                    .aria_label("Headphone pages")
-                                    .on_change(move |next, _, cx| {
-                                        app.update(cx, |app, cx| {
-                                            let search = app.headphone_search_mut();
-                                            search.page = next;
-                                            search
-                                                .scroll
-                                                .scroll_to_item_strict(0, ScrollStrategy::Top);
-                                            cx.notify();
-                                        });
-                                    }),
-                            ),
+                };
+                let mut table = gpui_ui_kit::Table::new("headphone-results", page_slice)
+                    .aria_label("Headphone ranking")
+                    .column(
+                        gpui_ui_kit::table::Column::new("rank", "#")
+                            .width(px(44.0))
+                            .cell_render(move |_, index, _, _| {
+                                format!("{}", index_offset + index + 1)
+                            }),
                     )
-                } else {
-                    el
+                    .column(
+                        gpui_ui_kit::table::Column::new("brand", "Name")
+                            .min_width(px(180.0))
+                            .cell_render(move |row: &(String, String, String, String, String), index, _, _| {
+                                let global = index_offset + index;
+                                let name = row.0.clone();
+                                let open = open_entity.clone();
+                                div()
+                                    .id(gpui::ElementId::NamedInteger(
+                                        "headphone-result-cell".into(),
+                                        global as u64,
+                                    ))
+                                    .debug_selector(move || {
+                                        format!("headphone-result-{global}")
+                                    })
+                                    .child(
+                                        Button::new(
+                                            gpui::ElementId::NamedInteger(
+                                                "headphone-result".into(),
+                                                global as u64,
+                                            ),
+                                            row.0.clone(),
+                                        )
+                                        .variant(ButtonVariant::Ghost)
+                                        .full_width(true)
+                                        .on_click(move |_, cx| {
+                                            let _ = open.update(cx, |app, cx| {
+                                                app.open_headphone(name.clone(), cx);
+                                            });
+                                        }),
+                                    )
+                                    .into_any_element()
+                            }),
+                    )
+                    .column(
+                        gpui_ui_kit::table::Column::new("shape", "Shape")
+                            .width(px(110.0))
+                            .cell_render(|row: &(String, String, String, String, String), _, _, _| row.1.clone()),
+                    )
+                    .column(
+                        gpui_ui_kit::table::Column::new("score", "Score")
+                            .width(px(64.0))
+                            .cell_render(|row: &(String, String, String, String, String), _, _, _| row.2.clone()),
+                    )
+                    .column(
+                        gpui_ui_kit::table::Column::new("eq", "w/EQ")
+                            .width(px(64.0))
+                            .cell_render(|row: &(String, String, String, String, String), _, _, _| row.3.clone()),
+                    )
+                    .column(
+                        gpui_ui_kit::table::Column::new("price", "Price")
+                            .width(px(72.0))
+                            .cell_render(|row: &(String, String, String, String, String), _, _, _| row.4.clone()),
+                    )
+                    .pagination(gpui_ui_kit::table::PaginationState {
+                        current_page: page - 1,
+                        page_size: HEADPHONE_PAGE_SIZE,
+                        total_items: count,
+                    })
+                    .on_page_change(cx.listener(|app, next: &usize, _window, cx| {
+                        app.headphone_search_mut().page = next + 1;
+                        cx.notify();
+                    }))
+                    .on_sort(cx.listener(
+                        |app, state: &gpui_ui_kit::table::SortState, _window, cx| {
+                            let sort = match state.column_id.as_ref() {
+                                "brand" => Sort::Brand,
+                                "price" => Sort::Price,
+                                "score" => Sort::Score,
+                                "eq" => Sort::ScoreEq,
+                                _ => return,
+                            };
+                            let search = app.headphone_search_mut();
+                            search.sort = sort;
+                            search.reverse = match sort {
+                                Sort::Brand => {
+                                    state.direction == gpui_ui_kit::table::SortDirection::Descending
+                                }
+                                _ => state.direction == gpui_ui_kit::table::SortDirection::Ascending,
+                            };
+                            search.reset_scroll();
+                            cx.notify();
+                        },
+                    ));
+                if let Some(sort_state) = sort_state {
+                    table = table.sort(sort_state);
                 }
+                let _ = entity;
+                el.child(
+                    div()
+                        .id("headphone-pagination-area")
+                        .debug_selector(|| "headphone-pagination".into())
+                        .flex_1()
+                        .min_h_0()
+                        .border_1()
+                        .border_color(theme.border)
+                        .rounded_md()
+                        .overflow_hidden()
+                        .child(table),
+                )
             })
     }
 
@@ -2001,7 +2104,7 @@ mod tests {
             cx.run_until_parked();
         };
         assert!(cx.debug_bounds("headphone-result-0").is_some());
-        assert!(cx.debug_bounds("headphone-result-0").unwrap().size.width > px(320.0));
+        assert!(cx.debug_bounds("headphone-pagination").unwrap().size.width > px(320.0));
         assert!(cx.debug_bounds("headphone-result-1").is_none());
         if std::env::var("GPUI_A11Y_ACTIVE").as_deref() == Ok("1") {
             let tree = window
@@ -2061,12 +2164,8 @@ mod tests {
         let mut phone = VisualTestContext::from_window(window.into(), cx);
         phone.run_until_parked();
         let first = phone.debug_bounds("headphone-result-0").unwrap();
-        phone.simulate_event(gpui::ScrollWheelEvent {
-            position: first.center(),
-            delta: gpui::ScrollDelta::Pixels(point(px(0.0), px(-584.0))),
-            ..Default::default()
-        });
-        phone.run_until_parked();
+        // The ranking table paginates (20 per page), so row 9 is on
+        // the first page without scrolling.
         let scrolled = phone.debug_bounds("headphone-result-9").unwrap();
         assert!(scrolled.top() >= first.top() && scrolled.bottom() < px(700.0));
 

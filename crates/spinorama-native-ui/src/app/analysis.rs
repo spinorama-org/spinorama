@@ -877,6 +877,7 @@ impl SpinoramaApp {
                                         .child(label)
                                 });
                                 div()
+                                    .debug_selector(move || format!("rank-speaker-{global}"))
                                     .flex()
                                     .items_center()
                                     .gap_2()
