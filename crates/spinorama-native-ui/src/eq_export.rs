@@ -92,6 +92,47 @@ pub(crate) fn export_text(
     }
 }
 
+/// Saves generated binary content (PDF reports) through the desktop
+/// save dialog; the mobile share flow is text-only.
+pub(crate) fn export_bytes(
+    cx: &App,
+    suggested_name: String,
+    contents: Vec<u8>,
+    saved_message: &'static str,
+) -> Task<Result<Option<&'static str>, String>> {
+    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+    {
+        let home = std::env::home_dir().unwrap_or_else(|| ".".into());
+        let downloads = home.join("Downloads");
+        let directory = if downloads.is_dir() {
+            &downloads
+        } else {
+            &home
+        };
+        let destination = cx.prompt_for_new_path(directory, Some(&suggested_name));
+        let executor = cx.background_executor().clone();
+        cx.spawn(async move |_| {
+            let Some(path) = destination
+                .await
+                .map_err(|error| error.to_string())?
+                .map_err(|error| error.to_string())?
+            else {
+                return Ok(None);
+            };
+            executor
+                .spawn(async move { crate::preferences::replace_file(&path, &contents) })
+                .await
+                .map_err(|error| error.to_string())?;
+            Ok(Some(saved_message))
+        })
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+    {
+        let _ = (cx, suggested_name, contents, saved_message);
+        Task::ready(Err("PDF export needs the desktop save dialog.".into()))
+    }
+}
+
 fn filename(url: &str) -> String {
     url.rsplit_once('/')
         .and_then(|(_, last)| urlencoding::decode(last).ok())

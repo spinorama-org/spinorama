@@ -431,6 +431,18 @@ impl SpinoramaApp {
                             ),
                         ),
                 )
+                .child(
+                    div()
+                        .id("export-data-pdf-area")
+                        .debug_selector(|| "export-data-pdf".into())
+                        .child(
+                            Button::new("export-data-pdf-button", "Export PDF").on_click_event(
+                                cx.listener(|app, _, window, cx| {
+                                    app.export_pdf_report(window, cx);
+                                }),
+                            ),
+                        ),
+                )
                 .when_some(status, |el, status| el.child(div().text_sm().child(status)))
             })
     }

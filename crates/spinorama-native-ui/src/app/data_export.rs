@@ -128,6 +128,35 @@ impl SpinoramaApp {
         self.directivity_data.is_some()
     }
 
+    pub(super) fn export_pdf_report(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((title, series)) = self.current_curve_series() else {
+            return;
+        };
+        let points: usize = series.iter().map(|curve| curve.x.len()).sum();
+        let facts = vec![
+            ("Curves".to_owned(), series.len().to_string()),
+            ("Samples".to_owned(), points.to_string()),
+            ("Range".to_owned(), "20 Hz - 20 kHz".to_owned()),
+        ];
+        let contents = crate::pdf_report::measurement_report(&title, &facts, &series);
+        let filename = format!("{}.pdf", file_stem(&title));
+        let task = crate::eq_export::export_bytes(cx, filename, contents, "PDF report saved.");
+        cx.spawn_in(window, async move |app, cx| {
+            let status = match task.await {
+                Ok(Some(message)) => Some(message.to_owned()),
+                Ok(None) => None,
+                Err(error) => Some(format!("Could not export PDF. {error}")),
+            };
+            if let Some(status) = status {
+                let _ = app.update(cx, |app, cx| {
+                    app.data_export_status = Some(status);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
     pub(super) fn export_current_data(
         &mut self,
         format: DataFormat,
@@ -157,5 +186,56 @@ impl SpinoramaApp {
             }
         })
         .detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::navigation::Page;
+    use super::super::spinorama_app::SpinoramaApp;
+    use crate::api::Curve;
+    use crate::types::PlotSection;
+    use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext, px, size};
+
+    #[gpui::test]
+    async fn export_pdf_writes_a_report_file(cx: &mut TestAppContext) {
+        cx.set_global(gpui_ui_kit::theme::ThemeState::new());
+        cx.set_global(gpui_design::DesignSystemState::new());
+        let directory = tempfile::tempdir().unwrap();
+        let destination = directory.path().join("report.pdf");
+        let window = cx.add_window(|_, cx| {
+            let mut app = SpinoramaApp::new_offline(cx);
+            app.page = Page::Speaker;
+            app.selected_speaker = Some("KEF R3".into());
+            app.selected_version = Some("asr".into());
+            app.current_section = PlotSection::CEA2034;
+            app.cea2034_curves.insert(
+                "On Axis".into(),
+                Curve {
+                    freq: ndarray::arr1(&[20.0, 100.0, 1_000.0, 20_000.0]),
+                    spl: ndarray::arr1(&[70.0, 85.0, 86.0, 80.0]),
+                },
+            );
+            app
+        });
+        cx.simulate_window_resize(window.into(), size(px(1200.0), px(900.0)));
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        cx.run_until_parked();
+        let at = cx
+            .debug_bounds("export-data-pdf")
+            .expect("pdf export button")
+            .center();
+        cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+        assert!(cx.did_prompt_for_new_path());
+        cx.simulate_new_path_selection(|_| Some(destination.clone()));
+        cx.run_until_parked();
+        let written = std::fs::read(&destination).expect("report written");
+        assert!(written.starts_with(b"%PDF-1.4"), "pdf header");
+        assert!(
+            String::from_utf8_lossy(&written).contains("KEF R3 asr CEA2034"),
+            "report title"
+        );
     }
 }
