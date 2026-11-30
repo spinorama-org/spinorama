@@ -11,10 +11,6 @@ socket=/home/spin/run/api-proxy/api.sock
 getent group spinorama-proxy >/dev/null
 cp -a /etc/nginx "$candidate"
 for file in "${nginx_files[@]:1}"; do install -m 644 "conf/etc/nginx/$file" "$candidate/$file"; done
-if [[ ! -e $candidate/snippets/spinorama-banned.conf ]]; then
-    nginx_files+=(snippets/spinorama-banned.conf)
-    install -m 644 conf/etc/nginx/snippets/spinorama-banned.conf "$candidate/snippets/"
-fi
 # Preserve the VPS's certificates, module set and unrelated virtual hosts.
 python3 - "$candidate/nginx.conf" <<'PY'
 from pathlib import Path
@@ -61,15 +57,15 @@ install -o spin -g spin -m 755 scripts/spinorama-api-start.sh "$launch"
 nginx -t
 supervisorctl restart spinorama-api
 for i in {1..20}; do
-    if curl -fsS --unix-socket "$socket" http://localhost/demo/v1/speakers >/dev/null 2>&1; then break; fi
+    if curl -fsS --unix-socket "$socket" http://localhost/v1/speakers >/dev/null 2>&1; then break; fi
     sleep 1
 done
-curl -fsS --unix-socket "$socket" http://localhost/demo/v1/speakers >/dev/null
+curl -fsS --unix-socket "$socket" http://localhost/v1/speakers >/dev/null
 test "$(stat -c '%G:%a' "$socket")" = spinorama-proxy:660
 systemctl reload nginx
 # Wait for new workers to handle fresh TLS connections.
 for i in {1..15}; do
-    if curl -fsS --resolve api.spinorama.org:443:127.0.0.1 https://api.spinorama.org/demo/v1/speakers >/dev/null; then
+    if curl -fsS --resolve api.spinorama.org:443:127.0.0.1 https://api.spinorama.org/v1/speakers >/dev/null; then
         echo 'Production API reachable through nginx.'
         exit 0
     fi

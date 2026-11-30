@@ -1,16 +1,31 @@
-use super::super::render::freq_spl_plot_margins;
-use super::super::types::{
-    ChartId, Colormap, ContourRenderMode, DirectivityPlane, LoadState, PlotSection,
-};
+use super::super::types::{ChartId, ContourRenderMode, DirectivityPlane, LoadState, PlotSection};
+use super::analysis::Analysis;
+use super::catalogs::CatalogFreshness;
+use super::compare::Compare;
+use super::contour_views::ContourInspection;
+use super::directivity_controls::{OrbitFit, OrbitTouches};
+use super::equalizer::Equalizer;
+use super::frequency_interaction::FrequencyInspection;
+use super::gallery::Gallery;
+use super::headphones::Headphones;
+use super::link_screen::Links;
+use super::navigation::{Page, SpeakerListState};
+use super::picture_viewer::PictureViewer;
+use super::published_picture::PublishedPicture;
+use super::settings::Settings;
+use super::similar::Similar;
+#[cfg(all(target_os = "macos", feature = "capture-bench"))]
+#[path = "visual_fixture.rs"]
+mod visual_fixture;
 use crate::api::Runtime;
-use crate::api::{
-    ContourPlotData, extract_cea2034_curves_original, fetch_available_speakers, fetch_contour_data,
-    fetch_directivity_data, fetch_measurement_plot_data, is_auth_error, measurement_image_url,
-    parse_plot,
-};
-use crate::api::{Curve, DirectivityData};
-use crate::auth::{ApiKey, delete_api_key, load_api_key, mask_key, save_api_key};
+use crate::api::{AngularPlot, Curve, DirectivityData};
+use crate::api::{ContourPlotData, SpeakerPlots, extract_cea2034_curves_original, parse_plot};
+use crate::catalog::{Catalog, MeasurementRef};
+use crate::preferences::LocalState;
+use crate::preferences::PlotOverrides;
+use crate::published_catalog::CatalogManifest;
 use crate::render::{
+    frequency_band_key_height, interactive_frequency_axis_height, legend::LegendLayout,
     render_generic_bars, render_generic_freq_chart, render_generic_polar, render_generic_subplots,
 };
 use crate::types::{GRAPH_CATALOG, GraphDef, GraphRenderer, PlotData};
@@ -32,6 +47,58 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
+/// Chooses which content must render to finish a mobile startup measurement.
+#[cfg(any(target_os = "android", target_os = "ios"))]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum MobileStartupTarget {
+    /// Speaker search with at least one result.
+    Browse,
+    /// An interactive CEA2034 chart opened by a timing link.
+    Cea2034,
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+impl MobileStartupTarget {
+    /// Decodes the startup target passed by the platform host.
+    pub fn from_host(code: i32) -> Option<Self> {
+        match code {
+            1 => Some(Self::Browse),
+            2 => Some(Self::Cea2034),
+            _ => None,
+        }
+    }
+}
+
+/// Identifies the content rendered for the mobile startup measurement.
+#[cfg(any(target_os = "android", target_os = "ios"))]
+#[derive(Clone, Copy)]
+pub enum MobileStartupFrame {
+    /// Browse loaded current speaker results.
+    Browse,
+    /// Browse opened a saved speaker catalog.
+    CachedBrowse,
+    /// The chart used an API response.
+    LiveCea2034,
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+impl MobileStartupFrame {
+    /// Gives both platform timelines the same content and source label.
+    pub fn label(self) -> &'static std::ffi::CStr {
+        match self {
+            Self::Browse => c"browse-current",
+            Self::CachedBrowse => c"browse-cached",
+            Self::LiveCea2034 => c"cea2034-live",
+        }
+    }
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+struct MobileStartup {
+    target: MobileStartupTarget,
+    report: Box<dyn FnOnce(MobileStartupFrame)>,
+}
+
 /// Cache key for solved CEA annotations: SPL domain, DI domain,
 /// hidden curves, and curve colours.
 pub(super) type CeaAnnotationKey = (
@@ -48,44 +115,65 @@ pub(super) struct CeaAnnotationCache {
     pub(super) annotations: Vec<crate::types::Annotation>,
 }
 
-/// Expensive marching-squares output retained independently from GPUI element
-/// construction. Elements are rebuilt on ordinary invalidations; contour
-/// geometry only changes when the fetched data or selected render mode does.
+/// Resampled contour grid shared by inline and published plots.
 #[derive(Clone)]
 pub(super) struct ContourGeometryCache {
     pub(super) data_revision: u64,
     pub(super) mode: ContourRenderMode,
-    pub(super) contours: Option<Vec<d3rs::contour::Contour>>,
-    pub(super) bands: Option<Vec<d3rs::contour::ContourBand>>,
     pub(super) heatmap: Option<d3rs::shape::HeatmapData>,
 }
 
-/// Whether the API-key popup may appear in this host context.
-///
-/// The key is only for the spinorama demo. Native runs of this binary
-/// are that demo. On wasm, the hosting page declares itself via
-/// `data-demo="spinorama"` (see `index.html`); other demos declare a
-/// different demo, and gallery captures pass `qa=1` — neither may be
-/// blocked by the spinorama popup.
-pub fn key_popup_allowed_here() -> bool {
-    #[cfg(target_family = "wasm")]
-    {
-        if gpui_miniapp::web_query_param("qa").as_deref() == Some("1") {
-            return false;
+#[derive(Clone, Copy)]
+enum SpeakerPlotKind {
+    Cea2034,
+    Directivity(DirectivityPlane),
+    Contour,
+}
+
+impl SpeakerPlotKind {
+    fn for_section(section: PlotSection, polar_plane: DirectivityPlane) -> Self {
+        match section {
+            PlotSection::HorizontalSPL | PlotSection::SurfaceSphere => {
+                Self::Directivity(DirectivityPlane::Horizontal)
+            }
+            PlotSection::VerticalSPL => Self::Directivity(DirectivityPlane::Vertical),
+            PlotSection::PolarDirectivity => Self::Directivity(polar_plane),
+            PlotSection::Contour | PlotSection::Surface3D | PlotSection::PolarContour => {
+                Self::Contour
+            }
+            _ => Self::Cea2034,
         }
-        if let Some(demo) = web_sys::window()
-            .and_then(|w| w.document())
-            .and_then(|d| d.document_element())
-            .and_then(|el| el.get_attribute("data-demo"))
-        {
-            return demo == "spinorama";
+    }
+
+    async fn load(
+        self,
+        request: SpeakerPlots<'_>,
+        cea_measurement: &str,
+    ) -> Result<LoadedSpeakerPlot, String> {
+        match self {
+            Self::Cea2034 => {
+                let plot = request.measurement(cea_measurement).await?;
+                Ok(LoadedSpeakerPlot::Cea2034(
+                    extract_cea2034_curves_original(&plot, cea_measurement)?,
+                    Box::new(parse_plot(&plot)?),
+                ))
+            }
+            Self::Directivity(plane) => request
+                .directivity(plane)
+                .await
+                .map(|plot| LoadedSpeakerPlot::Directivity(plane, plot)),
+            Self::Contour => request
+                .contour("SPL Horizontal Contour")
+                .await
+                .map(LoadedSpeakerPlot::Contour),
         }
-        true
     }
-    #[cfg(not(target_family = "wasm"))]
-    {
-        std::env::var_os("SPINORAMA_NO_KEY_POPUP").is_none()
-    }
+}
+
+enum LoadedSpeakerPlot {
+    Cea2034(HashMap<String, Curve>, Box<PlotData>),
+    Directivity(DirectivityPlane, AngularPlot),
+    Contour(ContourPlotData),
 }
 
 /// Main application state
@@ -107,11 +195,45 @@ pub struct SpinoramaApp {
     pub cea_plot: Option<PlotData>,
     pub(super) cea_annotation_cache: Rc<RefCell<Option<CeaAnnotationCache>>>,
     pub directivity_data: Option<DirectivityData>,
+    pub(super) directivity_unmeasured: [Vec<(f64, f64)>; 2],
     pub contour_data: Option<ContourPlotData>,
     pub(super) contour_data_revision: u64,
     pub(super) contour_geometry_cache: Rc<RefCell<Option<ContourGeometryCache>>>,
+    pub(super) contour_inspection: ContourInspection,
     pub data_load_state: LoadState,
+    directivity_load_state: [LoadState; 2],
+    contour_load_state: LoadState,
+    speaker_plot_tasks: Vec<Task<()>>,
     // UI state
+    pub(super) page: Page,
+    /// Last applied screen-capture protection state (restricted
+    /// measurement on screen); see `crate::secure_window`.
+    capture_protected: bool,
+    /// Shell language (miniapp i18n), persisted in preferences.
+    pub(super) language: gpui_ui_kit::i18n::Language,
+    pub(super) links: Links,
+    safe_area: fn() -> Edges<Pixels>,
+    pub(super) online_requests: bool,
+    pub(super) browse: SpeakerListState,
+    pub(super) gallery: Gallery,
+    pub(super) plot_back: Page,
+    pub(super) compare: Compare,
+    pub(super) similar: Similar,
+    pub(super) analysis: Analysis,
+    pub(super) eq: Equalizer,
+    pub(super) headphones: Headphones,
+    pub(super) local_state: LocalState,
+    pub(super) settings: Settings,
+    pub(super) catalog: Option<Catalog>,
+    pub(super) catalog_load: LoadState,
+    pub(super) catalog_freshness: CatalogFreshness,
+    pub(super) catalog_refreshing: bool,
+    pub(super) catalog_revision: Option<CatalogManifest>,
+    pub(super) catalog_cache_checked: bool,
+    pub(super) speaker_back: Page,
+    published_measurement: Option<MeasurementRef>,
+    pub(super) published_picture: PublishedPicture,
+    pub(super) picture_viewer: Option<PictureViewer>,
     pub current_section: PlotSection,
     pub speaker_dropdown_open: bool,
     pub version_dropdown_open: bool,
@@ -122,7 +244,6 @@ pub struct SpinoramaApp {
     pub contour_mode_spl: ContourRenderMode,
     pub contour_mode_directivity: ContourRenderMode,
     // Colormap selection for contour plots
-    pub contour_colormap: Colormap,
     // Zoom state for frequency/SPL plots (CEA2034, horizontal/vertical SPL)
     pub freq_spl_zoom: ZoomState,
     pub freq_spl_brush: BrushState,
@@ -134,13 +255,7 @@ pub struct SpinoramaApp {
     pub directivity_contour_zoom: ZoomState,
     #[allow(dead_code)]
     pub directivity_contour_brush: BrushState,
-    // Track which chart is currently being brushed (for event handling)
-    pub active_brush_chart: Option<ChartId>,
-    // Chart bounds for mouse position calculation (window-relative)
-    // These are shared via Rc<RefCell> to allow capture in closures
-    pub freq_spl_chart_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
-    pub spl_contour_chart_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
-    pub directivity_contour_chart_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+    pub(super) frequency_inspection: FrequencyInspection,
 
     // Polar directivity plot state
     pub polar_selected_frequencies: Vec<f64>,
@@ -150,10 +265,16 @@ pub struct SpinoramaApp {
     pub surface_rotation_azimuth: f32,
     pub surface_rotation_elevation: f32,
     pub surface_state: Rc<RefCell<Surface3DState>>,
+    pub(super) sphere_state: Rc<RefCell<Surface3DState>>,
+    pub(super) surface_fit: OrbitFit,
+    pub(super) sphere_fit: OrbitFit,
+    pub(super) directivity_focus: FocusHandle,
+    pub(super) camera_controls_open: bool,
+    pub(super) orbit_touches: OrbitTouches,
     pub(super) surface_element: Option<d3rs::gpu3d::Surface3DElement>,
     pub(super) sphere_element: Option<d3rs::gpu3d::Surface3DElement>,
     pub(super) surface_data_revision: u64,
-    pub(super) sphere_data_revision: Option<(u64, usize)>,
+    pub(super) sphere_data_revision: Option<(u64, u64, bool)>,
     pub surface_wireframe: bool,
     pub surface_isolines: bool,
     pub surface_opacity: f32,
@@ -168,32 +289,36 @@ pub struct SpinoramaApp {
     // Layout: available content dimensions (updated each render)
     pub content_width: f32,
     pub content_height: f32,
+    pub(super) sidebar_visible: bool,
 
     // Static image generation (headless capture): render only the chart
     // content, optionally with external title, trace colors and DI domain
     // taken from the source Plotly payload.
-    // API-key gate: key held in memory, persisted only in the OS
-    // credential store (native) — never on wasm.
-    pub api_key: Option<ApiKey>,
-    pub key_focus: FocusHandle,
-    pub key_show_plain: bool,
-    pub show_key_popup: bool,
-    pub key_input: String,
-    pub key_error: Option<String>,
-    /// Picture mode: no key, only the public PNG result is shown.
+    /// Display a published graph when the interactive measurement is unavailable.
     pub picture_mode: bool,
-    /// Demo mode: no key, interactive JSON data from the 10-speaker demo
-    /// API at `https://api.spinorama.org/demo/v1`.
-    pub use_demo_api: bool,
+    speaker_revision: u64,
     // Generic graph (all spinorama.org plots) state
     pub generic_plot: Option<PlotData>,
+    pub(super) generic_contour: Option<ContourPlotData>,
     pub generic_load_state: LoadState,
+    pub(super) generic_load_task: Option<Task<()>>,
     pub selected_graph_index: usize,
     pub graph_dropdown_open: bool,
+    speaker_saved_images: Option<(MeasurementRef, Vec<usize>)>,
+    speaker_saved_images_check: Option<Task<()>>,
     pub hidden_generic_traces: HashSet<String>,
-    /// Website-style graph display options (options bar under the header).
+    /// Defaults shared across chart families.
     pub graph_options: crate::types::GraphDisplayOptions,
+    pub(super) view_display: PlotOverrides,
     pub options_menu_open: Option<crate::types::OptionMenu>,
+    /// Keyboard highlight of the one open toolkit Select menu.
+    pub(super) menu_highlight: Option<usize>,
+    pub(super) display_open: bool,
+    pub(super) display_curves_open: bool,
+    pub(super) curves_focus: FocusHandle,
+    pub(super) curves_scroll: ScrollHandle,
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    mobile_startup: Option<MobileStartup>,
 
     pub chart_only: bool,
     pub title_override: Option<String>,
@@ -216,10 +341,15 @@ impl SpinoramaApp {
         header_height: f32,
         options_height: f32,
     ) -> (f32, f32, f32, f32, f32, f32) {
+        let content_min = if self.page == Page::Plot && !self.chart_only {
+            0.0
+        } else {
+            300.0
+        };
         let root_children: &[LayoutNode<'_>] = &[
             SlotNode::new("header", Sizing::Fixed(header_height)).into_node(),
             SlotNode::new("options", Sizing::Fixed(options_height)).into_node(),
-            SlotNode::new("content", Sizing::flex(300.0)).into_node(),
+            SlotNode::new("content", Sizing::flex(content_min)).into_node(),
         ];
         let root = ContainerNode::new("root", Axis::Vertical, Sizing::flex(0.0), root_children)
             .into_node();
@@ -242,36 +372,64 @@ impl SpinoramaApp {
     /// Clamped to [0.7, 1.2] so text stays readable at small sizes
     /// and doesn't get oversized on large displays.
     pub(super) fn font_scale(&self) -> f32 {
-        (self.content_width / 800.0).clamp(0.7, 1.2)
+        (self.content_width / 800.0).clamp(0.7, 1.2) * self.speaker_display().text_size.scale()
+    }
+
+    pub(super) fn freq_spl_text_scale(&self, chart_width: f32) -> f32 {
+        let scale = self.speaker_display().text_size.scale();
+        if self.chart_only {
+            return scale;
+        }
+        // Keep the 800 px reference label size legible on handsets.
+        scale / (chart_width / 800.0).clamp(0.7, 1.0)
     }
 
     pub fn new(cx: &mut Context<Self>) -> Self {
-        let mut app = Self::new_offline(cx);
+        Self::new_with_preferences_directory(None, cx)
+    }
+
+    /// Starts the viewer with the host's application settings directory.
+    pub fn new_with_preferences_directory(
+        directory: Option<&std::path::Path>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut app = Self::with_local_state(LocalState::open(directory), cx);
         let offline = std::env::var_os("SPINORAMA_OFFLINE").is_some();
-        if offline {
-            return app;
+        #[cfg(not(target_family = "wasm"))]
+        {
+            app.page = Page::Browse;
+            app.listen_for_website_urls(cx);
         }
-        // `?demo=1` / `SPINORAMA_USE_DEMO=1` starts in demo mode (no key,
-        // 10 speakers, full interactive charts).
-        if crate::api::demo_api_requested() {
-            app.enter_demo_mode(cx);
-            return app;
-        }
-        // Saved key (OS credential store / env) skips the popup; the
-        // popup is shown again only when that key is rejected (401/403).
-        app.api_key = load_api_key();
-        if app.api_key.is_some() {
-            app.load_speakers(cx);
-        } else if key_popup_allowed_here() {
-            app.show_key_popup = true;
-        } else {
-            // The key is only for the spinorama demo: embedded, gallery
-            // (qa=1), or other-demo contexts never show the popup and go
-            // straight to the public picture.
-            app.picture_mode = true;
-            app.load_speakers(cx);
-        }
+        app.online_requests = !offline;
+        #[cfg(not(target_family = "wasm"))]
+        app.load_catalog(cx);
+        #[cfg(target_family = "wasm")]
+        app.load_speakers(cx);
+        #[cfg(target_os = "macos")]
+        app.restore_macos_plot_options(cx);
         app
+    }
+
+    #[cfg(target_os = "macos")]
+    fn restore_macos_plot_options(&self, cx: &mut Context<Self>) {
+        let needs_options = self.local_state.values().graph_options.is_none();
+        let background = cx.background_executor().clone();
+        cx.spawn(async move |app, cx| {
+            if needs_options
+                && let Some(options) = background
+                    .spawn(async { crate::types::graph_options::load_stored_graph_options() })
+                    .await
+            {
+                let _ = app.update(cx, |this, cx| {
+                    this.update_plot_preferences(|preferences| {
+                        preferences.graph_options.get_or_insert(options);
+                        Ok(())
+                    });
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
     }
 
     /// The catalog graph currently selected in the generic sections.
@@ -282,7 +440,7 @@ impl SpinoramaApp {
     /// Measurement name whose public PNG is shown in picture mode.
     pub fn picture_measurement(&self) -> &'static str {
         if self.is_generic_section() {
-            self.current_graph().measurement
+            self.current_graph().picture_measurement()
         } else {
             match self.current_section {
                 PlotSection::CEA2034 => "CEA2034",
@@ -305,150 +463,26 @@ impl SpinoramaApp {
         )
     }
 
-    fn api_key_string(&self) -> Option<String> {
-        if self.use_demo_api {
-            return None;
-        }
-        self.api_key.as_ref().map(|k| k.as_str().to_string())
-    }
-
-    /// Handles a 401/403: drops the rejected key and reopens the popup.
-    pub(super) fn handle_auth_error(&mut self, cx: &mut Context<Self>) {
-        self.api_key = None;
-        let _ = delete_api_key();
-        self.key_error =
-            Some("That API key was rejected. Enter a valid key or use Demo mode.".into());
-        self.show_key_popup = true;
-        self.picture_mode = false;
-        self.use_demo_api = false;
-        cx.notify();
-    }
-
-    /// Validates and stores a key entered in the popup, then loads data.
-    pub fn submit_api_key(&mut self, cx: &mut Context<Self>) {
-        let Some(key) = ApiKey::new(self.key_input.clone()) else {
-            self.key_error = Some("Enter an API key or use Demo mode.".into());
-            cx.notify();
-            return;
-        };
-        if let Err(e) = save_api_key(&key) {
-            self.key_error = Some(e);
-            cx.notify();
-            return;
-        }
-        self.api_key = Some(key);
-        self.key_input.clear();
-        self.key_error = None;
-        self.show_key_popup = false;
-        self.picture_mode = false;
-        self.use_demo_api = false;
-        self.load_speakers(cx);
-        cx.notify();
-    }
-
-    /// Enters demo mode: 10 speakers, interactive JSON data, no key.
-    pub fn enter_demo_mode(&mut self, cx: &mut Context<Self>) {
-        self.use_demo_api = true;
-        self.api_key = None;
-        self.show_key_popup = false;
-        self.key_error = None;
-        self.key_input.clear();
-        self.picture_mode = false;
-        self.cea2034_curves.clear();
-        self.cea_plot = None;
-        self.cea_annotation_cache.borrow_mut().take();
-        self.directivity_data = None;
-        self.contour_data = None;
-        self.generic_plot = None;
-        self.data_load_state = LoadState::Idle;
-        self.load_speakers(cx);
-        cx.notify();
-    }
-
-    /// Leaves demo mode and reopens the key popup to choose full/picture.
-    pub fn exit_demo_mode(&mut self, cx: &mut Context<Self>) {
-        self.use_demo_api = false;
-        self.show_key_popup = true;
-        self.picture_mode = false;
-        self.cea2034_curves.clear();
-        self.cea_plot = None;
-        self.cea_annotation_cache.borrow_mut().take();
-        self.directivity_data = None;
-        self.contour_data = None;
-        self.generic_plot = None;
-        self.data_load_state = LoadState::Idle;
-        self.speakers.clear();
-        self.versions.clear();
-        self.selected_speaker = None;
-        self.selected_version = None;
-        self.speakers_load_state = LoadState::Idle;
-        self.versions_load_state = LoadState::Idle;
-        cx.notify();
-    }
-
-    /// Handles keys while the API-key popup is open.
-    ///
-    /// Paste (Cmd/Ctrl+V) reads the GPUI clipboard directly, typing
-    /// appends, Backspace deletes, Enter submits, and Escape enters
-    /// Demo mode. This deliberately avoids a nested text-input
-    /// entity inside the overlay.
-    pub fn handle_key_popup_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
-        let ks = &event.keystroke;
-        let paste_modifier = ks.modifiers.platform || ks.modifiers.control;
-        match ks.key.as_str() {
-            "v" if paste_modifier => {
-                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                    self.key_input.push_str(text.trim());
-                    self.key_error = None;
-                }
-            }
-            "a" if paste_modifier => {}
-            "c" if paste_modifier && self.key_show_plain => {
-                cx.write_to_clipboard(gpui::ClipboardItem::new_string(self.key_input.clone()));
-            }
-            "backspace" => {
-                self.key_input.pop();
-            }
-            "enter" => self.submit_api_key(cx),
-            "escape" => self.enter_demo_mode(cx),
-            _ => {
-                // Printable characters and pasted text arrive through
-                // the platform text-input handler
-                // (`replace_text_in_range`), not here — handling them in
-                // both places would insert every character twice.
-            }
-        }
-        cx.notify();
-    }
-
-    /// Reopens the key popup (header action / picture-mode banner).
-    pub fn open_key_popup(&mut self, cx: &mut Context<Self>) {
-        self.show_key_popup = true;
-        cx.notify();
-    }
-
-    /// Forgets the stored key and returns to picture mode.
-    pub fn forget_api_key(&mut self, cx: &mut Context<Self>) {
-        self.api_key = None;
-        let _ = delete_api_key();
-        self.use_demo_api = false;
-        self.picture_mode = true;
-        self.show_key_popup = false;
-        self.cea2034_curves.clear();
-        self.cea_plot = None;
-        self.cea_annotation_cache.borrow_mut().take();
-        self.directivity_data = None;
-        self.contour_data = None;
-        self.generic_plot = None;
-        self.data_load_state = LoadState::Idle;
-        self.load_speakers(cx);
-        cx.notify();
+    pub(super) fn selected_published_plot(&self) -> Option<MeasurementRef> {
+        self.selected_version.as_ref()?;
+        self.catalog
+            .as_ref()
+            .and_then(|catalog| self.current_catalog_measurement(catalog))
     }
 
     /// Creates a viewer without starting network requests.
     pub fn new_offline(cx: &mut Context<Self>) -> Self {
+        Self::with_local_state(LocalState::temporary(), cx)
+    }
+
+    pub(super) fn with_local_state(local_state: LocalState, cx: &mut Context<Self>) -> Self {
         let runtime = Arc::new(Runtime::new());
-        let key_focus = cx.focus_handle();
+
+        let saved_options = local_state.values().graph_options;
+        #[cfg(target_os = "macos")]
+        let graph_options = saved_options.unwrap_or_default();
+        #[cfg(not(target_os = "macos"))]
+        let graph_options = saved_options.unwrap_or_else(crate::types::load_graph_options);
 
         Self {
             runtime,
@@ -463,10 +497,46 @@ impl SpinoramaApp {
             cea_plot: None,
             cea_annotation_cache: Rc::new(RefCell::new(None)),
             directivity_data: None,
+            directivity_unmeasured: Default::default(),
             contour_data: None,
             contour_data_revision: 0,
             contour_geometry_cache: Rc::new(RefCell::new(None)),
+            contour_inspection: ContourInspection::default(),
             data_load_state: LoadState::Idle,
+            directivity_load_state: [LoadState::Idle, LoadState::Idle],
+            contour_load_state: LoadState::Idle,
+            speaker_plot_tasks: Vec::new(),
+            page: Page::Speaker,
+            capture_protected: false,
+            language: local_state
+                .values()
+                .language
+                .as_deref()
+                .and_then(gpui_miniapp::language_from_code)
+                .unwrap_or_default(),
+            links: Links::default(),
+            safe_area: Edges::default,
+            online_requests: false,
+            browse: SpeakerListState::default(),
+            gallery: Gallery::default(),
+            plot_back: Page::Speaker,
+            compare: Compare::new(cx),
+            similar: Similar::default(),
+            analysis: Analysis::default(),
+            eq: Equalizer::default(),
+            headphones: Headphones::new(cx),
+            local_state,
+            settings: Settings::default(),
+            catalog: None,
+            catalog_load: LoadState::Idle,
+            catalog_freshness: CatalogFreshness::Current,
+            catalog_refreshing: false,
+            catalog_revision: None,
+            catalog_cache_checked: false,
+            speaker_back: Page::Browse,
+            published_measurement: None,
+            published_picture: PublishedPicture::default(),
+            picture_viewer: None,
             current_section: crate::spinorama_section::initial_section(),
             speaker_dropdown_open: false,
             version_dropdown_open: false,
@@ -475,7 +545,6 @@ impl SpinoramaApp {
             hidden_directivity_curves: HashSet::new(),
             contour_mode_spl: ContourRenderMode::default(),
             contour_mode_directivity: ContourRenderMode::default(),
-            contour_colormap: Colormap::default(),
             // Zoom for freq/SPL plots: X=20Hz-20kHz (log), Y=-40 to 10 dB (linear)
             freq_spl_zoom: ZoomState::new(20.0, 20000.0, -40.0, 10.0).with_log_x(true),
             freq_spl_brush: BrushState::new(),
@@ -486,11 +555,7 @@ impl SpinoramaApp {
             directivity_contour_zoom: ZoomState::new(100.0, 20000.0, -180.0, 180.0)
                 .with_log_x(true),
             directivity_contour_brush: BrushState::new(),
-            active_brush_chart: None,
-            // Initialize chart bounds as None - will be captured during render
-            freq_spl_chart_bounds: Rc::new(RefCell::new(None)),
-            spl_contour_chart_bounds: Rc::new(RefCell::new(None)),
-            directivity_contour_chart_bounds: Rc::new(RefCell::new(None)),
+            frequency_inspection: FrequencyInspection::new(cx),
 
             // Polar directivity plot state - default frequencies at octaves
             polar_selected_frequencies: vec![100.0, 1000.0, 10000.0],
@@ -500,6 +565,12 @@ impl SpinoramaApp {
             surface_rotation_azimuth: 45.0,
             surface_rotation_elevation: 30.0,
             surface_state: Rc::new(RefCell::new(Surface3DState::new(3.5, 45.0, 30.0))),
+            sphere_state: Rc::new(RefCell::new(Surface3DState::new(3.5, 45.0, 30.0))),
+            surface_fit: OrbitFit::default(),
+            sphere_fit: OrbitFit::default(),
+            directivity_focus: cx.focus_handle(),
+            camera_controls_open: false,
+            orbit_touches: OrbitTouches::default(),
             surface_element: None,
             sphere_element: None,
             surface_data_revision: u64::MAX,
@@ -514,22 +585,29 @@ impl SpinoramaApp {
             sphere_freq_idx: 0,
             polar_contour_freq_range: (20.0, 20000.0),
             content_width: 800.0,
+            sidebar_visible: false,
             content_height: 600.0,
-            api_key: None,
-            key_focus,
-            key_show_plain: false,
-            show_key_popup: false,
-            key_input: String::new(),
-            key_error: None,
             picture_mode: false,
-            use_demo_api: false,
+            speaker_revision: 0,
             generic_plot: None,
+            generic_contour: None,
             generic_load_state: LoadState::Idle,
+            generic_load_task: None,
             selected_graph_index: 0,
             graph_dropdown_open: false,
+            speaker_saved_images: None,
+            speaker_saved_images_check: None,
             hidden_generic_traces: HashSet::new(),
-            graph_options: Self::initial_graph_options(),
+            graph_options,
+            view_display: PlotOverrides::default(),
             options_menu_open: None,
+            menu_highlight: None,
+            display_open: false,
+            display_curves_open: false,
+            curves_focus: cx.focus_handle(),
+            curves_scroll: ScrollHandle::new(),
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            mobile_startup: None,
             chart_only: false,
             title_override: None,
             trace_colors: HashMap::new(),
@@ -541,6 +619,13 @@ impl SpinoramaApp {
         }
     }
 
+    /// Uses the native host's safe area when placing controls and plots.
+    #[must_use]
+    pub fn with_safe_area(mut self, safe_area: fn() -> Edges<Pixels>) -> Self {
+        self.safe_area = safe_area;
+        self
+    }
+
     /// Replaces the contour data and invalidates cached contour geometry.
     #[cfg(all(target_os = "macos", feature = "capture-bench"))]
     pub fn set_contour_data(&mut self, data: ContourPlotData) {
@@ -548,7 +633,8 @@ impl SpinoramaApp {
         self.contour_data_revision = self.contour_data_revision.wrapping_add(1);
     }
 
-    pub(super) fn load_speakers(&mut self, cx: &mut Context<Self>) {
+    #[cfg(target_family = "wasm")]
+    fn load_speakers(&mut self, cx: &mut Context<Self>) {
         // Unit tests must not spawn real network tasks on the
         // app's Tokio runtime from the GPUI test scheduler.
         #[cfg(test)]
@@ -560,46 +646,39 @@ impl SpinoramaApp {
         self.load_speakers_live(cx);
     }
 
-    #[cfg(not(test))]
+    #[cfg(all(not(test), target_family = "wasm"))]
     fn load_speakers_live(&mut self, cx: &mut Context<Self>) {
+        if !self.online_requests {
+            self.load_catalog(cx);
+            return;
+        }
         self.speakers_load_state = LoadState::Loading;
-        let runtime = self.runtime.clone();
-        let api_key = self.api_key_string();
-        let use_demo = self.use_demo_api;
-
+        let task = self.data_task(crate::api::fetch_available_speakers(), cx);
         cx.spawn(async move |this: WeakEntity<Self>, cx| {
-            let result: Result<Vec<String>, String> = runtime
-                .spawn(async move { fetch_available_speakers(api_key.as_deref(), use_demo).await })
-                .await
-                .map_err(|e| e.clone())
-                .and_then(|r| r);
+            let result = task.await;
 
             match result {
                 Ok(speakers) => {
                     let _ = this.update(cx, |app, cx| {
                         app.speakers = speakers;
                         app.speakers_load_state = LoadState::Loaded;
-                        // Auto-select first speaker and load its versions
-                        if let Some(first_speaker) = app
-                            .speakers
-                            .iter()
-                            .find(|s| s.as_str() == "KEF R3")
-                            .or_else(|| app.speakers.first())
-                            .cloned()
+                        // The embedded viewer still opens a default speaker.
+                        if app.page == Page::Speaker
+                            && app.selected_speaker.is_none()
+                            && let Some(first_speaker) = app
+                                .speakers
+                                .iter()
+                                .find(|s| s.as_str() == "KEF R3")
+                                .or_else(|| app.speakers.first())
+                                .cloned()
                         {
-                            app.selected_speaker = Some(first_speaker);
-                            app.load_versions(cx);
+                            app.select_speaker(first_speaker, cx);
                         }
                         cx.notify();
                     });
                 }
                 Err(e) => {
                     let _ = this.update(cx, |app, cx| {
-                        if is_auth_error(&e) && app.api_key.is_some() {
-                            app.speakers_load_state = LoadState::Idle;
-                            app.handle_auth_error(cx);
-                            return;
-                        }
                         app.speakers_load_state = LoadState::Error(e);
                         cx.notify();
                     });
@@ -609,105 +688,286 @@ impl SpinoramaApp {
         .detach();
     }
 
+    pub(super) fn select_speaker(&mut self, speaker: String, cx: &mut Context<Self>) {
+        let published = self
+            .catalog
+            .as_ref()
+            .and_then(|catalog| catalog.default_measurement(&speaker));
+        self.selected_speaker = Some(speaker);
+        self.speaker_dropdown_open = false;
+        self.reset_measurements();
+        if let Some(measurement) = published {
+            self.select_catalog_measurement(measurement, None, cx);
+        } else if self.online_requests {
+            self.load_versions(cx);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn open_catalog_speaker(&mut self, name: &str, cx: &mut Context<Self>) {
+        let Some(measurement) = self
+            .catalog
+            .as_ref()
+            .and_then(|catalog| catalog.default_measurement(name))
+        else {
+            return;
+        };
+        self.speaker_back = self.page;
+        self.show_catalog_variant(measurement, None, cx);
+    }
+
+    pub(super) fn show_catalog_variant(
+        &mut self,
+        measurement: MeasurementRef,
+        graph: Option<usize>,
+        cx: &mut Context<Self>,
+    ) {
+        self.page = Page::Speaker;
+        self.reset_measurements();
+        self.select_catalog_measurement(measurement, graph, cx);
+        cx.notify();
+    }
+
+    fn select_catalog_measurement(
+        &mut self,
+        measurement: MeasurementRef,
+        graph: Option<usize>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(index) = graph {
+            self.select_speaker_graph(index);
+        }
+        if self.online_requests && measurement.supports_interactive() {
+            self.install_catalog_selection(&measurement);
+            self.load_speaker_data(cx);
+        } else {
+            self.show_published_measurement(measurement);
+            if graph.is_none() {
+                self.prefer_published_speaker_graph(cx);
+            }
+        }
+    }
+
+    fn install_catalog_selection(&mut self, measurement: &MeasurementRef) {
+        self.selected_speaker = Some(measurement.speaker.clone());
+        self.versions = self
+            .catalog
+            .as_ref()
+            .into_iter()
+            .flat_map(|catalog| catalog.measurements(&measurement.speaker))
+            .map(|m| m.version)
+            .collect();
+        self.selected_version = Some(measurement.version.clone());
+        self.versions_load_state = LoadState::Loaded;
+    }
+
+    fn show_published_measurement(&mut self, measurement: MeasurementRef) {
+        self.install_catalog_selection(&measurement);
+        self.published_measurement = Some(measurement);
+    }
+
+    pub(super) fn pictures_only(&self) -> bool {
+        self.picture_mode || self.published_measurement.is_some() || self.public_plot_fallback()
+    }
+
+    fn public_plot_fallback(&self) -> bool {
+        let failed = if self.is_generic_section() {
+            matches!(self.generic_load_state, LoadState::Error(_))
+        } else {
+            matches!(
+                self.base_plot_load_state(),
+                LoadState::Loaded | LoadState::Error(_)
+            ) && !self.base_plot_ready()
+        };
+        failed
+            && self.selected_version.is_some()
+            && self
+                .catalog
+                .as_ref()
+                .and_then(|catalog| self.current_catalog_measurement(catalog))
+                .is_some()
+    }
+
+    fn base_plot_load_state(&self) -> &LoadState {
+        if self.chart_only {
+            return &self.data_load_state;
+        }
+        if self.current_section == PlotSection::SurfaceSphere {
+            return self.sphere_directivity_load_state();
+        }
+        match SpeakerPlotKind::for_section(self.current_section, self.polar_plane) {
+            SpeakerPlotKind::Cea2034 => &self.data_load_state,
+            SpeakerPlotKind::Directivity(plane) => &self.directivity_load_state[plane.index()],
+            SpeakerPlotKind::Contour => &self.contour_load_state,
+        }
+    }
+
+    pub(super) fn sphere_directivity_load_state(&self) -> &LoadState {
+        let [horizontal, vertical] = &self.directivity_load_state;
+        match (horizontal, vertical) {
+            (error @ LoadState::Error(_), _) | (_, error @ LoadState::Error(_)) => error,
+            (loading @ LoadState::Loading, _) | (_, loading @ LoadState::Loading) => loading,
+            (idle @ LoadState::Idle, _) | (_, idle @ LoadState::Idle) => idle,
+            (loaded @ LoadState::Loaded, LoadState::Loaded) => loaded,
+        }
+    }
+
+    fn base_plot_ready(&self) -> bool {
+        if self.current_section == PlotSection::SurfaceSphere {
+            return self
+                .directivity_data
+                .as_ref()
+                .is_some_and(|data| !data.horizontal.is_empty() && !data.vertical.is_empty());
+        }
+        match SpeakerPlotKind::for_section(self.current_section, self.polar_plane) {
+            SpeakerPlotKind::Cea2034 => self.data_load_state == LoadState::Loaded,
+            SpeakerPlotKind::Directivity(plane) => {
+                self.directivity_data
+                    .as_ref()
+                    .is_some_and(|data| match plane {
+                        DirectivityPlane::Horizontal => !data.horizontal.is_empty(),
+                        DirectivityPlane::Vertical => !data.vertical.is_empty(),
+                    })
+            }
+            SpeakerPlotKind::Contour => self.contour_data.is_some(),
+        }
+    }
+
+    fn reset_measurements(&mut self) {
+        self.speaker_revision = self.speaker_revision.wrapping_add(1);
+        self.speaker_plot_tasks.clear();
+        self.generic_load_task = None;
+        self.speaker_saved_images_check = None;
+        self.speaker_saved_images = None;
+        self.view_display = PlotOverrides::default();
+        self.contour_inspection = ContourInspection::default();
+        self.surface_fit = OrbitFit::default();
+        self.sphere_fit = OrbitFit::default();
+        self.camera_controls_open = false;
+        self.published_measurement = None;
+        self.cea2034_curves.clear();
+        self.cea_plot = None;
+        self.cea_annotation_cache.borrow_mut().take();
+        self.directivity_data = None;
+        self.directivity_unmeasured = Default::default();
+        self.contour_data = None;
+        self.contour_geometry_cache.borrow_mut().take();
+        self.surface_element = None;
+        self.surface_data_revision = u64::MAX;
+        self.sphere_element = None;
+        self.sphere_data_revision = None;
+        self.generic_plot = None;
+        self.generic_contour = None;
+        self.hidden_cea2034_curves.clear();
+        self.hidden_directivity_curves.clear();
+        self.hidden_generic_traces.clear();
+        self.data_load_state = LoadState::Idle;
+        self.directivity_load_state = [LoadState::Idle, LoadState::Idle];
+        self.contour_load_state = LoadState::Idle;
+        self.generic_load_state = LoadState::Idle;
+        self.reset_plot_view();
+    }
+
+    pub(super) fn active_contour_data(&self) -> Option<&ContourPlotData> {
+        if self.is_generic_section() && !self.chart_only {
+            self.generic_contour.as_ref()
+        } else {
+            self.contour_data.as_ref()
+        }
+    }
+
     /// Loads the selected catalog graph for the generic sections.
     pub fn load_generic_data(&mut self, cx: &mut Context<Self>) {
+        self.generic_load_task = None;
         let Some(speaker) = self.selected_speaker.clone() else {
             return;
         };
         let Some(version) = self.selected_version.clone() else {
             return;
         };
-        if self.picture_mode {
+        if !self.online_requests || self.picture_mode || self.published_measurement.is_some() {
             self.generic_load_state = LoadState::Loaded;
             cx.notify();
             return;
         }
         let def = self.current_graph();
         let measurement = def.measurement;
+        self.generic_plot = None;
+        self.generic_contour = None;
         self.generic_load_state = LoadState::Loading;
-        let runtime = self.runtime.clone();
-        let api_key = self.api_key_string();
-        let use_demo = self.use_demo_api;
-        cx.spawn(async move |this: WeakEntity<Self>, cx| {
-            // Fetch on the runtime (Send), apply state on the GPUI thread.
-            enum Loaded {
-                Plot(Box<PlotData>),
-                Contour(ContourPlotData),
-                Directivity(DirectivityData),
-            }
-            let result: Result<Loaded, String> = runtime
-                .spawn({
-                    let speaker = speaker.clone();
-                    let version = version.clone();
-                    let api_key = api_key.clone();
-                    async move {
-                        match def.renderer {
-                            GraphRenderer::Contour | GraphRenderer::Surface3d => {
-                                Ok(Loaded::Contour(
-                                    crate::api::fetch_contour_measurement(
-                                        &speaker,
-                                        &version,
-                                        measurement,
-                                        api_key.as_deref(),
-                                        use_demo,
-                                    )
-                                    .await?,
-                                ))
+        let online = self.online_requests;
+
+        let speaker_revision = self.speaker_revision;
+        enum Loaded {
+            Plot(Box<PlotData>),
+            Contour(ContourPlotData),
+        }
+        let task = self.data_task(
+            {
+                let speaker = speaker.clone();
+                let version = version.clone();
+                async move {
+                    let request = SpeakerPlots {
+                        speaker: &speaker,
+                        version: &version,
+                        online,
+                    };
+                    match def.renderer {
+                        GraphRenderer::Contour
+                        | GraphRenderer::Surface3d
+                        | GraphRenderer::Sphere => {
+                            let loaded = request.contour(measurement).await?;
+                            Ok(Loaded::Contour(loaded))
+                        }
+                        _ => {
+                            let mut loaded = parse_plot(&request.measurement(measurement).await?)?;
+                            if measurement == "Group Delay" {
+                                loaded.fill_group_delay_references();
                             }
-                            GraphRenderer::Sphere => Ok(Loaded::Directivity(
-                                fetch_directivity_data(
-                                    &speaker,
-                                    &version,
-                                    api_key.as_deref(),
-                                    use_demo,
-                                )
-                                .await?,
-                            )),
-                            _ => {
-                                let raw = fetch_measurement_plot_data(
-                                    &speaker,
-                                    &version,
-                                    measurement,
-                                    api_key.as_deref(),
-                                    use_demo,
-                                )
-                                .await?;
-                                Ok(Loaded::Plot(Box::new(parse_plot(&raw)?)))
-                            }
+                            Ok(Loaded::Plot(Box::new(loaded)))
                         }
                     }
-                })
-                .await
-                .map_err(|e| e.clone())
-                .and_then(|r| r);
+                }
+            },
+            cx,
+        );
+        self.generic_load_task = Some(cx.spawn(async move |this: WeakEntity<Self>, cx| {
+            let result = task.await;
             let _ = this.update(cx, |app, cx| {
-                match result {
-                    Ok(Loaded::Plot(plot)) => app.generic_plot = Some(*plot),
-                    Ok(Loaded::Contour(data)) => {
-                        app.contour_data = Some(data);
-                        app.contour_data_revision = app.contour_data_revision.wrapping_add(1);
-                        app.contour_geometry_cache.borrow_mut().take();
-                    }
-                    Ok(Loaded::Directivity(data)) => app.directivity_data = Some(data),
+                if app.speaker_revision != speaker_revision
+                    || app.selected_speaker.as_ref() != Some(&speaker)
+                    || app.selected_version.as_ref() != Some(&version)
+                    || !app.is_generic_section()
+                    || app.current_graph() != def
+                {
+                    return;
+                }
+                let data = match result {
+                    Ok(loaded) => loaded,
                     Err(e) => {
-                        if is_auth_error(&e) && app.api_key.is_some() {
-                            app.generic_load_state = LoadState::Idle;
-                            app.handle_auth_error(cx);
-                            return;
-                        }
                         app.generic_load_state = LoadState::Error(e);
                         cx.notify();
                         return;
                     }
+                };
+                match data {
+                    Loaded::Plot(plot) => app.generic_plot = Some(*plot),
+                    Loaded::Contour(data) => {
+                        app.generic_contour = Some(data);
+                        app.contour_data_revision = app.contour_data_revision.wrapping_add(1);
+                        app.contour_geometry_cache.borrow_mut().take();
+                    }
                 }
                 app.generic_load_state = LoadState::Loaded;
+                if app.contour_view() == Some(super::contour_views::ContourView::Radiation) {
+                    app.load_sphere_directivity(cx);
+                }
                 cx.notify();
             });
-        })
-        .detach();
+        }));
     }
 
-    pub(super) fn load_versions(&mut self, cx: &mut Context<Self>) {
+    fn load_versions(&mut self, cx: &mut Context<Self>) {
         let Some(speaker) = self.selected_speaker.clone() else {
             return;
         };
@@ -715,34 +975,31 @@ impl SpinoramaApp {
         self.versions_load_state = LoadState::Loading;
         self.versions.clear();
         self.selected_version = None;
-        let runtime = self.runtime.clone();
-        let api_key = self.api_key_string();
-        let use_demo = self.use_demo_api;
 
+        let speaker_revision = self.speaker_revision;
+
+        let task = self.data_task(
+            {
+                let speaker = speaker.clone();
+                async move { crate::api::fetch_versions(&speaker).await }
+            },
+            cx,
+        );
         cx.spawn(async move |this: WeakEntity<Self>, cx| {
-            let result: Result<Vec<String>, String> = runtime
-                .spawn({
-                    let speaker = speaker.clone();
-                    let api_key = api_key.clone();
-                    async move {
-                        crate::api::fetch_versions(&speaker, api_key.as_deref(), use_demo).await
-                    }
-                })
-                .await
-                .map_err(|e| e.clone())
-                .and_then(|r| r);
+            let result = task.await;
 
             match result {
                 Ok(versions) => {
                     let _ = this.update(cx, |app, cx| {
-                        if app.selected_speaker.as_ref() != Some(&speaker) {
+                        if app.speaker_revision != speaker_revision
+                            || app.selected_speaker.as_ref() != Some(&speaker)
+                        {
                             return;
                         }
                         app.versions = versions;
                         app.versions_load_state = LoadState::Loaded;
-                        // Auto-select first version and load speaker data
-                        if let Some(first_version) = app.versions.first().cloned() {
-                            app.selected_version = Some(first_version);
+                        if let Some(version) = app.versions.first().cloned() {
+                            app.selected_version = Some(version);
                             app.load_speaker_data(cx);
                         }
                         cx.notify();
@@ -750,12 +1007,9 @@ impl SpinoramaApp {
                 }
                 Err(e) => {
                     let _ = this.update(cx, |app, cx| {
-                        if app.selected_speaker.as_ref() != Some(&speaker) {
-                            return;
-                        }
-                        if is_auth_error(&e) && app.api_key.is_some() {
-                            app.versions_load_state = LoadState::Idle;
-                            app.handle_auth_error(cx);
+                        if app.speaker_revision != speaker_revision
+                            || app.selected_speaker.as_ref() != Some(&speaker)
+                        {
                             return;
                         }
                         app.versions_load_state = LoadState::Error(e);
@@ -768,141 +1022,143 @@ impl SpinoramaApp {
     }
 
     pub(super) fn load_speaker_data(&mut self, cx: &mut Context<Self>) {
-        let Some(speaker) = self.selected_speaker.clone() else {
+        if self.is_generic_section() {
+            self.load_generic_data(cx);
             return;
-        };
-        let Some(version) = self.selected_version.clone() else {
+        }
+        if self.current_section == PlotSection::SurfaceSphere {
+            self.load_sphere_directivity(cx);
             return;
-        };
+        }
+        self.load_base_speaker_plot(
+            SpeakerPlotKind::for_section(self.current_section, self.polar_plane),
+            cx,
+        );
+        if cfg!(target_family = "wasm") && self.current_section == PlotSection::Contour {
+            // The browser's contour page also shows the map derived from horizontal SPL.
+            self.load_base_speaker_plot(
+                SpeakerPlotKind::Directivity(DirectivityPlane::Horizontal),
+                cx,
+            );
+        }
+    }
 
-        if self.picture_mode {
-            // Picture mode never requests measurement data.
-            self.data_load_state = LoadState::Loaded;
-            self.generic_load_state = LoadState::Loaded;
+    pub(super) fn load_sphere_directivity(&mut self, cx: &mut Context<Self>) {
+        for plane in [DirectivityPlane::Horizontal, DirectivityPlane::Vertical] {
+            self.load_base_speaker_plot(SpeakerPlotKind::Directivity(plane), cx);
+        }
+    }
+
+    fn load_base_speaker_plot(&mut self, kind: SpeakerPlotKind, cx: &mut Context<Self>) {
+        let (Some(speaker), Some(version)) =
+            (self.selected_speaker.clone(), self.selected_version.clone())
+        else {
+            return;
+        };
+        if !self.online_requests || self.picture_mode || self.published_measurement.is_some() {
+            *self.speaker_plot_state_mut(kind) = LoadState::Loaded;
             cx.notify();
             return;
         }
-        self.data_load_state = LoadState::Loading;
-        let runtime = self.runtime.clone();
-        let api_key = self.api_key_string();
-        let use_demo = self.use_demo_api;
+        if *self.speaker_plot_state_mut(kind) != LoadState::Idle {
+            return;
+        }
+        *self.speaker_plot_state_mut(kind) = LoadState::Loading;
+
+        let speaker_revision = self.speaker_revision;
         let measurement = self.selected_measurement.clone();
-
-        cx.spawn(async move |this: WeakEntity<Self>, cx| {
-            // Fetch CEA2034 data
-            let cea2034_result: Result<(HashMap<String, Curve>, PlotData), String> = runtime
-                .spawn({
-                    let speaker = speaker.clone();
-                    let version = version.clone();
-                    let measurement = measurement.clone();
-                    let api_key = api_key.clone();
-                    async move {
-                        let plot_data = fetch_measurement_plot_data(
-                            &speaker,
-                            &version,
-                            &measurement,
-                            api_key.as_deref(),
-                            use_demo,
-                        )
-                        .await
-                        .map_err(|e| e.clone())?;
-                        Ok((
-                            extract_cea2034_curves_original(&plot_data, &measurement)?,
-                            parse_plot(&plot_data)?,
-                        ))
-                    }
-                })
-                .await
-                .map_err(|e| e.clone())
-                .and_then(|r| r);
-
-            // Fetch directivity data
-            let directivity_result: Option<DirectivityData> = runtime
-                .spawn({
-                    let speaker = speaker.clone();
-                    let version = version.clone();
-                    let api_key = api_key.clone();
-                    async move {
-                        fetch_directivity_data(&speaker, &version, api_key.as_deref(), use_demo)
-                            .await
-                            .ok()
-                    }
-                })
-                .await
-                .ok()
-                .flatten();
-
-            // Fetch contour data (SPL Horizontal Contour)
-            let contour_result: Option<ContourPlotData> = runtime
-                .spawn({
-                    let speaker = speaker.clone();
-                    let version = version.clone();
-                    let api_key = api_key.clone();
-                    async move {
-                        fetch_contour_data(
-                            &speaker,
-                            &version,
-                            "horizontal",
-                            api_key.as_deref(),
-                            use_demo,
-                        )
-                        .await
-                        .ok()
-                    }
-                })
-                .await
-                .ok()
-                .flatten();
-
-            match cea2034_result {
-                Ok((curves, cea_plot)) => {
-                    let _ = this.update(cx, |app, cx| {
-                        if app.selected_speaker.as_ref() != Some(&speaker)
-                            || app.selected_version.as_ref() != Some(&version)
-                        {
-                            return;
-                        }
-                        app.cea2034_curves = curves;
-                        app.cea_plot = Some(cea_plot);
-                        app.cea_annotation_cache.borrow_mut().take();
-                        app.directivity_data = directivity_result;
-                        app.contour_data = contour_result;
-                        app.contour_data_revision = app.contour_data_revision.wrapping_add(1);
-                        app.contour_geometry_cache.borrow_mut().take();
-                        app.data_load_state = LoadState::Loaded;
-                        if app.is_generic_section() {
-                            app.load_generic_data(cx);
-                        }
-                        cx.notify();
-                    });
+        let task = self.data_task(
+            {
+                let speaker = speaker.clone();
+                let version = version.clone();
+                async move {
+                    let request = SpeakerPlots {
+                        speaker: &speaker,
+                        version: &version,
+                        online: true,
+                    };
+                    kind.load(request, &measurement).await
                 }
-                Err(e) => {
-                    let _ = this.update(cx, |app, cx| {
-                        if app.selected_speaker.as_ref() != Some(&speaker)
-                            || app.selected_version.as_ref() != Some(&version)
-                        {
-                            return;
+            },
+            cx,
+        );
+        self.speaker_plot_tasks
+            .push(cx.spawn(async move |this: WeakEntity<Self>, cx| {
+                let result = task.await;
+                let _ = this.update(cx, |app, cx| {
+                    if app.speaker_revision != speaker_revision
+                        || app.selected_speaker.as_ref() != Some(&speaker)
+                        || app.selected_version.as_ref() != Some(&version)
+                    {
+                        return;
+                    }
+                    app.finish_speaker_plot(kind, result, cx);
+                });
+            }));
+        cx.notify();
+    }
+
+    fn speaker_plot_state_mut(&mut self, kind: SpeakerPlotKind) -> &mut LoadState {
+        match kind {
+            SpeakerPlotKind::Cea2034 => &mut self.data_load_state,
+            SpeakerPlotKind::Directivity(plane) => &mut self.directivity_load_state[plane.index()],
+            SpeakerPlotKind::Contour => &mut self.contour_load_state,
+        }
+    }
+
+    fn finish_speaker_plot(
+        &mut self,
+        kind: SpeakerPlotKind,
+        result: Result<LoadedSpeakerPlot, String>,
+        cx: &mut Context<Self>,
+    ) {
+        let state = match result {
+            Ok(plot) => {
+                match plot {
+                    LoadedSpeakerPlot::Cea2034(curves, plot) => {
+                        self.cea2034_curves = curves;
+                        self.cea_plot = Some(*plot);
+                        self.cea_annotation_cache.borrow_mut().take();
+                    }
+                    LoadedSpeakerPlot::Directivity(plane, plot) => {
+                        let data = self
+                            .directivity_data
+                            .get_or_insert_with(DirectivityData::default);
+                        match plane {
+                            DirectivityPlane::Horizontal => data.horizontal = plot.curves,
+                            DirectivityPlane::Vertical => data.vertical = plot.curves,
                         }
-                        if is_auth_error(&e) && app.api_key.is_some() {
-                            app.data_load_state = LoadState::Idle;
-                            app.handle_auth_error(cx);
-                            return;
-                        }
-                        app.data_load_state = LoadState::Error(e);
-                        cx.notify();
-                    });
+                        self.directivity_unmeasured[plane.index()] = plot.unmeasured;
+                        self.sphere_data_revision = None;
+                    }
+                    LoadedSpeakerPlot::Contour(data) => {
+                        self.contour_data = Some(data);
+                        self.contour_data_revision = self.contour_data_revision.wrapping_add(1);
+                        self.contour_geometry_cache.borrow_mut().take();
+                    }
                 }
+                LoadState::Loaded
             }
-        })
-        .detach();
+            Err(error) => match kind {
+                SpeakerPlotKind::Cea2034 | SpeakerPlotKind::Directivity(_) => {
+                    LoadState::Error(error)
+                }
+                SpeakerPlotKind::Contour => LoadState::Loaded,
+            },
+        };
+        *self.speaker_plot_state_mut(kind) = state;
+        cx.notify();
     }
 
     pub fn render_header(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        let speaker_options: Vec<SelectOption> = self
-            .speakers
-            .iter()
-            .map(|s| SelectOption::new(s.clone(), s.clone()))
-            .collect();
+        let speaker_options: Vec<SelectOption> = if self.speaker_dropdown_open {
+            self.browse_matches("")
+                .into_iter()
+                .map(|s| SelectOption::new(s.clone(), s))
+                .collect()
+        } else {
+            Vec::new()
+        };
 
         let version_options: Vec<SelectOption> = self
             .versions
@@ -923,7 +1179,7 @@ impl SpinoramaApp {
         let section_dropdown_open = self.section_dropdown_open;
         let is_loading_speakers = self.speakers_load_state == LoadState::Loading;
         let is_loading_versions = self.versions_load_state == LoadState::Loading;
-        let is_loading_data = self.data_load_state == LoadState::Loading;
+        let is_loading_data = *self.base_plot_load_state() == LoadState::Loading;
         let has_speaker = self.selected_speaker.is_some();
 
         let theme = cx.theme();
@@ -1031,58 +1287,6 @@ impl SpinoramaApp {
                         cx,
                     )),
             )
-            // API-key status / actions
-            .child(
-                div()
-                    .id("header-api-key")
-                    .ml_auto()
-                    .px(px(ds.spacing.control_padding_x))
-                    .py(px(ds.spacing.control_padding_y * 0.5))
-                    .rounded(px(ds.corners.sm))
-                    .border_1()
-                    .border_color(theme.border)
-                    .text_size(px(ds.typography.small_size))
-                    .text_color(theme.text_secondary)
-                    .cursor_pointer()
-                    .child(if self.use_demo_api {
-                        "Demo data (10 speakers) — change"
-                    } else if self.api_key.is_some() {
-                        "API key ✓ — change"
-                    } else if self.picture_mode {
-                        "Picture mode — enter key"
-                    } else {
-                        "Enter API key"
-                    })
-                    .on_click(cx.listener(|this, _, _w, cx| this.open_key_popup(cx))),
-            )
-            .when(self.api_key.is_some(), |el| {
-                el.child(
-                    div()
-                        .id("header-forget-key")
-                        .px(px(ds.spacing.control_padding_x))
-                        .py(px(ds.spacing.control_padding_y * 0.5))
-                        .rounded(px(ds.corners.sm))
-                        .text_size(px(ds.typography.small_size))
-                        .text_color(theme.text_muted)
-                        .cursor_pointer()
-                        .child("Forget key")
-                        .on_click(cx.listener(|this, _, _w, cx| this.forget_api_key(cx))),
-                )
-            })
-            .when(self.use_demo_api, |el| {
-                el.child(
-                    div()
-                        .id("header-exit-demo")
-                        .px(px(ds.spacing.control_padding_x))
-                        .py(px(ds.spacing.control_padding_y * 0.5))
-                        .rounded(px(ds.corners.sm))
-                        .text_size(px(ds.typography.small_size))
-                        .text_color(theme.text_muted)
-                        .cursor_pointer()
-                        .child("Exit demo")
-                        .on_click(cx.listener(|this, _, _w, cx| this.exit_demo_mode(cx))),
-                )
-            })
             // Loading indicator
             .when(is_loading_data, |el| {
                 el.child(
@@ -1109,118 +1313,45 @@ impl SpinoramaApp {
         is_open: bool,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let theme = cx.theme();
-        let ds = cx.design();
-        let entity = cx.entity().clone();
-        let entity_for_toggle = cx.entity().clone();
-
-        div()
-            .relative()
-            .id("speaker-dropdown-container")
-            .child(
-                div()
-                    .id("speaker-select")
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .px(px(ds.spacing.control_padding_x))
-                    .py(px(ds.spacing.control_padding_y))
-                    .min_w(px(200.0))
-                    .bg(theme.surface)
-                    .border_1()
-                    .border_color(theme.border)
-                    .rounded(px(ds.corners.md))
-                    .cursor_pointer()
-                    .text_size(px(ds.typography.small_size))
-                    .hover(|s| s.border_color(theme.accent))
-                    .child(
-                        div()
-                            .text_color(if current.is_some() {
-                                theme.text_primary
-                            } else {
-                                theme.text_muted
-                            })
-                            .child(
-                                current
-                                    .clone()
-                                    .unwrap_or_else(|| "Select speaker...".into()),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(ds.typography.small_size * 0.85))
-                            .text_color(theme.text_secondary)
-                            .child("▼"),
-                    )
-                    .on_mouse_down(MouseButton::Left, move |_, _window, cx| {
-                        entity_for_toggle.update(cx, |this, cx| {
-                            this.speaker_dropdown_open = !this.speaker_dropdown_open;
-                            this.version_dropdown_open = false;
-                            this.section_dropdown_open = false;
-                            this.options_menu_open = None;
-                            cx.notify();
-                        });
-                    }),
-            )
-            .when(is_open, |el| {
-                el.child(
-                    deferred(
-                        div()
-                            .id("speaker-dropdown")
-                            .absolute()
-                            .top_full()
-                            .left_0()
-                            .mt(px(ds.spacing.grid_unit))
-                            .w(px(300.0))
-                            .max_h(px(400.0))
-                            .overflow_y_scroll()
-                            .bg(theme.surface)
-                            .border_1()
-                            .border_color(theme.border)
-                            .rounded(px(ds.corners.md))
-                            .shadow_lg()
-                            .py(px(ds.spacing.control_padding_y * 0.5))
-                            .children(options.into_iter().enumerate().map(|(i, opt)| {
-                                let is_selected = current.as_ref() == Some(&opt.value.to_string());
-                                let value = opt.value.to_string();
-                                let entity = entity.clone();
-
-                                div()
-                                    .id(ElementId::NamedInteger("speaker-opt".into(), i as u64))
-                                    .px(px(ds.spacing.control_padding_x))
-                                    .py(px(ds.spacing.control_padding_y * 0.75))
-                                    .cursor_pointer()
-                                    .text_size(px(ds.typography.small_size))
-                                    .when(is_selected, |el| {
-                                        el.bg(theme.accent).text_color(theme.text_on_accent)
-                                    })
-                                    .when(!is_selected, |el| {
-                                        el.text_color(theme.text_secondary)
-                                            .hover(|s| s.bg(theme.surface_hover))
-                                    })
-                                    .child(opt.label)
-                                    .on_mouse_down(MouseButton::Left, move |_, _window, cx| {
-                                        entity.update(cx, |this, cx| {
-                                            this.selected_speaker = Some(value.clone());
-                                            this.speaker_dropdown_open = false;
-                                            // Clear previous data when changing speaker
-                                            this.cea2034_curves.clear();
-                                            this.cea_plot = None;
-                                            this.cea_annotation_cache.borrow_mut().take();
-                                            this.directivity_data = None;
-                                            this.contour_data = None;
-                                            this.hidden_cea2034_curves.clear();
-                                            this.hidden_directivity_curves.clear();
-                                            this.data_load_state = LoadState::Idle;
-                                            // Load versions for this speaker
-                                            this.load_versions(cx);
-                                        });
-                                    })
-                            })),
-                    )
-                    .with_priority(1),
-                )
+        let entity = cx.entity().downgrade();
+        let toggle = entity.clone();
+        let highlight = entity.clone();
+        let current_index = current
+            .as_ref()
+            .and_then(|value| options.iter().position(|option| &option.value == value));
+        let mut select = gpui_ui_kit::Select::new("speaker-select")
+            .aria_label("Speaker")
+            .placeholder("Select speaker...")
+            .options(options)
+            .is_open(is_open)
+            .highlighted_index(self.menu_highlight.or(current_index))
+            .width(220.0)
+            .on_highlight(move |index, _, cx| {
+                let _ = highlight.update(cx, |app, _| app.menu_highlight = index);
             })
+            .on_toggle(move |open, _, cx| {
+                let _ = toggle.update(cx, |app, cx| {
+                    app.speaker_dropdown_open = open;
+                    if open {
+                        app.menu_highlight = current_index;
+                        app.version_dropdown_open = false;
+                        app.section_dropdown_open = false;
+                        app.options_menu_open = None;
+                    }
+                    cx.notify();
+                });
+            })
+            .on_change(move |value, _, cx| {
+                let value = value.to_string();
+                let _ = entity.update(cx, |app, cx| {
+                    app.speaker_dropdown_open = false;
+                    app.select_speaker(value, cx);
+                });
+            });
+        if let Some(current) = current {
+            select = select.selected(current);
+        }
+        div().id("speaker-dropdown-container").child(select)
     }
 
     pub(super) fn render_version_dropdown(
@@ -1230,111 +1361,62 @@ impl SpinoramaApp {
         is_open: bool,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let theme = cx.theme();
-        let ds = cx.design();
-        let entity = cx.entity().clone();
-        let entity_for_toggle = cx.entity().clone();
-
-        div()
-            .relative()
-            .id("version-dropdown-container")
-            .child(
-                div()
-                    .id("version-select")
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .px(px(ds.spacing.control_padding_x))
-                    .py(px(ds.spacing.control_padding_y))
-                    .min_w(px(120.0))
-                    .bg(theme.surface)
-                    .border_1()
-                    .border_color(theme.border)
-                    .rounded(px(ds.corners.md))
-                    .cursor_pointer()
-                    .text_size(px(ds.typography.small_size))
-                    .hover(|s| s.border_color(theme.accent))
-                    .child(
-                        div()
-                            .text_color(if current.is_some() {
-                                theme.text_primary
-                            } else {
-                                theme.text_muted
-                            })
-                            .child(
-                                current
-                                    .clone()
-                                    .unwrap_or_else(|| "Select version...".into()),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(ds.typography.small_size * 0.85))
-                            .text_color(theme.text_secondary)
-                            .child("▼"),
-                    )
-                    .on_mouse_down(MouseButton::Left, move |_, _window, cx| {
-                        entity_for_toggle.update(cx, |this, cx| {
-                            this.version_dropdown_open = !this.version_dropdown_open;
-                            this.speaker_dropdown_open = false;
-                            this.section_dropdown_open = false;
-                            this.options_menu_open = None;
-                            cx.notify();
-                        });
-                    }),
-            )
-            .when(is_open, |el| {
-                el.child(
-                    deferred(
-                        div()
-                            .id("version-dropdown")
-                            .absolute()
-                            .top_full()
-                            .left_0()
-                            .mt(px(ds.spacing.grid_unit))
-                            .w(px(150.0))
-                            .max_h(px(300.0))
-                            .overflow_y_scroll()
-                            .bg(theme.surface)
-                            .border_1()
-                            .border_color(theme.border)
-                            .rounded(px(ds.corners.md))
-                            .shadow_lg()
-                            .py(px(ds.spacing.control_padding_y * 0.5))
-                            .children(options.into_iter().enumerate().map(|(i, opt)| {
-                                let is_selected = current.as_ref() == Some(&opt.value.to_string());
-                                let value = opt.value.to_string();
-                                let entity = entity.clone();
-
-                                div()
-                                    .id(ElementId::NamedInteger("version-opt".into(), i as u64))
-                                    .px(px(ds.spacing.control_padding_x))
-                                    .py(px(6.0))
-                                    .cursor_pointer()
-                                    .text_size(px(ds.typography.small_size))
-                                    .when(is_selected, |el| {
-                                        el.bg(theme.accent).text_color(theme.text_on_accent)
-                                    })
-                                    .when(!is_selected, |el| {
-                                        el.text_color(theme.text_secondary)
-                                            .hover(|s| s.bg(theme.surface_hover))
-                                    })
-                                    .child(opt.label)
-                                    .on_mouse_down(MouseButton::Left, move |_, _window, cx| {
-                                        entity.update(cx, |this, cx| {
-                                            this.selected_version = Some(value.clone());
-                                            this.hidden_cea2034_curves.clear();
-                                            this.hidden_directivity_curves.clear();
-                                            this.version_dropdown_open = false;
-                                            // Load speaker data with the selected version
-                                            this.load_speaker_data(cx);
-                                        });
-                                    })
-                            })),
-                    )
-                    .with_priority(1),
-                )
+        let entity = cx.entity().downgrade();
+        let toggle = entity.clone();
+        let highlight = entity.clone();
+        let current_index = current
+            .as_ref()
+            .and_then(|value| options.iter().position(|option| &option.value == value));
+        let mut select = gpui_ui_kit::Select::new("version-select")
+            .aria_label("Version")
+            .placeholder("Select version...")
+            .options(options)
+            .is_open(is_open)
+            .highlighted_index(self.menu_highlight.or(current_index))
+            .width(140.0)
+            .on_highlight(move |index, _, cx| {
+                let _ = highlight.update(cx, |app, _| app.menu_highlight = index);
             })
+            .on_toggle(move |open, _, cx| {
+                let _ = toggle.update(cx, |app, cx| {
+                    app.version_dropdown_open = open;
+                    if open {
+                        app.menu_highlight = current_index;
+                        app.speaker_dropdown_open = false;
+                        app.section_dropdown_open = false;
+                        app.options_menu_open = None;
+                    }
+                    cx.notify();
+                });
+            })
+            .on_change(move |value, _, cx| {
+                let value = value.to_string();
+                let _ = entity.update(cx, |app, cx| {
+                    app.select_measurement_version(&value, cx);
+                });
+            });
+        if let Some(current) = current {
+            select = select.selected(current);
+        }
+        div().id("version-dropdown-container").child(select)
+    }
+
+    fn select_measurement_version(&mut self, version: &str, cx: &mut Context<Self>) {
+        self.version_dropdown_open = false;
+        let measurement = self.selected_speaker.as_deref().and_then(|speaker| {
+            self.catalog
+                .as_ref()?
+                .measurements(speaker)
+                .find(|measurement| measurement.version == version)
+        });
+        self.reset_measurements();
+        if let Some(measurement) = measurement {
+            self.select_catalog_measurement(measurement, None, cx);
+        } else {
+            self.selected_version = Some(version.to_owned());
+            self.load_speaker_data(cx);
+        }
+        cx.notify();
     }
 
     pub(super) fn render_section_dropdown(
@@ -1344,110 +1426,63 @@ impl SpinoramaApp {
         is_open: bool,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let theme = cx.theme();
-        let ds = cx.design();
-        let entity = cx.entity().clone();
-        let entity_for_toggle = cx.entity().clone();
-
-        div()
-            .relative()
-            .id("section-dropdown-container")
-            .child(
-                div()
-                    .id("section-select")
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .px(px(ds.spacing.control_padding_x))
-                    .py(px(ds.spacing.control_padding_y))
-                    .min_w(px(180.0))
-                    .bg(theme.surface)
-                    .border_1()
-                    .border_color(theme.border)
-                    .rounded(px(ds.corners.md))
-                    .cursor_pointer()
-                    .text_size(px(ds.typography.small_size))
-                    .hover(|s| s.border_color(theme.accent))
-                    .child(div().text_color(theme.text_primary).child(current))
-                    .child(
-                        div()
-                            .text_size(px(ds.typography.small_size * 0.85))
-                            .text_color(theme.text_secondary)
-                            .child("▼"),
-                    )
-                    .on_mouse_down(MouseButton::Left, move |_, _window, cx| {
-                        entity_for_toggle.update(cx, |this, cx| {
-                            this.section_dropdown_open = !this.section_dropdown_open;
-                            this.speaker_dropdown_open = false;
-                            this.version_dropdown_open = false;
-                            this.options_menu_open = None;
-                            cx.notify();
-                        });
-                    }),
-            )
-            .when(is_open, |el| {
-                el.child(
-                    deferred(
-                        div()
-                            .id("section-dropdown")
-                            .absolute()
-                            .top_full()
-                            .left_0()
-                            .mt(px(ds.spacing.grid_unit))
-                            .w(px(200.0))
-                            .bg(theme.surface)
-                            .border_1()
-                            .border_color(theme.border)
-                            .rounded(px(ds.corners.md))
-                            .shadow_lg()
-                            .py(px(ds.spacing.control_padding_y * 0.5))
-                            .children(options.into_iter().enumerate().map(|(i, opt)| {
-                                let is_selected = current == opt.value.as_ref();
-                                let label_str = opt.label.to_string();
-                                let entity = entity.clone();
-
-                                div()
-                                    .id(ElementId::NamedInteger("section-opt".into(), i as u64))
-                                    .px(px(ds.spacing.control_padding_x))
-                                    .py(px(6.0))
-                                    .cursor_pointer()
-                                    .text_size(px(ds.typography.small_size))
-                                    .when(is_selected, |el| {
-                                        el.bg(theme.accent).text_color(theme.text_on_accent)
-                                    })
-                                    .when(!is_selected, |el| {
-                                        el.text_color(theme.text_secondary)
-                                            .hover(|s| s.bg(theme.surface_hover))
-                                    })
-                                    .child(opt.label)
-                                    .on_mouse_down(MouseButton::Left, move |_, _window, cx| {
-                                        let section = PlotSection::all()
-                                            .into_iter()
-                                            .find(|s| s.label() == label_str)
-                                            .unwrap_or_default();
-                                        entity.update(cx, |this, cx| {
-                                            this.current_section = section;
-                                            this.section_dropdown_open = false;
-                                            if this.is_generic_section()
-                                                && this.selected_speaker.is_some()
-                                                && this.selected_version.is_some()
-                                            {
-                                                this.load_generic_data(cx);
-                                            }
-                                            cx.notify();
-                                        });
-                                    })
-                            })),
-                    )
-                    .with_priority(1),
-                )
+        let entity = cx.entity().downgrade();
+        let toggle = entity.clone();
+        let highlight = entity.clone();
+        let current_index = options
+            .iter()
+            .position(|option| option.value.as_ref() == current);
+        let select = gpui_ui_kit::Select::new("section-select")
+            .aria_label("Plot")
+            .options(options)
+            .selected(current)
+            .is_open(is_open)
+            .highlighted_index(self.menu_highlight.or(current_index))
+            .width(190.0)
+            .on_highlight(move |index, _, cx| {
+                let _ = highlight.update(cx, |app, _| app.menu_highlight = index);
             })
+            .on_toggle(move |open, _, cx| {
+                let _ = toggle.update(cx, |app, cx| {
+                    app.section_dropdown_open = open;
+                    if open {
+                        app.menu_highlight = current_index;
+                        app.speaker_dropdown_open = false;
+                        app.version_dropdown_open = false;
+                        app.options_menu_open = None;
+                    }
+                    cx.notify();
+                });
+            })
+            .on_change(move |value, _, cx| {
+                let section = PlotSection::all()
+                    .into_iter()
+                    .find(|section| section.label() == value.as_ref())
+                    .unwrap_or_default();
+                let _ = entity.update(cx, |app, cx| {
+                    if app.current_section != section {
+                        app.generic_load_task = None;
+                        app.reset_speaker_graph_view();
+                    }
+                    app.current_section = section;
+                    app.section_dropdown_open = false;
+                    app.load_speaker_data(cx);
+                    cx.notify();
+                });
+            });
+        div().id("section-dropdown-container").child(select)
     }
 
     /// Returns true for sections where the content should fill the viewport
     /// (no scroll, surface element expands to fit).
     pub(super) fn is_fill_section(&self) -> bool {
-        self.data_load_state == LoadState::Loaded
+        if self.pictures_only() && !self.chart_only {
+            return false;
+        }
+        if self.is_generic_section() {
+            return self.contour_view() == Some(super::contour_views::ContourView::Radiation);
+        }
+        *self.base_plot_load_state() == LoadState::Loaded
             && matches!(
                 self.current_section,
                 PlotSection::Surface3D | PlotSection::SurfaceSphere
@@ -1455,28 +1490,37 @@ impl SpinoramaApp {
     }
 
     pub fn render_content(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        if let LoadState::Error(ref error) = self.speakers_load_state {
+        if self.selected_speaker.is_none()
+            && let LoadState::Error(ref error) = self.speakers_load_state
+        {
             return self.render_error(error, cx).into_any_element();
         }
         if let LoadState::Error(ref error) = self.versions_load_state {
             return self.render_error(error, cx).into_any_element();
         }
-        let content: Div = if self.picture_mode && !self.chart_only {
+        let content: Div = if self.pictures_only() && !self.chart_only {
             self.render_picture(cx)
+        } else if self.contour_view().is_some() {
+            self.render_contour_views(cx)
         } else if self.is_generic_section() && !self.chart_only {
             self.render_generic(cx)
         } else {
-            match self.data_load_state {
+            let state = if self.base_plot_ready() {
+                &LoadState::Loaded
+            } else {
+                self.base_plot_load_state()
+            };
+            match state {
                 LoadState::Idle => self.render_welcome(cx),
                 LoadState::Loading => self.render_loading(cx),
-                LoadState::Error(ref e) => self.render_error(e, cx),
+                LoadState::Error(e) => self.render_error(e, cx),
                 LoadState::Loaded => match self.current_section {
                     PlotSection::CEA2034 => self.render_cea2034_plot(cx),
                     PlotSection::HorizontalSPL => self.render_directivity_plot("horizontal", cx),
                     PlotSection::VerticalSPL => self.render_directivity_plot("vertical", cx),
                     PlotSection::Contour => self.render_contour_plot(cx),
                     PlotSection::PolarDirectivity => self.render_polar_directivity_plot(cx),
-                    PlotSection::Surface3D => self.render_surface_3d_plot(cx),
+                    PlotSection::Surface3D => self.render_surface_3d_plot(true, cx),
                     PlotSection::SurfaceSphere => self.render_sphere_plot(cx),
                     PlotSection::PolarContour => self.render_polar_contour_plot(cx),
                     PlotSection::FrequencyChart
@@ -1489,6 +1533,7 @@ impl SpinoramaApp {
         let theme = cx.theme();
         let ds = cx.design();
         let fill = self.is_fill_section();
+        let values_open = self.frequency_values_open() || self.contour_values_open();
 
         let mut container = div()
             .id("content-scroll")
@@ -1496,19 +1541,32 @@ impl SpinoramaApp {
             .bg(theme.background)
             .p(px(ds.spacing.card_padding));
 
-        if !fill {
-            // Scrollable for 2D chart sections
+        if values_open || fill {
+            container = container.flex().flex_col().min_h_0().overflow_hidden();
+        } else {
             container = container.overflow_y_scroll();
         }
 
         container
+            .when(self.is_native_speaker_detail(), |el| {
+                el.child(self.render_speaker_actions(cx))
+                    .child(self.render_speaker_graphs(cx))
+            })
             .child(content)
             // Close dropdowns when clicking on content area
-            .on_click(cx.listener(|this, _, _window, _cx| {
-                this.speaker_dropdown_open = false;
-                this.version_dropdown_open = false;
-                this.section_dropdown_open = false;
-                this.options_menu_open = None;
+            .on_click(cx.listener(|this, _, _window, cx| {
+                if this.speaker_dropdown_open
+                    || this.version_dropdown_open
+                    || this.section_dropdown_open
+                    || this.options_menu_open.is_some()
+                    || this.display_open
+                {
+                    this.speaker_dropdown_open = false;
+                    this.version_dropdown_open = false;
+                    this.section_dropdown_open = false;
+                    this.close_display_panel();
+                    cx.notify();
+                }
             }))
             .into_any_element()
     }
@@ -1525,29 +1583,37 @@ impl SpinoramaApp {
                 .as_deref()
                 .unwrap_or("Select a speaker")
         );
-        let image = match (
-            self.selected_speaker.as_ref(),
-            self.selected_version.as_ref(),
-        ) {
-            (Some(speaker), Some(version)) => {
-                match measurement_image_url(
-                    speaker,
-                    version,
-                    self.picture_measurement(),
-                    self.use_demo_api,
-                ) {
-                    Ok(url) => div()
-                        .flex_1()
-                        .child(img(url).w_full().object_fit(gpui::ObjectFit::Contain))
-                        .into_any_element(),
-                    Err(e) => div().child(e).into_any_element(),
-                }
+        let published = self.published_measurement.clone().or_else(|| {
+            self.selected_version.as_ref()?;
+            self.catalog
+                .as_ref()
+                .and_then(|catalog| self.current_catalog_measurement(catalog))
+        });
+        let published_image = published
+            .as_ref()
+            .and_then(|measurement| self.catalog.as_ref()?.plot_images(measurement))
+            .is_none_or(|images| images.iter().any(|name| name == self.picture_measurement()));
+        let zoom_title = published.as_ref().map_or_else(
+            || title.clone(),
+            |measurement| format!("{title} · {}", measurement.label()),
+        );
+        let url = published
+            .map(|measurement| {
+                crate::comparison::image_url(&measurement, self.picture_measurement())
+            })
+            .ok_or("This graph has no published picture.");
+        let image = match url {
+            Ok(url) => {
+                self.ensure_public_picture(&url, published_image, cx);
+                self.render_public_picture(
+                    &url,
+                    (self.page == Page::Plot).then_some(&zoom_title),
+                    cx,
+                )
             }
-            _ => div()
-                .text_color(theme.text_secondary)
-                .child("Select a speaker and version to see the result picture.")
-                .into_any_element(),
+            Err(error) => div().text_color(theme.text_secondary).child(error),
         };
+        let picture_help = "Published graph image";
         div()
             .flex()
             .flex_col()
@@ -1555,34 +1621,30 @@ impl SpinoramaApp {
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .gap(px(ds.spacing.control_gap))
                     .child(
                         div()
-                            .text_size(px(ds.typography.base_size * s))
+                            .id("picture-title")
+                            .debug_selector(|| "picture-title".into())
+                            .role(Role::Heading)
+                            .aria_level(2)
+                            .aria_label(title.clone())
+                            .text_size(px(ds.typography.base_size))
                             .font_weight(FontWeight::BOLD)
                             .text_color(theme.text_primary)
                             .child(title),
-                    )
-                    .child(
-                        div()
-                            .id("picture-enter-key")
-                            .debug_selector(|| "picture-enter-key".to_string())
-                            .px(px(ds.spacing.control_padding_x))
-                            .py(px(ds.spacing.control_padding_y * 0.5))
-                            .rounded(px(ds.corners.sm))
-                            .bg(theme.accent)
-                            .text_color(theme.text_on_accent)
-                            .cursor_pointer()
-                            .child("Enter API key for interactive data")
-                            .on_click(cx.listener(|this, _, _w, cx| this.open_key_popup(cx))),
                     ),
             )
             .child(
                 div()
+                    .id("speaker-picture-help")
+                    .role(Role::Group)
+                    .aria_label(picture_help)
                     .text_size(px(ds.typography.small_size * s))
                     .text_color(theme.text_secondary)
-                    .child("Picture only — measurement data requires an API key."),
+                    .child(picture_help),
             )
             .child(image)
     }
@@ -1593,37 +1655,176 @@ impl SpinoramaApp {
         let ds = cx.design();
         let s = self.font_scale();
         let def = self.current_graph();
+        let toolbar_picker = self.has_full_plot_picker();
+        if self.compact_contour_plot() {
+            return div()
+                .flex()
+                .flex_col()
+                .gap(px(ds.spacing.control_gap))
+                .when(!toolbar_picker, |el| {
+                    el.child(self.render_graph_dropdown(cx))
+                })
+                .child(self.render_contour_plot(cx));
+        }
+        let compact = self.compact_generic_frequency_plot();
         let title = format!(
             "{} — {}",
             def.label,
             self.selected_speaker.as_deref().unwrap_or("Unknown")
         );
-        let header = div()
-            .flex()
-            .flex_col()
-            .gap(px(ds.spacing.control_gap))
-            .child(
-                div()
-                    .text_size(px(ds.typography.large_size * s))
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(theme.text_primary)
-                    .child(title),
-            )
-            .child(self.render_graph_dropdown(cx));
+        let options = self.speaker_display();
+        let has_notes = self.supports_frequency_inspection()
+            && options.annotations
+            && self.generic_plot.as_ref().is_some_and(|plot| {
+                !(options.group_delay
+                    && crate::types::trace::PhaseControls::for_plots([plot]).group_delay)
+                    && super::frequency_interaction::has_chart_notes(&plot.layout.annotations)
+            });
+        let showing_notes = has_notes && self.chart_notes_open();
+        let inspect = (!showing_notes)
+            .then(|| self.frequency_inspect_actions(cx))
+            .flatten();
+        let notes =
+            has_notes.then(|| Self::chart_notes_button("generic-notes-toggle", showing_notes, cx));
+        let actions = (inspect.is_some() || notes.is_some()).then(|| {
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_1()
+                .children(inspect)
+                .children(notes)
+        });
+        let header = if compact {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(ds.spacing.control_gap))
+                .when(!toolbar_picker, |el| {
+                    el.child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(self.render_graph_dropdown(cx)),
+                    )
+                })
+                .children(actions)
+        } else {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(ds.spacing.control_gap))
+                .child(
+                    div()
+                        .text_size(px(ds.typography.large_size * s))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(theme.text_primary)
+                        .child(title),
+                )
+                .children(actions)
+                .when(!toolbar_picker && !self.is_native_speaker_detail(), |el| {
+                    el.child(self.render_graph_dropdown(cx))
+                })
+        };
         let body: Div = match self.generic_load_state {
             LoadState::Idle => self.render_welcome(cx),
             LoadState::Loading => self.render_loading(cx),
             LoadState::Error(ref e) => self.render_error(e, cx),
             LoadState::Loaded => {
-                let w = self.content_width;
-                let h = (w * 0.5).min(self.content_height * 0.62).max(240.0);
                 // Display options transform a copy; the stored
                 // payload stays pristine for option changes back.
-                let plot_view = self
-                    .generic_plot
-                    .as_ref()
-                    .map(|plot| crate::types::apply_display_options(plot, &self.graph_options));
-                let options = self.graph_options;
+                let plot_view = self.generic_plot.as_ref().map(|plot| {
+                    if self.chart_only && options == crate::types::GraphDisplayOptions::default() {
+                        plot.clone()
+                    } else {
+                        crate::types::apply_display_options(plot, &options)
+                    }
+                });
+                let legend_plot = plot_view.as_ref().filter(|plot| {
+                    options.legend
+                        && plot.traces.iter().any(|trace| {
+                            trace.visible && trace.show_legend && !trace.name.is_empty()
+                        })
+                });
+                let gap = if compact {
+                    ds.spacing.control_gap
+                } else {
+                    ds.spacing.section_gap
+                };
+                let layout = LegendLayout::new(
+                    self.content_width,
+                    gap,
+                    legend_plot.map(|_| options.legend_position),
+                );
+                let w = layout.plot_width;
+                let preferred_height = (w * 0.5).min(self.content_height * 0.62);
+                let legend_row =
+                    (compact && legend_plot.is_some() && !layout.is_side()).then(|| {
+                        (12.0 * s * 1.25).ceil().max(18.0) + ds.spacing.control_padding_y * 2.0
+                    });
+                let h = if compact {
+                    let header_height = super::frequency_panel::graph_picker_height(&ds);
+                    let text_scale = options.text_size.scale();
+                    let axis_height = interactive_frequency_axis_height(w, text_scale);
+                    let legend_height = legend_row.map_or(0.0, |height| height + gap);
+                    let domain = self.visible_frequency_range();
+                    let has_band = plot_view
+                        .iter()
+                        .flat_map(|plot| &plot.traces)
+                        .filter(|trace| {
+                            trace.visible && !self.hidden_generic_traces.contains(&trace.name)
+                        })
+                        .filter_map(crate::types::GenericTrace::unmeasured_band)
+                        .any(|(low, high)| {
+                            domain.is_none_or(|domain| low < domain.1 && high > domain.0)
+                        });
+                    let band_key = if has_band {
+                        frequency_band_key_height(text_scale)
+                    } else {
+                        0.0
+                    };
+                    let available = self.content_height
+                        - header_height
+                        - gap
+                        - axis_height
+                        - legend_height
+                        - band_key;
+                    preferred_height
+                        .min(available)
+                        .max(super::frequency_panel::MIN_FIELD_HEIGHT)
+                } else {
+                    preferred_height.max(240.0)
+                };
+                let legend = legend_plot.map(|plot| {
+                    let legend = self.render_generic_legend(plot, layout.is_side(), cx);
+                    if let Some(row) = legend_row {
+                        div().child(
+                            div()
+                                .id("generic-frequency-legend-strip")
+                                .w_full()
+                                .h(px(row))
+                                .overflow_x_scroll()
+                                .child(
+                                    legend
+                                        .h(px(row))
+                                        .py_0()
+                                        .flex_nowrap()
+                                        .justify_start()
+                                        .whitespace_nowrap(),
+                                ),
+                        )
+                    } else if compact && layout.is_side() {
+                        div().child(
+                            div()
+                                .id("generic-frequency-legend-side")
+                                .max_h(px(h))
+                                .overflow_y_scroll()
+                                .child(legend.flex_col().items_start()),
+                        )
+                    } else {
+                        legend
+                    }
+                });
                 let subplot_view = plot_view
                     .as_ref()
                     .filter(|plot| !plot.layout.subplots.is_empty())
@@ -1647,15 +1848,7 @@ impl SpinoramaApp {
                         )
                     });
                 if let Some((chart, plot_title)) = subplot_view {
-                    let sheet = div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(ds.spacing.section_gap))
-                        .child(chart)
-                        .child(self.render_generic_legend(
-                            plot_view.as_ref().expect("subplot view implies a plot"),
-                            cx,
-                        ));
+                    let sheet = layout.arrange(div().flex().flex_col().gap(px(gap)), chart, legend);
                     if self.chart_only {
                         div()
                             .flex()
@@ -1679,8 +1872,11 @@ impl SpinoramaApp {
                 } else {
                     match def.renderer {
                         GraphRenderer::Contour => self.render_contour_plot(cx),
-                        GraphRenderer::Surface3d => self.render_surface_3d_plot(cx),
-                        GraphRenderer::Sphere => self.render_sphere_plot(cx),
+                        GraphRenderer::Surface3d => self.render_surface_3d_plot(true, cx),
+                        GraphRenderer::Sphere => match self.contour_axes() {
+                            Some(axes) => self.render_measured_globe_fallback(axes, cx),
+                            None => self.render_error("No measured globe is available.", cx),
+                        },
                         GraphRenderer::PolarChart => match plot_view {
                             Some(ref plot) => {
                                 // Headless pictures fill the frame; the
@@ -1691,18 +1887,17 @@ impl SpinoramaApp {
                                     w.min(h * 1.4).min(620.0)
                                 };
                                 let plot_title = plot.layout.title.clone();
-                                let chart = div()
-                                    .flex()
-                                    .flex_col()
-                                    .items_center()
-                                    .gap(px(ds.spacing.section_gap))
-                                    .child(render_generic_polar(
+                                let chart = layout.arrange(
+                                    div().flex().flex_col().items_center().gap(px(gap)),
+                                    render_generic_polar(
                                         plot,
                                         &self.hidden_generic_traces,
                                         size,
                                         &theme,
-                                    ))
-                                    .child(self.render_generic_legend(plot, cx));
+                                        (!self.chart_only).then_some(&options),
+                                    ),
+                                    legend,
+                                );
                                 if self.chart_only {
                                     div()
                                         .flex()
@@ -1725,28 +1920,68 @@ impl SpinoramaApp {
                             None => self.render_welcome(cx),
                         },
                         GraphRenderer::BarChart => match plot_view {
-                            Some(ref plot) => div()
-                                .flex()
-                                .flex_col()
-                                .gap(px(ds.spacing.section_gap))
-                                .child(render_generic_bars(
+                            Some(ref plot) => layout.arrange(
+                                div().flex().flex_col().gap(px(gap)),
+                                render_generic_bars(
                                     plot,
                                     &self.hidden_generic_traces,
                                     w,
                                     h,
                                     &theme,
                                     options.grid,
-                                ))
-                                .child(self.render_generic_legend(plot, cx)),
+                                ),
+                                legend,
+                            ),
                             None => self.render_welcome(cx),
                         },
                         _ => match plot_view {
+                            Some(ref plot) if self.supports_frequency_inspection() => {
+                                if showing_notes {
+                                    Self::render_chart_notes(
+                                        "generic-notes-list",
+                                        super::frequency_interaction::chart_notes(
+                                            &plot.layout.annotations,
+                                            [
+                                                crate::render::primary_frequency_title(plot, def),
+                                                crate::render::secondary_frequency_title(plot),
+                                            ],
+                                            None,
+                                        ),
+                                        h + interactive_frequency_axis_height(
+                                            w,
+                                            options.text_size.scale(),
+                                        ),
+                                        options.text_size.scale(),
+                                        cx,
+                                    )
+                                } else if self.frequency_values_open() {
+                                    self.render_generic_frequency_values(
+                                        plot,
+                                        def,
+                                        &self.hidden_generic_traces,
+                                        None,
+                                        self.font_scale(),
+                                        cx,
+                                    )
+                                } else {
+                                    let chart = self.render_inspectable_frequency_chart(
+                                        plot,
+                                        def,
+                                        (w, h),
+                                        &options,
+                                        cx,
+                                    );
+                                    layout.arrange(
+                                        div().flex().flex_col().gap(px(gap)),
+                                        chart,
+                                        legend,
+                                    )
+                                }
+                            }
                             Some(ref plot) => {
-                                let chart = div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(ds.spacing.section_gap))
-                                    .child(render_generic_freq_chart(
+                                let chart = layout.arrange(
+                                    div().flex().flex_col().gap(px(gap)),
+                                    render_generic_freq_chart(
                                         plot,
                                         def,
                                         &self.hidden_generic_traces,
@@ -1754,8 +1989,9 @@ impl SpinoramaApp {
                                         h,
                                         &theme,
                                         &options,
-                                    ))
-                                    .child(self.render_generic_legend(plot, cx));
+                                    ),
+                                    legend,
+                                );
                                 if self.chart_only {
                                     div()
                                         .flex()
@@ -1792,8 +2028,13 @@ impl SpinoramaApp {
         div()
             .flex()
             .flex_col()
-            .gap(px(ds.spacing.section_gap * 1.5))
-            .child(header)
+            .gap(px(if compact {
+                ds.spacing.control_gap
+            } else {
+                ds.spacing.section_gap * 1.5
+            }))
+            .when(self.frequency_values_open(), |el| el.flex_1().min_h_0())
+            .child(header.flex_shrink_0())
             .child(body)
     }
 
@@ -1870,21 +2111,19 @@ impl SpinoramaApp {
         .into_any_element()
     }
 
-    pub fn render_generic_legend(
-        &mut self,
+    fn render_generic_legend(
+        &self,
         plot: &crate::types::PlotData,
+        sidebar: bool,
         cx: &mut Context<Self>,
     ) -> Div {
-        if !self.graph_options.legend {
-            return div();
-        }
         let theme = cx.theme();
         let ds = cx.design();
-        let plot = plot.clone();
         // Same look and feel as the CEA2034 legend (render_legend):
         // entries centred on a muted rounded band.
         let font_size = (12.0 * self.font_scale()).round();
         let row_height = (font_size * 1.25).ceil().max(18.0);
+        let labels = self.speaker_display().legend_labels;
         div()
             .flex()
             .flex_wrap()
@@ -1899,360 +2138,148 @@ impl SpinoramaApp {
                     return None;
                 }
                 let hidden = self.hidden_generic_traces.contains(&trace.name);
-                let name = trace.name.clone();
+                let key = trace.name.clone();
+                let name = crate::types::LegendLabels::Full.format(&trace.name);
                 let color = trace.fill_color.unwrap_or(trace.color);
                 Some(
-                    div()
-                        .id(ElementId::NamedInteger("generic-legend".into(), i as u64))
-                        .flex()
-                        .h(px(row_height))
-                        .items_center()
-                        .gap(px(ds.spacing.control_gap))
-                        .rounded(px(ds.corners.sm))
-                        .cursor_pointer()
-                        .when(hidden, |el| el.opacity(0.35))
-                        .hover(|el| el.bg(theme.surface_hover))
-                        .child(Self::legend_swatch(
-                            trace.marker_symbol.filter(|_| {
-                                matches!(
-                                    trace.mode,
-                                    crate::types::TraceMode::Markers
-                                        | crate::types::TraceMode::LinesMarkers
-                                )
-                            }),
-                            color,
-                        ))
-                        .child(
-                            div()
-                                .h(px(row_height))
-                                .line_height(px(row_height))
-                                .text_size(px(font_size))
-                                .text_color(theme.text_primary)
-                                .child(trace.name.clone()),
-                        )
-                        .on_click(cx.listener(move |this, _, _w, cx| {
-                            if this.hidden_generic_traces.contains(&name) {
-                                this.hidden_generic_traces.remove(&name);
-                            } else {
-                                this.hidden_generic_traces.insert(name.clone());
-                            }
-                            cx.notify();
-                        })),
+                    Self::legend_toggle(("generic-legend", i), name, !hidden, cx, move |app| {
+                        let hidden = &mut app.hidden_generic_traces;
+                        if !hidden.remove(&key) {
+                            hidden.insert(key.clone());
+                        }
+                    })
+                    .flex()
+                    .when(sidebar, |el| el.w_full().min_h(px(row_height)))
+                    .when(!sidebar, |el| el.h(px(row_height)))
+                    .items_center()
+                    .gap(px(ds.spacing.control_gap))
+                    .rounded(px(ds.corners.sm))
+                    .cursor_pointer()
+                    .when(hidden, |el| el.opacity(0.35))
+                    .hover(|el| el.bg(theme.surface_hover))
+                    .child(Self::legend_swatch(
+                        trace.marker_symbol.filter(|_| {
+                            matches!(
+                                trace.mode,
+                                crate::types::TraceMode::Markers
+                                    | crate::types::TraceMode::LinesMarkers
+                            )
+                        }),
+                        color,
+                    ))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .when(!sidebar, |el| el.h(px(row_height)))
+                            .line_height(px(row_height))
+                            .text_size(px(font_size))
+                            .text_color(theme.text_primary)
+                            .child(labels.format(&trace.name).to_owned()),
+                    ),
                 )
             }))
     }
 
-    pub fn render_graph_dropdown(&mut self, cx: &mut Context<Self>) -> Stateful<Div> {
-        let theme = cx.theme();
-        let ds = cx.design();
-        let entity = cx.entity().clone();
-        let current = self.current_graph().label;
-        let open = self.graph_dropdown_open;
-        div()
-            .relative()
-            .id("graph-dropdown-container")
-            .child(
-                div()
-                    .id("graph-select")
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .px(px(ds.spacing.control_padding_x))
-                    .py(px(ds.spacing.control_padding_y))
-                    .min_w(px(260.0))
-                    .bg(theme.surface)
-                    .border_1()
-                    .border_color(theme.border)
-                    .rounded(px(ds.corners.md))
-                    .cursor_pointer()
-                    .text_size(px(ds.typography.small_size))
-                    .child(div().text_color(theme.text_primary).child(current))
-                    .child(div().text_color(theme.text_secondary).child("▼"))
-                    .on_mouse_down(MouseButton::Left, move |_, _w, cx| {
-                        entity.update(cx, |this, cx| {
-                            this.graph_dropdown_open = !this.graph_dropdown_open;
-                            this.options_menu_open = None;
-                            cx.notify();
-                        });
-                    }),
+    /// Renders the graph choices for the current speaker.
+    pub fn render_graph_dropdown(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let native = self.is_native_speaker_detail() || self.has_full_plot_picker();
+        let (current, order) = if native {
+            (self.speaker_graph_index(), self.speaker_graph_choices())
+        } else {
+            (
+                Some(self.selected_graph_index),
+                (0..GRAPH_CATALOG.len()).collect(),
             )
-            .when(open, |el| {
-                let entity = cx.entity().clone();
-                el.child(
-                    deferred(
-                        div()
-                            .id("graph-dropdown")
-                            .absolute()
-                            .top_full()
-                            .left_0()
-                            .mt(px(ds.spacing.grid_unit))
-                            .w(px(340.0))
-                            .max_h(px(400.0))
-                            .overflow_y_scroll()
-                            .bg(theme.surface)
-                            .border_1()
-                            .border_color(theme.border)
-                            .rounded(px(ds.corners.md))
-                            .shadow_lg()
-                            .py(px(ds.spacing.control_padding_y * 0.5))
-                            .children(GRAPH_CATALOG.iter().enumerate().map(|(i, g)| {
-                                let selected = i == self.selected_graph_index;
-                                let entity = entity.clone();
-                                div()
-                                    .id(ElementId::NamedInteger("graph-opt".into(), i as u64))
-                                    .px(px(ds.spacing.control_padding_x))
-                                    .py(px(6.0))
-                                    .cursor_pointer()
-                                    .text_size(px(ds.typography.small_size))
-                                    .when(selected, |el| {
-                                        el.bg(theme.accent).text_color(theme.text_on_accent)
-                                    })
-                                    .when(!selected, |el| {
-                                        el.text_color(theme.text_secondary)
-                                            .hover(|st| st.bg(theme.surface_hover))
-                                    })
-                                    .child(g.label)
-                                    .on_mouse_down(MouseButton::Left, move |_, _w, cx| {
-                                        entity.update(cx, |this, cx| {
-                                            this.selected_graph_index = i;
-                                            this.graph_dropdown_open = false;
-                                            this.hidden_generic_traces.clear();
-                                            this.load_generic_data(cx);
-                                            cx.notify();
-                                        });
-                                    })
-                            })),
-                    )
-                    .with_priority(1),
-                )
+        };
+        let saved_images = self
+            .speaker_saved_images
+            .as_ref()
+            .filter(|(measurement, _)| {
+                native
+                    && self.graph_dropdown_open
+                    && self.selected_published_plot().as_ref() == Some(measurement)
+            });
+        let current_position = current.and_then(|index| order.iter().position(|&i| i == index));
+        let options = order
+            .into_iter()
+            .map(|index| {
+                let name = GRAPH_CATALOG[index].label;
+                let label = if saved_images.is_some_and(|(_, saved)| saved.contains(&index)) {
+                    SharedString::from(format!("Saved image · {name}"))
+                } else {
+                    SharedString::from(name)
+                };
+                SelectOption::new(index.to_string(), label)
             })
+            .collect();
+        let app = cx.entity().downgrade();
+        let toggle = app.clone();
+        let highlight = app.clone();
+        let picker = gpui_ui_kit::Select::new("speaker-graph-picker")
+            .aria_label("Graph")
+            .options(options)
+            .selected(current.map(|index| index.to_string()).unwrap_or_default())
+            .is_open(self.graph_dropdown_open)
+            .highlighted_index(self.menu_highlight.or(current_position))
+            .on_highlight(move |index, _, cx| {
+                let _ = highlight.update(cx, |app, _| app.menu_highlight = index);
+            })
+            .on_toggle(move |open, _, cx| {
+                let _ = toggle.update(cx, |app, cx| {
+                    app.graph_dropdown_open = open;
+                    if open {
+                        app.close_display_panel();
+                    }
+                    if native && open {
+                        app.check_saved_speaker_images(cx);
+                    }
+                    cx.notify();
+                });
+            })
+            .on_change(move |value, _, cx| {
+                let Ok(index) = value.parse::<usize>() else {
+                    return;
+                };
+                let _ = app.update(cx, |app, cx| {
+                    if native {
+                        app.show_speaker_graph(index, cx);
+                    } else {
+                        app.selected_graph_index = index;
+                        app.view_display = PlotOverrides::default();
+                        app.hidden_generic_traces.clear();
+                        app.load_generic_data(cx);
+                        cx.notify();
+                    }
+                });
+            });
+        div()
+            .id("graph-dropdown-container")
+            .debug_selector(|| "speaker-graph-select".into())
+            .max_w(px(320.0))
+            .child(picker)
     }
 
-    /// Modal popup asking for the API key.
-    pub fn render_key_popup(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let ds = cx.design();
-        let key_error = self.key_error.clone();
-        let key_len = self.key_input.chars().count();
-        let masked: String = if self.key_show_plain {
-            self.key_input.clone()
-        } else {
-            mask_key(&self.key_input)
+    fn check_saved_speaker_images(&mut self, cx: &mut Context<Self>) {
+        self.speaker_saved_images = None;
+        self.speaker_saved_images_check = None;
+        let Some(measurement) = self.selected_published_plot() else {
+            return;
         };
-        div()
-            .id("key-popup-backdrop")
-            .absolute()
-            .inset_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(gpui::rgba(0x00000088))
-            // Swallow clicks so nothing behind the modal reacts.
-            .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                cx.stop_propagation();
-            })
-            .child(
-                div()
-                    .id("key-popup")
-                    .track_focus(&self.key_focus)
-                    .focusable()
-                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, _w, cx| {
-                        this.handle_key_popup_key(event, cx);
-                    }))
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                        cx.stop_propagation();
-                    })
-                    .w(px(440.0))
-                    .flex()
-                    .flex_col()
-                    .gap(px(ds.spacing.section_gap))
-                    .p(px(ds.spacing.card_padding))
-                    .bg(theme.surface)
-                    .border_1()
-                    .border_color(theme.border)
-                    .rounded(px(ds.corners.lg))
-                    .shadow_lg()
-                    .child(
-                        div()
-                            .text_size(px(ds.typography.large_size))
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(theme.text_primary)
-                            .child("Spinorama API key"),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(ds.typography.small_size))
-                            .text_color(theme.text_secondary)
-                            .child("Full access needs an API key. Without one, use Demo mode (10 speakers, full interactive charts, no key)."),
-                    )
-                    // Self-managed masked field: click to focus, type or
-                    // paste (Cmd/Ctrl+V). Display is `*` per character.
-                    .child(KeyInputElement {
-                        focus_handle: self.key_focus.clone(),
-                        entity: cx.entity(),
-                        child: div()
-                            .id("key-field")
-                            .debug_selector(|| "key-field".to_string())
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(ds.spacing.control_gap))
-                            .px(px(ds.spacing.control_padding_x))
-                            .py(px(ds.spacing.control_padding_y))
-                            .bg(theme.background)
-                            .border_1()
-                            .border_color(theme.accent)
-                            .rounded(px(ds.corners.md))
-                            .cursor_text()
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|this, _, window, cx| {
-                                    window.focus(&this.key_focus.clone(), cx);
-                                    cx.stop_propagation();
-                                }),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .text_size(px(ds.typography.base_size))
-                                    .text_color(if key_len == 0 {
-                                        theme.text_muted
-                                    } else {
-                                        theme.text_primary
-                                    })
-                                    .child(if key_len == 0 {
-                                        "Paste or type your API key…".to_string()
-                                    } else {
-                                        masked
-                                    }),
-                            )
-                            .child(
-                                div()
-                                    .id("key-paste")
-                                    .debug_selector(|| "key-paste".to_string())
-                                    .flex_none()
-                                    .px(px(6.0))
-                                    .py(px(2.0))
-                                    .rounded(px(ds.corners.sm))
-                                    .bg(theme.accent)
-                                    .text_size(px(ds.typography.small_size))
-                                    .text_color(theme.text_on_accent)
-                                    .cursor_pointer()
-                                    .child("Paste")
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(|this, _, window, cx| {
-                                            cx.stop_propagation();
-                                            if let Some(text) = cx
-                                                .read_from_clipboard()
-                                                .and_then(|item| item.text())
-                                            {
-                                                this.key_input.push_str(text.trim());
-                                                this.key_error = None;
-                                            }
-                                            let focus = this.key_focus.clone();
-                                            window.focus(&focus, cx);
-                                            cx.notify();
-                                        }),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .id("key-toggle-visibility")
-                                    .debug_selector(|| "key-toggle-visibility".to_string())
-                                    .flex_none()
-                                    .px(px(6.0))
-                                    .py(px(2.0))
-                                    .rounded(px(ds.corners.sm))
-                                    .text_size(px(ds.typography.small_size))
-                                    .text_color(theme.text_secondary)
-                                    .cursor_pointer()
-                                    .child(if self.key_show_plain { "Hide" } else { "Show" })
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(|this, _, _w, cx| {
-                                            this.key_show_plain = !this.key_show_plain;
-                                            cx.stop_propagation();
-                                            cx.notify();
-                                        }),
-                                    ),
-                            )
-                            .into_any_element(),
-                    })
-                    .child(
-                        div()
-                            .text_size(px(ds.typography.small_size))
-                            .text_color(theme.text_muted)
-                            .child(if key_len == 0 {
-                                "No key entered yet.".to_string()
-                            } else {
-                                format!("{key_len} characters entered.")
-                            }),
-                    )
-                    .when_some(key_error, |el, error| {
-                        el.child(
-                            div()
-                                .text_size(px(ds.typography.small_size))
-                                .text_color(theme.error)
-                                .child(error),
-                        )
-                    })
-                    .child(
-                        div()
-                            .flex()
-                            .gap(px(ds.spacing.control_gap))
-                            .child(
-                                div()
-                                    .id("key-submit")
-                                    .debug_selector(|| "key-submit".to_string())
-                                    .px(px(ds.spacing.control_padding_x))
-                                    .py(px(ds.spacing.control_padding_y))
-                                    .rounded(px(ds.corners.md))
-                                    .bg(theme.accent)
-                                    .text_color(theme.text_on_accent)
-                                    .cursor_pointer()
-                                    .child("Save and continue")
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(|this, _, _w, cx| {
-                                            cx.stop_propagation();
-                                            this.submit_api_key(cx);
-                                        }),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .id("key-demo")
-                                    .debug_selector(|| "key-demo".to_string())
-                                    .px(px(ds.spacing.control_padding_x))
-                                    .py(px(ds.spacing.control_padding_y))
-                                    .rounded(px(ds.corners.md))
-                                    .border_1()
-                                    .border_color(theme.accent)
-                                    .bg(theme.surface)
-                                    .text_color(theme.text_primary)
-                                    .cursor_pointer()
-                                    .child("Demo mode")
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(|this, _, _w, cx| {
-                                            cx.stop_propagation();
-                                            this.enter_demo_mode(cx);
-                                        }),
-                                    ),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(ds.typography.small_size))
-                            .text_color(theme.text_muted)
-                            .child(if cfg!(target_family = "wasm") {
-                                "On the web the key is kept in memory only for this session."
-                            } else {
-                                "The key is saved in your OS credential store, never in a file."
-                            }),
-                    ),
-            )
+        if self.local_state.public_asset_directory().is_none() {
+            return;
+        }
+        let scan = self.scan_saved_speaker_images(&measurement, self.speaker_graph_choices(), cx);
+        self.speaker_saved_images_check = Some(cx.spawn(async move |app, cx| {
+            let saved = scan.await;
+            let _ = app.update(cx, |app, cx| {
+                if app.graph_dropdown_open
+                    && app.selected_published_plot().as_ref() == Some(&measurement)
+                {
+                    app.speaker_saved_images = Some((measurement, saved));
+                    cx.notify();
+                }
+            });
+        }));
     }
 
     pub(super) fn render_welcome(&self, cx: &mut Context<Self>) -> Div {
@@ -2279,151 +2306,6 @@ impl SpinoramaApp {
                     .max_w(px(400.0))
                     .text_center()
                     .child("Select a speaker from the dropdown above to view its frequency response measurements from spinorama.org."),
-            )
-    }
-
-    /// Wrap a chart element with interactive mouse handlers for pan/drag and zoom
-    pub fn wrap_freq_spl_chart_interactive(
-        &self,
-        chart: Div,
-        chart_id: ChartId,
-        chart_width: f32,
-        chart_height: f32,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let entity = cx.entity().clone();
-        let entity2 = entity.clone();
-        let entity3 = entity.clone();
-        let entity4 = entity.clone();
-
-        // Get the chart bounds Rc for this chart type
-        let chart_bounds = match chart_id {
-            ChartId::FreqSpl => self.freq_spl_chart_bounds.clone(),
-            ChartId::SplContour => self.spl_contour_chart_bounds.clone(),
-            ChartId::DirectivityContour => self.directivity_contour_chart_bounds.clone(),
-        };
-        let chart_bounds_for_move = chart_bounds.clone();
-        let chart_bounds_for_prepaint = chart_bounds.clone();
-
-        let left_margin = freq_spl_plot_margins(chart_width, false).left_axis_width;
-
-        // Track drag start position for pan
-        let drag_start: Rc<RefCell<Option<(f32, f32)>>> = Rc::new(RefCell::new(None));
-        let drag_start_down = drag_start.clone();
-        let drag_start_move = drag_start.clone();
-        let drag_start_up = drag_start.clone();
-
-        // Helper to convert window position to chart-relative coordinates
-        // using the stored chart bounds
-        fn to_chart_coords(
-            pos: Point<Pixels>,
-            bounds: Option<&Bounds<Pixels>>,
-            left_margin: f32,
-            chart_width: f32,
-            chart_height: f32,
-        ) -> (f32, f32) {
-            if let Some(b) = bounds {
-                // Subtract wrapper origin to get element-relative coordinates
-                let rel_x = f32::from(pos.x) - f32::from(b.origin.x) - left_margin;
-                let rel_y = f32::from(pos.y) - f32::from(b.origin.y);
-                (
-                    rel_x.max(0.0).min(chart_width),
-                    rel_y.max(0.0).min(chart_height),
-                )
-            } else {
-                // Fallback: no bounds captured yet, use raw position with just X margin
-                let chart_x = (f32::from(pos.x) - left_margin).max(0.0).min(chart_width);
-                let chart_y = f32::from(pos.y).max(0.0).min(chart_height);
-                (chart_x, chart_y)
-            }
-        }
-
-        // Outer wrapper that captures bounds via on_children_prepainted
-        div()
-            .on_children_prepainted(move |children_bounds, _window, _cx| {
-                // The first child is our inner interactive div - store its bounds
-                if let Some(inner_bounds) = children_bounds.first() {
-                    *chart_bounds_for_prepaint.borrow_mut() = Some(*inner_bounds);
-                }
-            })
-            .child(
-                // Inner div with mouse handlers and id
-                div()
-                    .id(match chart_id {
-                        ChartId::FreqSpl => "freq-spl-chart",
-                        ChartId::SplContour => "spl-contour-chart",
-                        ChartId::DirectivityContour => "directivity-contour-chart",
-                    })
-                    .relative()
-                    .cursor_grab()
-                    .child(chart)
-                    // Mouse down to start pan
-                    .on_mouse_down(MouseButton::Left, move |event, _window, cx| {
-                        let pos = event.position;
-                        let bounds = chart_bounds.borrow();
-                        let (chart_x, chart_y) = to_chart_coords(
-                            pos,
-                            bounds.as_ref(),
-                            left_margin,
-                            chart_width,
-                            chart_height,
-                        );
-
-                        *drag_start_down.borrow_mut() = Some((chart_x, chart_y));
-
-                        entity.update(cx, |this, _cx| {
-                            this.active_brush_chart = Some(chart_id);
-                        });
-                    })
-                    // Mouse move to pan during drag
-                    .on_mouse_move(move |event, _window, cx| {
-                        if let Some((start_x, start_y)) = *drag_start_move.borrow() {
-                            let pos = event.position;
-                            let bounds = chart_bounds_for_move.borrow();
-                            let (chart_x, chart_y) = to_chart_coords(
-                                pos,
-                                bounds.as_ref(),
-                                left_margin,
-                                chart_width,
-                                chart_height,
-                            );
-
-                            let dx = chart_x - start_x;
-                            let dy = chart_y - start_y;
-
-                            if dx.abs() > 1.0 || dy.abs() > 1.0 {
-                                entity2.update(cx, |this, cx| {
-                                    this.apply_pan(chart_id, dx, dy, chart_width, chart_height);
-                                    cx.notify();
-                                });
-                                // Update drag start for continuous panning
-                                *drag_start_move.borrow_mut() = Some((chart_x, chart_y));
-                            }
-                        }
-                    })
-                    // Mouse up to end pan
-                    .on_mouse_up(MouseButton::Left, move |_event, _window, cx| {
-                        *drag_start_up.borrow_mut() = None;
-                        entity3.update(cx, |this, _cx| {
-                            this.active_brush_chart = None;
-                        });
-                    })
-                    // Double click to reset zoom
-                    .on_click(move |event, _window, cx| {
-                        // Check for double-click (click_count >= 2)
-                        if event.click_count() >= 2 {
-                            entity4.update(cx, |this, cx| {
-                                match chart_id {
-                                    ChartId::FreqSpl => this.freq_spl_zoom.reset(),
-                                    ChartId::SplContour => this.spl_contour_zoom.reset(),
-                                    ChartId::DirectivityContour => {
-                                        this.directivity_contour_zoom.reset();
-                                    }
-                                }
-                                cx.notify();
-                            });
-                        }
-                    }),
             )
     }
 
@@ -2476,48 +2358,6 @@ impl SpinoramaApp {
         zoom_state.zoom_to(x_min, x_max, y_min, y_max);
     }
 
-    /// Apply pan/drag by converting pixel delta to domain delta
-    pub(super) fn apply_pan(
-        &mut self,
-        chart_id: ChartId,
-        dx: f32,
-        dy: f32,
-        chart_width: f32,
-        chart_height: f32,
-    ) {
-        let (zoom_state, is_log_x) = match chart_id {
-            ChartId::FreqSpl => (&mut self.freq_spl_zoom, true),
-            ChartId::SplContour => (&mut self.spl_contour_zoom, true),
-            ChartId::DirectivityContour => (&mut self.directivity_contour_zoom, true),
-        };
-
-        let (x_min, x_max) = zoom_state.x_domain();
-        let (y_min, y_max) = zoom_state.y_domain();
-
-        // Convert pixel delta to domain delta
-        let (new_x_min, new_x_max) = if is_log_x {
-            // For log scale, pan in log space
-            let log_min = x_min.ln();
-            let log_max = x_max.ln();
-            let log_range = log_max - log_min;
-            let log_delta = -f64::from(dx) * log_range / f64::from(chart_width);
-            ((log_min + log_delta).exp(), (log_max + log_delta).exp())
-        } else {
-            let x_range = x_max - x_min;
-            let domain_dx = -f64::from(dx) * x_range / f64::from(chart_width);
-            (x_min + domain_dx, x_max + domain_dx)
-        };
-
-        // Y is linear, and inverted (screen Y increases downward)
-        let y_range = y_max - y_min;
-        let domain_dy = f64::from(dy) * y_range / f64::from(chart_height);
-        let new_y_min = y_min + domain_dy;
-        let new_y_max = y_max + domain_dy;
-
-        // Apply the pan by zooming to the new domain
-        zoom_state.zoom_to(new_x_min, new_x_max, new_y_min, new_y_max);
-    }
-
     pub(super) fn render_loading(&self, cx: &mut Context<Self>) -> Div {
         let theme = cx.theme();
         let ds = cx.design();
@@ -2565,266 +2405,274 @@ impl SpinoramaApp {
     }
 }
 
-/// Element wrapper that registers the platform text-input handler for
-/// the key field, so OS paste (Edit > Paste, Cmd/Ctrl+V delivered as
-/// text input, IME) reaches [`SpinoramaApp::replace_text_in_range`]
-/// instead of being swallowed by the platform.
-struct KeyInputElement {
-    child: gpui::AnyElement,
-    focus_handle: FocusHandle,
-    entity: Entity<SpinoramaApp>,
-}
-
-impl gpui::Element for KeyInputElement {
-    type RequestLayoutState = ();
-    type PrepaintState = ();
-
-    fn id(&self) -> Option<ElementId> {
-        None
-    }
-
-    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
-        None
-    }
-
-    fn request_layout(
-        &mut self,
-        _id: Option<&GlobalElementId>,
-        _inspector_id: Option<&InspectorElementId>,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> (LayoutId, Self::RequestLayoutState) {
-        (self.child.request_layout(window, cx), ())
-    }
-
-    fn prepaint(
-        &mut self,
-        _id: Option<&GlobalElementId>,
-        _inspector_id: Option<&InspectorElementId>,
-        _bounds: Bounds<Pixels>,
-        _request_layout: &mut Self::RequestLayoutState,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Self::PrepaintState {
-        window.set_focus_handle(&self.focus_handle, cx);
-        self.child.prepaint(window, cx);
-    }
-
-    fn paint(
-        &mut self,
-        _id: Option<&GlobalElementId>,
-        _inspector_id: Option<&InspectorElementId>,
-        bounds: Bounds<Pixels>,
-        _request_layout: &mut Self::RequestLayoutState,
-        _prepaint: &mut Self::PrepaintState,
-        window: &mut Window,
-        cx: &mut App,
-    ) {
-        window.handle_input(
-            &self.focus_handle,
-            ElementInputHandler::new(bounds, self.entity.clone()),
-            cx,
-        );
-        self.child.paint(window, cx);
-    }
-}
-
-impl IntoElement for KeyInputElement {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
+#[cfg(any(target_os = "android", target_os = "ios"))]
+impl SpinoramaApp {
+    /// Reports the first rendered frame matching the host's startup target.
+    pub fn with_mobile_startup(
+        mut self,
+        target: MobileStartupTarget,
+        report: impl FnOnce(MobileStartupFrame) + 'static,
+    ) -> Self {
+        self.mobile_startup = Some(MobileStartup {
+            target,
+            report: Box::new(report),
+        });
         self
     }
-}
 
-fn utf16_to_char_index(text: &str, utf16_index: usize) -> usize {
-    let mut pos = 0usize;
-    for (char_index, ch) in text.chars().enumerate() {
-        if pos >= utf16_index {
-            return char_index;
-        }
-        pos += ch.len_utf16();
-    }
-    text.chars().count()
-}
-
-impl EntityInputHandler for SpinoramaApp {
-    fn text_for_range(
-        &mut self,
-        range: std::ops::Range<usize>,
-        adjusted_range: &mut Option<std::ops::Range<usize>>,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
-    ) -> Option<String> {
-        let start = utf16_to_char_index(&self.key_input, range.start);
-        let end = utf16_to_char_index(&self.key_input, range.end).max(start);
-        *adjusted_range = Some(
-            self.key_input
-                .chars()
-                .take(start)
-                .map(char::len_utf16)
-                .sum::<usize>()
-                ..self
-                    .key_input
-                    .chars()
-                    .take(end)
-                    .map(char::len_utf16)
-                    .sum::<usize>(),
-        );
-        let start_byte = self
-            .key_input
-            .char_indices()
-            .nth(start)
-            .map_or(self.key_input.len(), |(i, _)| i);
-        let end_byte = self
-            .key_input
-            .char_indices()
-            .nth(end)
-            .map_or(self.key_input.len(), |(i, _)| i);
-        Some(self.key_input[start_byte..end_byte].to_string())
-    }
-
-    fn selected_text_range(
-        &mut self,
-        _ignore_disabled_input: bool,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
-    ) -> Option<UTF16Selection> {
-        let len: usize = self.key_input.chars().map(char::len_utf16).sum();
-        Some(UTF16Selection {
-            range: len..len,
-            reversed: false,
-        })
-    }
-
-    fn marked_text_range(
-        &self,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
-    ) -> Option<std::ops::Range<usize>> {
-        None
-    }
-
-    fn unmark_text(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {}
-
-    fn replace_text_in_range(
-        &mut self,
-        range: Option<std::ops::Range<usize>>,
-        text: &str,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.show_key_popup {
+    pub(super) fn report_browse_startup_frame(&mut self, window: &Window, results: usize) {
+        if results == 0 {
             return;
         }
-        // Paste / IME text: a key never contains whitespace or newlines.
-        let cleaned: String = text.chars().filter(|c| !c.is_whitespace()).collect();
-        if cleaned.is_empty() {
-            cx.notify();
-            return;
-        }
-        if let Some(range) = range {
-            let start = utf16_to_char_index(&self.key_input, range.start);
-            let end = utf16_to_char_index(&self.key_input, range.end).max(start);
-            let start_byte = self
-                .key_input
-                .char_indices()
-                .nth(start)
-                .map_or(self.key_input.len(), |(i, _)| i);
-            let end_byte = self
-                .key_input
-                .char_indices()
-                .nth(end)
-                .map_or(self.key_input.len(), |(i, _)| i);
-            // A full-range replacement from the platform is a fresh paste
-            // into an empty selection; appending is the expected result
-            // when the reported range covers existing text the user did
-            // not select in this simple field.
-            if start == 0 && end == self.key_input.chars().count() && !self.key_input.is_empty() {
-                self.key_input.push_str(&cleaned);
-            } else {
-                self.key_input.replace_range(start_byte..end_byte, &cleaned);
-            }
+        let frame = if self.catalog_freshness.is_saved() {
+            MobileStartupFrame::CachedBrowse
         } else {
-            self.key_input.push_str(&cleaned);
-        }
-        self.key_error = None;
-        cx.notify();
+            MobileStartupFrame::Browse
+        };
+        self.report_mobile_startup_frame(window, MobileStartupTarget::Browse, frame);
     }
 
-    fn replace_and_mark_text_in_range(
+    fn report_cea_startup_frame(&mut self, window: &Window) {
+        if self.mobile_startup.is_none()
+            || self.page != Page::Plot
+            || self.current_section != PlotSection::CEA2034
+            || self.chart_only
+            || self.pictures_only()
+            || self.data_load_state != LoadState::Loaded
+            || self.cea2034_curves.is_empty()
+            || self.frequency_values_open()
+            || self.chart_notes_open()
+        {
+            return;
+        }
+        self.report_mobile_startup_frame(
+            window,
+            MobileStartupTarget::Cea2034,
+            MobileStartupFrame::LiveCea2034,
+        );
+    }
+
+    fn report_mobile_startup_frame(
         &mut self,
-        range: Option<std::ops::Range<usize>>,
-        new_text: &str,
-        _new_selected_range: Option<std::ops::Range<usize>>,
-        window: &mut Window,
+        window: &Window,
+        target: MobileStartupTarget,
+        frame: MobileStartupFrame,
+    ) {
+        if let Some(startup) = self
+            .mobile_startup
+            .take_if(|startup| startup.target == target)
+        {
+            window.on_next_frame(move |_, _| (startup.report)(frame));
+        }
+    }
+}
+
+impl SpinoramaApp {
+    /// Whether a licence-restricted (`public_api = false`)
+    /// measurement is on screen in colour right now.
+    fn displays_restricted_measurement(&self) -> bool {
+        let on_headphone_page = matches!(self.page, Page::HeadphoneDetail | Page::HeadphonePlot);
+        if on_headphone_page && self.headphones.displayed_is_restricted() {
+            return true;
+        }
+        let Some(catalog) = &self.catalog else {
+            return false;
+        };
+        if self.page == Page::Compare && self.compare.displays_restricted(catalog) {
+            return true;
+        }
+        if let Some(measurement) = &self.published_measurement
+            && catalog.measurement_is_restricted(&measurement.speaker, &measurement.version)
+        {
+            return true;
+        }
+        self.current_catalog_measurement(catalog)
+            .is_some_and(|measurement| {
+                catalog.measurement_is_restricted(&measurement.speaker, &measurement.version)
+            })
+    }
+}
+
+impl SpinoramaApp {
+    /// Shell string in the current language.
+    pub(super) fn tr(&self, text: crate::strings::Text) -> &'static str {
+        text.get(self.language)
+    }
+
+    /// Adopts language changes from the miniapp menu (I18nState
+    /// global) and persists them; ensures the global exists on
+    /// mobile hosts that do not run through MiniApp.
+    fn sync_language(&mut self, cx: &mut Context<Self>) {
+        match cx.try_global::<gpui_ui_kit::i18n::I18nState>() {
+            Some(state) if state.language != self.language => {
+                self.language = state.language;
+                let code = state.language.code().to_owned();
+                let _ = self.local_state.update(|preferences| {
+                    preferences.language = Some(code);
+                    Ok(())
+                });
+            }
+            Some(_) => {}
+            None => {
+                let mut state = gpui_ui_kit::i18n::I18nState::new();
+                state.set_language(self.language);
+                cx.set_global(state);
+            }
+        }
+    }
+
+    /// Applies a language chosen in Settings.
+    pub(super) fn set_language(
+        &mut self,
+        language: gpui_ui_kit::i18n::Language,
         cx: &mut Context<Self>,
     ) {
-        self.replace_text_in_range(range, new_text, window, cx);
-    }
-
-    fn bounds_for_range(
-        &mut self,
-        _range_utf16: std::ops::Range<usize>,
-        element_bounds: Bounds<Pixels>,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
-    ) -> Option<Bounds<Pixels>> {
-        Some(element_bounds)
-    }
-
-    fn character_index_for_point(
-        &mut self,
-        _point: Point<Pixels>,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
-    ) -> Option<usize> {
-        Some(self.key_input.chars().map(char::len_utf16).sum())
-    }
-
-    fn accepts_text_input(&self, _window: &mut Window, _cx: &mut Context<Self>) -> bool {
-        self.show_key_popup
+        self.language = language;
+        if cx.try_global::<gpui_ui_kit::i18n::I18nState>().is_some() {
+            cx.global_mut::<gpui_ui_kit::i18n::I18nState>()
+                .set_language(language);
+        }
+        let code = language.code().to_owned();
+        let _ = self.local_state.update(|preferences| {
+            preferences.language = Some(code);
+            Ok(())
+        });
+        cx.notify();
     }
 }
 
 impl Render for SpinoramaApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let capture_protected = self.displays_restricted_measurement();
+        if capture_protected != self.capture_protected {
+            self.capture_protected = capture_protected;
+            crate::secure_window::set_capture_protected(window, capture_protected);
+        }
         #[cfg(target_family = "wasm")]
         if let Some(root) = web_sys::window()
             .and_then(|w| w.document())
             .and_then(|d| d.document_element())
         {
-            let state = match self.data_load_state {
-                LoadState::Loaded => match self.current_section {
-                    PlotSection::CEA2034 => "loaded",
-                    PlotSection::Contour | PlotSection::Surface3D | PlotSection::PolarContour
-                        if self.contour_data.is_none() =>
-                    {
-                        "unavailable"
-                    }
-                    _ if self.directivity_data.is_none() => "unavailable",
-                    _ => "loaded",
-                },
+            let generic = self.is_generic_section();
+            let load = if generic {
+                &self.generic_load_state
+            } else {
+                self.base_plot_load_state()
+            };
+            let state = match load {
+                LoadState::Loaded if generic || self.base_plot_ready() => "loaded",
+                LoadState::Loaded => "unavailable",
                 LoadState::Error(_) => "error",
                 _ => "loading",
             };
             let _ = root.set_attribute("data-spinorama-state", state);
         }
-        let theme = cx.theme();
+        self.apply_appearance(window, cx);
+        self.sync_language(cx);
         let ds = cx.design();
-        if self.show_key_popup && !self.key_focus.is_focused(window) {
-            window.focus(&self.key_focus, cx);
+        let viewport = window.viewport_size();
+        let visible = window.fully_visible_bounds();
+        let native = (self.safe_area)();
+        let insets = Edges {
+            top: native.top.max(visible.origin.y),
+            left: native.left.max(visible.origin.x),
+            bottom: native.bottom.max(viewport.height - visible.bottom()),
+            right: native.right.max(viewport.width - visible.right()),
+        };
+        if let Some(viewer) = &self.picture_viewer {
+            let theme = cx.theme();
+            return div()
+                .size_full()
+                .bg(theme.background)
+                .text_color(theme.text_primary)
+                .pt(insets.top)
+                .pb(insets.bottom)
+                .pl(insets.left)
+                .pr(insets.right)
+                .child(viewer.render(cx))
+                .into_any_element();
+        }
+        let win_w: f32 = (viewport.width - insets.left - insets.right).into();
+        let win_h: f32 = (viewport.height - insets.top - insets.bottom).into();
+        if let Some(curves) = self.render_compact_curve_screen(win_w, win_h, window, cx) {
+            self.sidebar_visible = false;
+            return self
+                .render_window_frame(curves, insets, cx)
+                .into_any_element();
+        }
+        self.sidebar_visible = !self.chart_only
+            && win_w >= super::navigation::SIDEBAR_MIN_WIDTH
+            && win_h >= super::navigation::SIDEBAR_MIN_HEIGHT
+            && !matches!(self.page, Page::Plot | Page::HeadphonePlot)
+            && !(self.page == Page::Statistics && self.analysis.statistics_expanded)
+            && !(self.page == Page::Compare && self.compare.expanded);
+        let win_w = if self.sidebar_visible {
+            win_w - super::navigation::SIDEBAR_WIDTH
+        } else {
+            win_w
+        };
+        if matches!(
+            self.page,
+            Page::Browse
+                | Page::SpeakerFilters(_)
+                | Page::SpeakerInfo
+                | Page::GraphGallery
+                | Page::Compare
+                | Page::Similar
+                | Page::Explore
+                | Page::Ranking
+                | Page::RankingMeasurements
+                | Page::Statistics
+                | Page::EqLibrary
+                | Page::EqPreset
+                | Page::HeadphoneBrowse
+                | Page::HeadphoneRanking
+                | Page::HeadphoneFilters(_)
+                | Page::HeadphoneDetail
+                | Page::HeadphonePlot
+                | Page::Settings
+                | Page::Help
+                | Page::OpenLink
+        ) && !self.chart_only
+        {
+            self.content_width = (win_w - ds.spacing.card_padding * 2.0).max(200.0);
+            self.content_height = (win_h - super::navigation::TOOLBAR_HEIGHT).max(200.0);
+            let content = match self.page {
+                Page::Browse => self.render_browse(window, cx),
+                Page::SpeakerFilters(list) => self.render_speaker_filters(list, cx),
+                Page::SpeakerInfo => self.render_speaker_info(cx),
+                Page::GraphGallery => self.render_gallery(cx),
+                Page::Explore => self.render_explore_menu(cx),
+                Page::Settings => self.render_settings(cx),
+                Page::Help => self.render_help(cx),
+                Page::OpenLink => self.render_link_status(cx),
+                Page::EqLibrary | Page::EqPreset => self.render_eq(cx),
+                Page::HeadphoneBrowse
+                | Page::HeadphoneRanking
+                | Page::HeadphoneFilters(_)
+                | Page::HeadphoneDetail
+                | Page::HeadphonePlot => self.render_headphones(cx),
+                _ => self.render_explore(cx),
+            };
+            return self
+                .render_window_frame(content, insets, cx)
+                .into_any_element();
         }
 
-        let bounds = window.bounds();
-        let win_w: f32 = bounds.size.width.into();
-        let win_h: f32 = bounds.size.height.into();
+        let full_plot = self.page == Page::Plot && !self.chart_only;
+        let navigation_h = if self.chart_only || cfg!(target_family = "wasm") {
+            0.0
+        } else {
+            super::navigation::TOOLBAR_HEIGHT
+        };
         let header_h = if self.chart_only {
             0.0_f32
+        } else if full_plot {
+            navigation_h
         } else if win_w < 700.0 {
-            180.0_f32
+            180.0 + navigation_h
         } else {
-            60.0_f32
+            60.0 + navigation_h
         }
         .max(if self.chart_only {
             0.0
@@ -2833,31 +2681,48 @@ impl Render for SpinoramaApp {
                 + ds.spacing.control_padding_y * 2.0
                 + ds.spacing.grid_unit * 2.0
         });
-        let options_h = if self.chart_only || self.picture_mode {
+        let padding = ds.spacing.card_padding * 2.0;
+        let plot_picker = self.has_full_plot_picker();
+        let phone_display = super::use_phone_display(win_w - padding);
+        let display_panel = phone_display
+            || (plot_picker
+                && win_h - header_h - super::navigation::TOOLBAR_HEIGHT - padding
+                    < super::frequency_panel::COMPACT_HEIGHT);
+        let options_h = if self.chart_only || (self.pictures_only() && !plot_picker) {
             0.0_f32
+        } else if phone_display {
+            super::navigation::TOOLBAR_HEIGHT
+        } else if plot_picker {
+            38.0 + ds.spacing.control_padding_y + 1.0
         } else {
             38.0_f32
         };
         let (header_w, header_h, options_w, options_h, content_w, content_h) =
             self.solve_shell_layout(win_w, win_h, header_h, options_h);
-        let padding = ds.spacing.card_padding * 2.0;
         self.content_width = (content_w
             - padding
-            - if win_w < 700.0 || self.chart_only {
+            - if win_w < 700.0 || self.chart_only || full_plot {
                 0.0
             } else {
                 120.0
             })
         .max(200.0);
-        self.content_height = (content_h - padding).max(300.0);
+        self.content_height = (content_h - padding).max(if full_plot { 0.0 } else { 300.0 });
 
-        div()
+        let body = div()
             .id("main-container")
+            .when(
+                self.contour_view()
+                    .is_some_and(|view| view != super::contour_views::ContourView::Globe),
+                |el| self.bind_contour_pointers(el, cx),
+            )
+            .when(self.supports_frequency_inspection(), |el| {
+                self.bind_frequency_inputs(el, cx)
+            })
             .size_full()
             .relative()
             .flex()
             .flex_col()
-            .bg(theme.background)
             .when(!self.chart_only, |el| {
                 el.child(
                     div()
@@ -2866,18 +2731,22 @@ impl Render for SpinoramaApp {
                         .h(px(header_h))
                         .flex()
                         .flex_col()
-                        .child(self.render_header(cx)),
+                        .when(navigation_h > 0.0, |el| {
+                            el.child(self.render_navigation(cx))
+                        })
+                        .when(!full_plot, |el| el.child(self.render_header(cx))),
                 )
             })
             .when(options_h > 0.0, |el| {
                 el.child(
                     div()
                         .id("layout-options-slot")
+                        .debug_selector(|| "layout-options-slot".into())
                         .w(px(options_w))
                         .h(px(options_h))
                         .flex()
                         .flex_col()
-                        .child(self.render_options_bar(cx)),
+                        .child(self.render_options_bar(display_panel, cx)),
                 )
             })
             .child(
@@ -2888,64 +2757,428 @@ impl Render for SpinoramaApp {
                     .flex()
                     .flex_col()
                     .child(self.render_content(cx)),
-            )
-            .when(self.show_key_popup && !self.chart_only, |el| {
-                el.child(self.render_key_popup(cx))
-            })
+            );
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        self.report_cea_startup_frame(window);
+        self.render_window_frame(body, insets, cx)
+            .into_any_element()
     }
 }
 
 #[cfg(test)]
-mod key_popup_tests {
-    use super::SpinoramaApp;
-    use gpui::{ClipboardItem, Modifiers, MouseButton, TestAppContext, VisualTestContext};
+mod frequency_layout_tests {
+    use super::{
+        GRAPH_CATALOG, GraphRenderer, LoadState, Page, PlotSection, SpinoramaApp,
+        extract_cea2034_curves_original, parse_plot,
+    };
+    use crate::types::{LegendPosition, PlotTextSize};
+    use gpui::{Edges, Modifiers, TestAppContext, VisualTestContext, px, size};
 
-    fn open_popup(cx: &mut TestAppContext) -> gpui::WindowHandle<SpinoramaApp> {
+    #[gpui::test]
+    async fn linked_globe_has_room_for_the_scene_and_scale(cx: &mut TestAppContext) {
         cx.set_global(gpui_ui_kit::theme::ThemeState::new());
         cx.set_global(gpui_design::DesignSystemState::new());
-        cx.add_window(|_window, cx| {
-            let mut app = SpinoramaApp::new_offline(cx);
-            app.show_key_popup = true;
+        let window = cx.add_window(|_, cx| {
+            let mut app = SpinoramaApp::new_offline(cx).with_safe_area(|| Edges {
+                bottom: px(24.0),
+                ..Edges::default()
+            });
+            app.page = Page::Plot;
+            app.current_section = PlotSection::FrequencyChart;
+            app.selected_speaker = Some("KEF R3".into());
+            app.selected_version = Some("asr".into());
+            app.selected_graph_index = GRAPH_CATALOG
+                .iter()
+                .position(|graph| graph.measurement == "SPL Horizontal Globe")
+                .unwrap();
+            app.generic_load_state = LoadState::Loaded;
+            app.generic_contour = Some(crate::api::ContourPlotData {
+                freq: vec![100.0, 10_000.0],
+                angles: vec![-90.0, 0.0, 90.0],
+                spl: vec![-12.0, -15.0, -7.0, -3.0, -18.0, -24.0],
+                freq_count: 2,
+                angle_count: 3,
+            });
+            app.directivity_load_state = [LoadState::Loaded, LoadState::Loaded];
+            app.directivity_data = Some(crate::api::DirectivityData {
+                horizontal: vec![crate::api::DirectivityCurve {
+                    angle: 0.0,
+                    freq: vec![100.0, 10_000.0].into(),
+                    spl: vec![-9.0, -3.0].into(),
+                }],
+                vertical: vec![crate::api::DirectivityCurve {
+                    angle: 0.0,
+                    freq: vec![400.0, 6_000.0].into(),
+                    spl: vec![-6.0, -2.0].into(),
+                }],
+            });
+            app.directivity_unmeasured[1] = vec![(4_000.0, 20_000.0)];
             app
-        })
+        });
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        cx.simulate_window_resize(window.into(), size(px(320.0), px(640.0)));
+        cx.run_until_parked();
+        let measured = cx.debug_bounds("measured-globe-field").unwrap();
+        assert!(measured.size.width > px(200.0));
+        assert!(cx.debug_bounds("sphere-3d-view").is_none());
+        window
+            .update(&mut cx, |app, window, cx| {
+                window.focus(&app.directivity_focus, cx)
+            })
+            .unwrap();
+        cx.simulate_keystrokes("right up");
+        cx.run_until_parked();
+        let estimate = cx.debug_bounds("globe-show-estimate").unwrap().center();
+        cx.simulate_click(estimate, Modifiers::default());
+        cx.run_until_parked();
+        let selected_frequency = window
+            .update(&mut cx, |app, _, _| {
+                app.globe_inspection_frequency().unwrap()
+            })
+            .unwrap();
+        assert!((selected_frequency - 1000.0 * 2.0_f64.powf(1.0 / 6.0)).abs() < 1e-6);
+        let standard = cx.debug_bounds("globe-frequency-reading").unwrap();
+        window
+            .update(&mut cx, |app, _, cx| {
+                let mut display = app.speaker_display();
+                display.text_size = PlotTextSize::Large;
+                app.set_view_display(display);
+                cx.notify();
+            })
+            .unwrap();
+        cx.run_until_parked();
+        let large = cx.debug_bounds("globe-frequency-reading").unwrap();
+        assert!(large.size.height > standard.size.height);
+        let camera = |cx: &mut VisualTestContext| {
+            window
+                .update(cx, |app, _, _| {
+                    let state = app.sphere_state.borrow();
+                    (
+                        state.controls.azimuth,
+                        state.controls.elevation,
+                        state.controls.distance,
+                    )
+                })
+                .unwrap()
+        };
+        let original = camera(&mut cx);
+        window
+            .update(&mut cx, |app, window, cx| {
+                window.focus(&app.directivity_focus, cx)
+            })
+            .unwrap();
+        cx.simulate_keystrokes("right up =");
+        cx.run_until_parked();
+        let changed = camera(&mut cx);
+        assert!(changed.0 < original.0 && changed.1 > original.1);
+        assert!((changed.2 * 1.25 - original.2).abs() < 1e-4);
+        cx.simulate_keystrokes("pageup");
+        cx.run_until_parked();
+        assert!((camera(&mut cx).2 * 1.25 - changed.2).abs() < 1e-4);
+        cx.simulate_keystrokes("pagedown");
+        cx.run_until_parked();
+        assert!((camera(&mut cx).2 - changed.2).abs() < 1e-4);
+        cx.simulate_keystrokes("home");
+        cx.run_until_parked();
+        assert_eq!(camera(&mut cx), original);
+        for (width, height) in [(320.0, 640.0), (844.0, 390.0)] {
+            cx.simulate_window_resize(window.into(), size(px(width), px(height)));
+            cx.run_until_parked();
+            let scene = cx.debug_bounds("sphere-3d-view").unwrap();
+            let scale = cx.debug_bounds("sphere-colorbar").unwrap();
+            assert!(scene.size.height >= px(120.0), "{scene:?}");
+            assert!(scene.bottom() <= scale.top(), "{scene:?}, {scale:?}");
+            assert!(scale.bottom() <= px(height - 24.0), "{scale:?}");
+        }
+        cx.simulate_window_resize(window.into(), size(px(320.0), px(640.0)));
+        cx.run_until_parked();
+        let toggle = cx.debug_bounds("camera-controls").unwrap().center();
+        cx.simulate_click(toggle, Modifiers::default());
+        cx.run_until_parked();
+        let first_step = cx.debug_bounds("camera-left").unwrap();
+        let reset = cx.debug_bounds("reset-camera-view").unwrap();
+        assert!(
+            first_step.top() >= reset.bottom(),
+            "{first_step:?}, {reset:?}"
+        );
+        for control in [
+            "camera-left",
+            "camera-right",
+            "camera-up",
+            "camera-down",
+            "camera-zoom-out",
+            "camera-zoom-in",
+        ] {
+            let bounds = cx.debug_bounds(control).unwrap();
+            assert!(
+                bounds.top() == first_step.top()
+                    && bounds.left() >= px(0.0)
+                    && bounds.right() <= px(320.0),
+                "{control}: {bounds:?}"
+            );
+        }
+        let fitted = camera(&mut cx);
+        let zoom = cx.debug_bounds("camera-zoom-in").unwrap().center();
+        cx.simulate_click(zoom, Modifiers::default());
+        cx.run_until_parked();
+        assert!((camera(&mut cx).2 * 1.25 - fitted.2).abs() < 1e-4);
+        let reset = cx.debug_bounds("reset-camera-view").unwrap().center();
+        cx.simulate_click(reset, Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(camera(&mut cx), fitted);
+
+        let read_frequency = |cx: &mut VisualTestContext| {
+            window
+                .update(cx, |app, _, _| app.globe_inspection_frequency().unwrap())
+                .unwrap()
+        };
+        let raise = cx.debug_bounds("globe-frequency-up").unwrap().center();
+        cx.simulate_click(raise, Modifiers::default());
+        cx.run_until_parked();
+        assert!((read_frequency(&mut cx) - 1000.0 * 2.0_f64.powf(2.0 / 6.0)).abs() < 1e-6);
+        assert_eq!(camera(&mut cx), fitted);
+
+        window
+            .update(&mut cx, |app, _, cx| {
+                assert!(app.set_globe_inspection_frequency(4001.0));
+                cx.notify();
+            })
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!(read_frequency(&mut cx), 4001.0);
+        assert!(cx.debug_bounds("globe-estimate-unavailable").is_some());
+        assert!(cx.debug_bounds("sphere-3d-view").is_none());
+        let lower = cx.debug_bounds("globe-frequency-down").unwrap().center();
+        cx.simulate_click(lower, Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(read_frequency(&mut cx), 4000.0);
+        assert!(cx.debug_bounds("globe-estimate-unavailable").is_none());
+        assert!(cx.debug_bounds("sphere-3d-view").is_some());
+        window
+            .update(&mut cx, |app, _, cx| {
+                let empty =
+                    d3rs::gpu3d::SurfaceData::from_grid(vec![0.0], vec![0.0], vec![vec![0.0]]);
+                app.sphere_element.as_mut().unwrap().set_data(empty);
+                cx.notify();
+            })
+            .unwrap();
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("3d-unavailable").is_some());
+        assert!(cx.debug_bounds("sphere-3d-view").is_none());
+        let measured = cx.debug_bounds("open-3d-fallback").unwrap().center();
+        cx.simulate_click(measured, Modifiers::default());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("measured-globe-field").is_some());
+        let estimate = cx.debug_bounds("globe-show-estimate").unwrap().center();
+        cx.simulate_click(estimate, Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(read_frequency(&mut cx), 4000.0);
+        let retry = cx.debug_bounds("retry-3d").unwrap().center();
+        cx.simulate_click(retry, Modifiers::default());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("sphere-3d-view").is_some());
+
+        window
+            .update(&mut cx, |app, _, cx| {
+                app.directivity_data.as_mut().unwrap().vertical[0].freq =
+                    vec![12_000.0, 16_000.0].into();
+                cx.notify();
+            })
+            .unwrap();
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("globe-estimate-unavailable").is_some());
+        assert!(cx.debug_bounds("sphere-3d-view").is_none());
+        let raise = cx.debug_bounds("globe-frequency-up").unwrap().center();
+        cx.simulate_click(raise, Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(read_frequency(&mut cx), 4000.0);
     }
 
     #[gpui::test]
-    async fn key_popup_replaces_continue_without_key_with_demo_mode(cx: &mut TestAppContext) {
-        let window = open_popup(cx);
+    async fn cea_landscape_fits_axes_with_large_text(cx: &mut TestAppContext) {
+        cx.set_global(gpui_ui_kit::theme::ThemeState::new());
+        cx.set_global(gpui_design::DesignSystemState::new());
+        let window = cx.add_window(|_, cx| {
+            let mut app = SpinoramaApp::new_offline(cx).with_safe_area(|| Edges {
+                bottom: px(24.0),
+                ..Edges::default()
+            });
+            let mut payload: serde_json::Value =
+                serde_json::from_str(include_str!("../../tests/fixtures/kef-r3-asr-cea2034.json"))
+                    .unwrap();
+            payload["data"]
+                .as_array_mut()
+                .unwrap()
+                .push(serde_json::json!({
+                    "name":"N/A", "mode":"none", "fill":"toself",
+                    "x":[20,125,125,20], "y":[-45,-45,5,5]
+                }));
+            app.page = Page::Plot;
+            app.selected_speaker = Some("KEF R3".into());
+            app.selected_version = Some("asr".into());
+            app.catalog = Some(
+                crate::catalog::Catalog::parse(
+                    br#"{
+                "KEF R3":{"brand":"KEF","default_measurement":"asr","measurements":{
+                    "asr":{"origin":"ASR","plot_images":{"reference":["CEA2034"],"eq":[]}}
+                }}
+            }"#,
+                )
+                .unwrap(),
+            );
+            app.data_load_state = LoadState::Loaded;
+
+            app.cea2034_curves = extract_cea2034_curves_original(&payload, "CEA2034").unwrap();
+            app.cea_plot = Some(parse_plot(&payload).unwrap());
+            app
+        });
+        cx.simulate_window_resize(window.into(), size(px(390.0), px(844.0)));
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        window
+            .update(&mut cx, |app, _, cx| {
+                let mut display = app.speaker_display();
+                display.text_size = PlotTextSize::Large;
+                app.set_view_display(display);
+                cx.notify();
+            })
+            .unwrap();
+        cx.run_until_parked();
+        let reset = cx.debug_bounds("reset-plot-view").unwrap();
+        assert!(
+            reset.right() <= px(390.0),
+            "reset extends beyond the phone: {reset:?}"
+        );
+        cx.simulate_window_resize(window.into(), size(px(320.0), px(640.0)));
+        cx.run_until_parked();
+        for id in [
+            "navigation-back",
+            "copy-speaker-link",
+            "context-help",
+            "zoom-frequency",
+            "reset-plot-view",
+            "phone-display",
+            "plot-inspect-toggle",
+        ] {
+            let action = cx.debug_bounds(id).expect(id);
+            assert!(
+                action.left() >= px(0.0) && action.right() <= px(320.0),
+                "{id}: {action:?}"
+            );
+        }
+        let range = |cx: &mut VisualTestContext| {
+            window
+                .update(cx, |app, _, _| app.visible_frequency_range().unwrap())
+                .unwrap()
+        };
+        let whole = range(&mut cx);
+        let zoom = cx.debug_bounds("zoom-frequency").unwrap().center();
+        cx.simulate_click(zoom, Modifiers::default());
+        cx.run_until_parked();
+        let zoomed = range(&mut cx);
+        assert!(zoomed.0 > whole.0 && zoomed.1 < whole.1);
+        let reset = cx.debug_bounds("reset-plot-view").unwrap().center();
+        cx.simulate_click(reset, Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(range(&mut cx), whole);
+        cx.simulate_window_resize(window.into(), size(px(390.0), px(844.0)));
+        cx.run_until_parked();
+        let data = cx.debug_bounds("frequency-cursor-area").unwrap();
+        assert!(data.size.width >= px(250.0), "{data:?}");
+        let shade = cx.debug_bounds("frequency-unmeasured-0").unwrap();
+        assert_eq!(shade.origin, data.origin);
+        assert_eq!(shade.size.height, data.size.height);
+        let fraction = (125.0_f64 / 20.0).ln() / 1000.0_f64.ln();
+        assert!((f32::from(shade.size.width / data.size.width) - fraction as f32).abs() < 0.01);
+        let mut at = data.center();
+        at.x = data.left() + data.size.width * 0.7;
+        cx.simulate_click(at, Modifiers::default());
+        cx.run_until_parked();
+        window
+            .update(&mut cx, |app, _, _| {
+                let (low, high) = app.visible_frequency_range().unwrap();
+                let selected = app.active_frequency_cursor().unwrap();
+                let fraction = (selected / low).ln() / (high / low).ln();
+                assert!((fraction - 0.7).abs() < 0.01, "{fraction}");
+            })
+            .unwrap();
+
+        cx.simulate_window_resize(window.into(), size(px(915.0), px(393.0)));
+        for position in LegendPosition::ALL {
+            window
+                .update(&mut cx, |app, _, cx| {
+                    let mut display = app.speaker_display();
+                    display.legend_position = position;
+                    app.set_view_display(display);
+                    cx.notify();
+                })
+                .unwrap();
+            cx.run_until_parked();
+            let chart = cx.debug_bounds("freq-spl-chart").unwrap();
+            let legend = cx.debug_bounds("cea-legend-On Axis").unwrap();
+            assert!(chart.bottom() <= px(369.0), "{position:?}: {chart:?}");
+            assert!(legend.bottom() <= px(369.0), "{position:?}: {legend:?}");
+        }
+
+        cx.simulate_window_resize(window.into(), size(px(620.0), px(320.0)));
+        cx.run_until_parked();
+        let show_values = cx.debug_bounds("plot-values-toggle").unwrap().center();
+        cx.simulate_click(show_values, Modifiers::default());
+        cx.run_until_parked();
+        let values = cx.debug_bounds("plot-values-list").unwrap();
+        let step = cx.debug_bounds("speaker-lower-frequency").unwrap();
+        assert!(step.bottom() <= values.top(), "{step:?}, {values:?}");
+        assert!(
+            values.size.height > px(0.0) && values.bottom() <= px(296.0),
+            "{values:?}"
+        );
+    }
+
+    #[gpui::test]
+    async fn contour_landscape_fits_the_axis_and_color_scale(cx: &mut TestAppContext) {
+        cx.set_global(gpui_ui_kit::theme::ThemeState::new());
+        cx.set_global(gpui_design::DesignSystemState::new());
+        let window = cx.add_window(|_, cx| {
+            let mut app = SpinoramaApp::new_offline(cx).with_safe_area(|| Edges {
+                bottom: px(24.0),
+                ..Edges::default()
+            });
+            let payload =
+                serde_json::from_str(include_str!("../../tests/fixtures/kef-r3-asr-contour.json"))
+                    .unwrap();
+            app.page = Page::Plot;
+            app.current_section = PlotSection::FrequencyChart;
+            app.selected_speaker = Some("KEF R3".into());
+            app.selected_version = Some("asr".into());
+            app.selected_graph_index = GRAPH_CATALOG
+                .iter()
+                .position(|graph| {
+                    graph.renderer == GraphRenderer::Contour
+                        && graph.measurement == "SPL Horizontal Contour"
+                })
+                .unwrap();
+            app.generic_load_state = LoadState::Loaded;
+            let mut contour = crate::api::contour_plot_data(&payload).unwrap();
+            // Keep the real grid dimensions while bypassing raster work in the test backend.
+            contour.spl.fill(f64::NAN);
+            app.generic_contour = Some(contour);
+
+            let mut display = app.speaker_display();
+            display.text_size = PlotTextSize::Large;
+            app.set_view_display(display);
+            app
+        });
+        cx.simulate_window_resize(window.into(), size(px(915.0), px(393.0)));
         let mut cx = VisualTestContext::from_window(window.into(), cx);
         cx.run_until_parked();
-        assert!(
-            cx.debug_bounds("key-skip").is_none(),
-            "the popup must not offer a keyless picture-mode path"
-        );
-        let save_y = cx
-            .debug_bounds("key-submit")
-            .expect("save button laid out")
-            .origin
-            .y;
-        let demo_y = cx
-            .debug_bounds("key-demo")
-            .expect("demo button laid out")
-            .origin
-            .y;
-        assert_eq!(demo_y, save_y, "Demo mode replaces the secondary action");
-        click(&mut cx, "key-demo");
-        let (popup, picture, demo, has_key) = window
-            .update(&mut cx, |app, _window, _cx| {
-                (
-                    app.show_key_popup,
-                    app.picture_mode,
-                    app.use_demo_api,
-                    app.api_key.is_some(),
-                )
-            })
-            .expect("read app");
-        assert!(!popup, "popup should close after choosing Demo mode");
-        assert!(!picture, "Demo mode must not fall through to picture mode");
-        assert!(demo, "demo mode should be enabled");
-        assert!(!has_key, "Demo mode must not invent an API key");
+        let colorbar = cx.debug_bounds("contour-colorbar").unwrap();
+        assert!(colorbar.bottom() <= px(369.0), "{colorbar:?}");
     }
+}
+
+#[cfg(test)]
+mod display_tests {
+    use super::SpinoramaApp;
+    use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext};
 
     #[gpui::test]
     async fn options_bar_toggles_and_dropdowns_change_display_options(cx: &mut TestAppContext) {
@@ -2963,7 +3196,7 @@ mod key_popup_tests {
             "bar is laid out"
         );
         assert!(
-            cx.debug_bounds("opt-smooth-select").is_some(),
+            cx.debug_bounds("opt-smooth-trigger").is_some(),
             "CEA2034 menus include Smooth"
         );
         for selector in [
@@ -2976,31 +3209,31 @@ mod key_popup_tests {
                 "CEA2034 menus include {selector}"
             );
         }
-        let bar_y = cx.debug_bounds("opt-grid-toggle").expect("grid").origin.y;
+        let bar_y = cx.debug_bounds("opt-grid-toggle").expect("grid").center().y;
         for selector in [
             "opt-trend-toggle",
             "opt-zones-toggle",
             "opt-annotations-toggle",
-            "opt-smooth-select",
-            "opt-palette-select",
+            "opt-smooth-trigger",
+            "opt-palette-trigger",
             "opt-reset",
         ] {
-            assert_eq!(
-                cx.debug_bounds(selector).expect("menu laid out").origin.y,
-                bar_y,
+            let center = cx.debug_bounds(selector).expect("menu laid out").center().y;
+            assert!(
+                (center - bar_y).abs() <= gpui::px(1.0),
                 "{selector} stays on the bar's single line"
             );
         }
         click(&mut cx, "opt-grid-toggle");
         let (grid, smooth) = window
             .update(&mut cx, |app, _w, _cx| {
-                (app.graph_options.grid, app.graph_options.smooth)
+                (app.speaker_display().grid, app.speaker_display().smooth)
             })
             .expect("read app");
         assert!(!grid, "Grid toggle turns the grid off");
         click(&mut cx, "opt-grid-toggle");
         let grid = window
-            .update(&mut cx, |app, _w, _cx| app.graph_options.grid)
+            .update(&mut cx, |app, _w, _cx| app.speaker_display().grid)
             .expect("read app");
         assert!(grid, "Grid toggle turns the grid back on");
         click(&mut cx, "opt-trend-toggle");
@@ -3009,9 +3242,9 @@ mod key_popup_tests {
         let (trend, zones, annotations) = window
             .update(&mut cx, |app, _w, _cx| {
                 (
-                    app.graph_options.trend,
-                    app.graph_options.zones,
-                    app.graph_options.annotations,
+                    app.speaker_display().trend,
+                    app.speaker_display().zones,
+                    app.speaker_display().annotations,
                 )
             })
             .expect("read app");
@@ -3019,15 +3252,14 @@ mod key_popup_tests {
         assert!(!zones, "Zones toggle turns recommended zones off");
         assert!(!annotations, "Notes toggle turns annotations off");
         assert_eq!(smooth, crate::types::SmoothOption::None);
-        click(&mut cx, "opt-smooth-select");
-        click(&mut cx, "opt-smooth-item-2"); // 1/12 oct
+        pick(&mut cx, "opt-smooth-trigger", 2); // 1/12 oct
         let smooth = window
-            .update(&mut cx, |app, _w, _cx| app.graph_options.smooth)
+            .update(&mut cx, |app, _w, _cx| app.speaker_display().smooth)
             .expect("read app");
         assert_eq!(smooth, crate::types::SmoothOption::Oct12);
         click(&mut cx, "opt-reset");
         let options = window
-            .update(&mut cx, |app, _w, _cx| app.graph_options)
+            .update(&mut cx, |app, _w, _cx| app.speaker_display())
             .expect("read app");
         assert_eq!(options, crate::types::GraphDisplayOptions::default());
     }
@@ -3175,44 +3407,18 @@ mod key_popup_tests {
         let mut cx = VisualTestContext::from_window(window.into(), cx);
         cx.run_until_parked();
         assert!(
-            cx.debug_bounds("opt-render-select").is_none(),
+            cx.debug_bounds("opt-render-trigger").is_none(),
             "contours always render as a raster: no Render menu"
         );
-        click(&mut cx, "opt-colorscale-select");
-        click(&mut cx, "opt-colorscale-item-1"); // Viridis
+        pick(&mut cx, "opt-colorscale-trigger", 1); // Viridis
         let colormap = window
-            .update(&mut cx, |app, _w, _cx| app.contour_colormap)
+            .update(&mut cx, |app, _w, _cx| {
+                app.speaker_display().contour_palette
+            })
             .expect("read app");
         assert_eq!(colormap, crate::types::Colormap::Viridis);
     }
 
-    #[gpui::test]
-    async fn pasting_a_key_fills_the_masked_field(cx: &mut TestAppContext) {
-        let window = open_popup(cx);
-        let mut cx = VisualTestContext::from_window(window.into(), cx);
-        cx.run_until_parked();
-        cx.write_to_clipboard(ClipboardItem::new_string("test-key-123".to_string()));
-        cx.simulate_keystrokes("cmd-v");
-        cx.run_until_parked();
-        let key = window
-            .update(&mut cx, |app, _window, _cx| app.key_input.clone())
-            .expect("read app");
-        assert_eq!(key, "test-key-123");
-    }
-
-    fn backup_key() -> Option<crate::auth::ApiKey> {
-        crate::auth::load_api_key()
-    }
-    fn restore_key(prior: Option<&crate::auth::ApiKey>) {
-        match prior {
-            Some(k) => {
-                let _ = crate::auth::save_api_key(k);
-            }
-            None => {
-                let _ = crate::auth::delete_api_key();
-            }
-        }
-    }
     fn click(cx: &mut VisualTestContext, selector: &'static str) {
         let bounds = cx
             .debug_bounds(selector)
@@ -3222,261 +3428,157 @@ mod key_popup_tests {
         cx.simulate_mouse_up(center, MouseButton::Left, Modifiers::default());
         cx.run_until_parked();
     }
-
-    #[gpui::test]
-    async fn save_and_continue_click_stores_key_and_unlocks(cx: &mut TestAppContext) {
-        let prior = backup_key();
-        let window = open_popup(cx);
-        let mut cx = VisualTestContext::from_window(window.into(), cx);
-        cx.run_until_parked();
-        window
-            .update(&mut cx, |app, _w, _cx| {
-                app.key_input = "test-key-123".to_string();
-            })
-            .expect("preset key");
-        cx.run_until_parked();
-        click(&mut cx, "key-submit");
-        let (popup, picture, has_key) = window
-            .update(&mut cx, |app, _w, _cx| {
-                (app.show_key_popup, app.picture_mode, app.api_key.is_some())
-            })
-            .expect("read app");
-        assert!(!popup && !picture && has_key);
-        restore_key(prior.as_ref());
-    }
-
-    #[gpui::test]
-    async fn enter_submits_the_key(cx: &mut TestAppContext) {
-        let prior = backup_key();
-        let window = open_popup(cx);
-        let mut cx = VisualTestContext::from_window(window.into(), cx);
-        cx.run_until_parked();
-        window
-            .update(&mut cx, |app, _w, _cx| {
-                app.key_input = "enter-key-9".to_string();
-            })
-            .expect("preset key");
-        cx.run_until_parked();
+    /// Opens a toolkit Select and picks an option by keyboard,
+    /// stepping from the current selection (negative = up).
+    fn pick(cx: &mut VisualTestContext, trigger: &'static str, steps: i32) {
+        click(cx, trigger);
+        let key = if steps < 0 { "up" } else { "down" };
+        for _ in 0..steps.unsigned_abs() {
+            cx.simulate_keystrokes(key);
+            cx.run_until_parked();
+        }
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
-        let (popup, has_key) = window
-            .update(&mut cx, |app, _w, _cx| {
-                (app.show_key_popup, app.api_key.is_some())
-            })
-            .expect("read app");
-        assert!(!popup && has_key);
-        restore_key(prior.as_ref());
     }
 
     #[gpui::test]
-    async fn escape_enters_demo_mode(cx: &mut TestAppContext) {
-        let window = open_popup(cx);
-        let mut cx = VisualTestContext::from_window(window.into(), cx);
-        cx.run_until_parked();
-        cx.simulate_keystrokes("escape");
-        cx.run_until_parked();
-        let (popup, picture, demo, has_key) = window
-            .update(&mut cx, |app, _w, _cx| {
-                (
-                    app.show_key_popup,
-                    app.picture_mode,
-                    app.use_demo_api,
-                    app.api_key.is_some(),
-                )
-            })
-            .expect("read app");
-        assert!(!popup && !picture && demo && !has_key);
-    }
+    async fn linked_speaker_graphs_start_only_the_selected_data_load(cx: &mut TestAppContext) {
+        use super::{
+            AngularPlot, Catalog, DirectivityPlane, GRAPH_CATALOG, LoadState, LoadedSpeakerPlot,
+            Page, SpeakerPlotKind,
+        };
 
-    #[gpui::test]
-    async fn show_hide_toggle_flips_plain_visibility(cx: &mut TestAppContext) {
-        let window = open_popup(cx);
-        let mut cx = VisualTestContext::from_window(window.into(), cx);
-        cx.run_until_parked();
-        window
-            .update(&mut cx, |app, _w, _cx| {
-                app.key_input = "visible-key".to_string();
-            })
-            .expect("preset key");
-        cx.run_until_parked();
-        click(&mut cx, "key-toggle-visibility");
-        let plain = window
-            .update(&mut cx, |app, _w, _cx| app.key_show_plain)
-            .expect("read app");
-        assert!(plain, "Show should reveal the key");
-        click(&mut cx, "key-toggle-visibility");
-        let plain = window
-            .update(&mut cx, |app, _w, _cx| app.key_show_plain)
-            .expect("read app");
-        assert!(!plain, "Hide should mask the key again");
-    }
-
-    #[gpui::test]
-    async fn ctrl_v_pastes_like_cmd_v(cx: &mut TestAppContext) {
-        let window = open_popup(cx);
-        let mut cx = VisualTestContext::from_window(window.into(), cx);
-        cx.run_until_parked();
-        cx.write_to_clipboard(ClipboardItem::new_string("ctrl-pasted".to_string()));
-        cx.simulate_keystrokes("ctrl-v");
-        cx.run_until_parked();
-        let key = window
-            .update(&mut cx, |app, _w, _cx| app.key_input.clone())
-            .expect("read app");
-        assert_eq!(key, "ctrl-pasted");
-    }
-
-    #[gpui::test]
-    async fn picture_mode_shows_picture_banner_not_data(cx: &mut TestAppContext) {
         cx.set_global(gpui_ui_kit::theme::ThemeState::new());
         cx.set_global(gpui_design::DesignSystemState::new());
-        let window = cx.add_window(|_window, cx| {
+        let window = cx.add_window(|_, cx| {
             let mut app = SpinoramaApp::new_offline(cx);
-            app.picture_mode = true;
-            app.selected_speaker = Some("KEF R3".to_string());
-            app.selected_version = Some("asr".to_string());
+            app.catalog = Some(serde_json::from_str::<Catalog>(crate::catalog::FIXTURE).unwrap());
+            app
+        });
+        window
+            .update(cx, |app, _, cx| {
+                app.online_requests = true;
+                app.open_website_link(
+                    "spinorama://open/speakers/Other%20One/ASR/asr/On%20Axis.html",
+                    cx,
+                );
+                assert_eq!(app.page, Page::Plot);
+                assert_eq!(app.generic_load_state, LoadState::Loading);
+                assert_eq!(app.data_load_state, LoadState::Idle);
+                assert_eq!(
+                    app.directivity_load_state,
+                    [LoadState::Idle, LoadState::Idle]
+                );
+                assert_eq!(app.contour_load_state, LoadState::Idle);
+
+                let horizontal = GRAPH_CATALOG
+                    .iter()
+                    .position(|graph| graph.measurement == "SPL Horizontal")
+                    .unwrap();
+                app.show_speaker_graph(horizontal, cx);
+                assert_eq!(
+                    app.directivity_load_state,
+                    [LoadState::Loading, LoadState::Idle]
+                );
+                let globe = GRAPH_CATALOG
+                    .iter()
+                    .position(|graph| graph.measurement == "SPL Horizontal Globe")
+                    .unwrap();
+                app.show_speaker_graph(globe, cx);
+                assert_eq!(app.generic_load_state, LoadState::Loading);
+                assert_eq!(
+                    app.directivity_load_state,
+                    [LoadState::Loading, LoadState::Idle]
+                );
+                assert_eq!(app.speaker_plot_tasks.len(), 1);
+                app.show_speaker_graph(0, cx);
+                assert_eq!(app.data_load_state, LoadState::Loading);
+                app.show_speaker_graph(horizontal, cx);
+                assert_eq!(app.speaker_plot_tasks.len(), 2);
+                assert_eq!(app.contour_load_state, LoadState::Idle);
+
+                app.finish_speaker_plot(
+                    SpeakerPlotKind::Directivity(DirectivityPlane::Horizontal),
+                    Ok(LoadedSpeakerPlot::Directivity(
+                        DirectivityPlane::Horizontal,
+                        AngularPlot {
+                            curves: vec![crate::api::DirectivityCurve {
+                                angle: 0.0,
+                                freq: vec![20.0, 20_000.0].into(),
+                                spl: vec![80.0, 80.0].into(),
+                            }],
+                            unmeasured: Vec::new(),
+                        },
+                    )),
+                    cx,
+                );
+                assert!(app.base_plot_ready());
+                assert!(!app.pictures_only());
+                app.show_speaker_graph(globe, cx);
+                app.generic_load_task = None;
+                app.generic_contour = Some(crate::api::ContourPlotData {
+                    freq: vec![100.0, 10_000.0],
+                    angles: vec![-90.0, 90.0],
+                    spl: vec![-12.0, -15.0, -18.0, -24.0],
+                    freq_count: 2,
+                    angle_count: 2,
+                });
+                app.generic_load_state = LoadState::Loaded;
+                app.load_sphere_directivity(cx);
+                assert_eq!(app.speaker_plot_tasks.len(), 3);
+                assert_eq!(
+                    app.directivity_load_state,
+                    [LoadState::Loaded, LoadState::Loading]
+                );
+                app.finish_speaker_plot(
+                    SpeakerPlotKind::Directivity(DirectivityPlane::Vertical),
+                    Err("Vertical SPL unavailable".into()),
+                    cx,
+                );
+                assert!(!app.pictures_only());
+                assert_eq!(app.generic_load_state, LoadState::Loaded);
+                app.reset_measurements();
+                app.online_requests = false;
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    async fn unavailable_interactive_graph_keeps_the_exact_public_selection(
+        cx: &mut TestAppContext,
+    ) {
+        use super::{Catalog, GRAPH_CATALOG, Page};
+
+        cx.set_global(gpui_ui_kit::theme::ThemeState::new());
+        cx.set_global(gpui_design::DesignSystemState::new());
+        let window = cx.add_window(|_, cx| {
+            let mut app = SpinoramaApp::new_offline(cx);
+            let catalog: Catalog = serde_json::from_str(crate::analytics::FIXTURE).unwrap();
+            let selected = catalog
+                .measurements("A Pair")
+                .find(|measurement| measurement.version == "alt_eq")
+                .unwrap();
+            app.catalog = Some(catalog);
+            app.show_catalog_variant(selected, None, cx);
+            let on_axis = GRAPH_CATALOG
+                .iter()
+                .position(|graph| graph.measurement == "On Axis")
+                .unwrap();
+            app.show_speaker_graph(on_axis, cx);
+            app.page = Page::Plot;
             app
         });
         let mut cx = VisualTestContext::from_window(window.into(), cx);
         cx.run_until_parked();
-        assert!(
-            cx.debug_bounds("picture-enter-key").is_some(),
-            "picture mode banner should be rendered"
-        );
-        let url = crate::api::measurement_image_url("KEF R3", "asr", "CEA2034", false)
-            .expect("image url");
-        assert!(url.contains("measurement_format=png"), "{url}");
-        assert!(
-            crate::api::measurement_image_url("KEF R3", "asr", "CEA2034", true).is_err(),
-            "demo API serves JSON only"
-        );
-    }
-
-    #[gpui::test]
-    async fn demo_button_enters_demo_mode_without_key(cx: &mut TestAppContext) {
-        let window = open_popup(cx);
-        let mut cx = VisualTestContext::from_window(window.into(), cx);
-        cx.run_until_parked();
-        assert!(
-            cx.debug_bounds("key-demo").is_some(),
-            "demo button should be laid out"
-        );
-        click(&mut cx, "key-demo");
-        let (popup, picture, demo, has_key) = window
-            .update(&mut cx, |app, _w, _cx| {
-                (
-                    app.show_key_popup,
-                    app.picture_mode,
-                    app.use_demo_api,
-                    app.api_key.is_some(),
-                )
-            })
-            .expect("read app");
-        assert!(!popup && !picture && demo && !has_key);
-    }
-
-    #[gpui::test]
-    async fn demo_base_url_points_at_demo_api(cx: &mut TestAppContext) {
-        let _ = cx;
-        assert_eq!(
-            crate::api::DEMO_API_BASE_URL,
-            "https://api.spinorama.org/demo/v1"
-        );
-        assert_eq!(
-            crate::api::FULL_API_BASE_URL,
-            "https://api.spinorama.org/v1"
-        );
-        // Without an explicit `SPINORAMA_API_BASE` override the flag
-        // selects between the two public bases.
-        if std::env::var(crate::api::ENV_API_BASE_URL).is_err() {
-            assert_eq!(
-                crate::api::api_base_url(true).expect("demo base"),
-                crate::api::DEMO_API_BASE_URL
-            );
-            assert_eq!(
-                crate::api::api_base_url(false).expect("full base"),
-                crate::api::FULL_API_BASE_URL
-            );
-        }
-    }
-
-    #[gpui::test]
-    async fn many_frames_stay_responsive_while_typing(cx: &mut TestAppContext) {
-        let window = open_popup(cx);
-        let mut cx = VisualTestContext::from_window(window.into(), cx);
-        cx.run_until_parked();
-        let started = std::time::Instant::now();
-        for _ in 0..24 {
-            cx.simulate_keystrokes("x");
-            cx.run_until_parked();
-        }
-        let elapsed = started.elapsed();
-        let key = window
-            .update(&mut cx, |app, _w, _cx| app.key_input.clone())
-            .expect("read app");
-        assert_eq!(key.chars().count(), 24);
-        assert!(elapsed.as_secs() < 10, "24 frames took {elapsed:?}");
-    }
-
-    #[gpui::test]
-    async fn platform_text_input_pastes_into_the_field(cx: &mut TestAppContext) {
-        // This is the OS paste / IME path (Edit > Paste, system Cmd+V),
-        // not a synthetic key-down: it only works when an input handler
-        // is registered for the focused field.
-        let window = open_popup(cx);
-        let mut cx = VisualTestContext::from_window(window.into(), cx);
-        cx.run_until_parked();
-        cx.simulate_input("platform-pasted-key");
-        cx.run_until_parked();
-        let key = window
-            .update(&mut cx, |app, _w, _cx| app.key_input.clone())
-            .expect("read app");
-        assert_eq!(key, "platform-pasted-key");
-    }
-
-    #[gpui::test]
-    async fn paste_button_reads_the_clipboard(cx: &mut TestAppContext) {
-        let window = open_popup(cx);
-        let mut cx = VisualTestContext::from_window(window.into(), cx);
-        cx.run_until_parked();
-        cx.write_to_clipboard(ClipboardItem::new_string("button-pasted".to_string()));
-        click(&mut cx, "key-paste");
-        let key = window
-            .update(&mut cx, |app, _w, _cx| app.key_input.clone())
-            .expect("read app");
-        assert_eq!(key, "button-pasted");
-    }
-
-    #[gpui::test]
-    async fn copy_writes_plain_key_to_clipboard(cx: &mut TestAppContext) {
-        let window = open_popup(cx);
-        let mut cx = VisualTestContext::from_window(window.into(), cx);
-        cx.run_until_parked();
         window
-            .update(&mut cx, |app, _w, _cx| {
-                app.key_input = "copy-me-1".to_string();
-                app.key_show_plain = true;
+            .update(&mut cx, |app, _, _| {
+                assert!(app.pictures_only());
+                assert_eq!(app.page, Page::Plot);
+                assert_eq!(app.selected_published_plot().unwrap().version, "alt_eq");
+                assert_eq!(app.picture_measurement(), "On Axis");
+                assert!(app.generic_plot.is_none());
             })
-            .expect("preset key");
-        cx.run_until_parked();
-        cx.simulate_keystrokes("cmd-c");
-        cx.run_until_parked();
-        let copied = cx
-            .read_from_clipboard()
-            .and_then(|item| item.text())
-            .unwrap_or_default();
-        assert_eq!(copied, "copy-me-1");
-    }
-
-    #[gpui::test]
-    async fn typing_and_backspace_edit_the_key(cx: &mut TestAppContext) {
-        let window = open_popup(cx);
-        let mut cx = VisualTestContext::from_window(window.into(), cx);
-        cx.run_until_parked();
-        cx.simulate_keystrokes("a b c backspace");
-        cx.run_until_parked();
-        let key = window
-            .update(&mut cx, |app, _window, _cx| app.key_input.clone())
-            .expect("read app");
-        assert_eq!(key, "ab");
+            .unwrap();
+        assert!(cx.debug_bounds("picture-title").is_some());
     }
 }

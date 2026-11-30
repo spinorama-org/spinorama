@@ -163,7 +163,7 @@ fi
 # directly, ~3 s for the full catalogue; the Python version read the
 # HDF5 cache and could silently go stale under the Rust pipeline)
 GENERATE_META="$CARGO_TARGET_DIR/release/generate-meta"
-"$GENERATE_META" --metadata-dir datas/measurements --output-dir dist/json
+"$GENERATE_META" --metadata-dir datas/measurements --output-dir dist/json --public-plot-dir dist/speakers
 status=$?
 if [ $status -ne 0 ]; then
     elapsed_status "KO after generate meta!"

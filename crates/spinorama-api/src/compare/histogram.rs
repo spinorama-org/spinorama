@@ -6,7 +6,6 @@ use anyhow::ensure;
 pub(super) fn render(
     text: &str,
     name: &str,
-    graph: &str,
     width: u32,
     source: &str,
     opts: &RenderOptions,
@@ -243,12 +242,7 @@ pub(super) fn render(
             }
         }
     }
-    harden(
-        &image,
-        &format!("graph/{graph}/{name}"),
-        &watermark_text(source),
-        font.as_ref(),
-    )
+    attributed_webp(&image, &attribution_text(source), font.as_ref())
 }
 
 #[cfg(test)]
@@ -259,19 +253,10 @@ mod tests {
     fn histogram_options_change_images_and_invalid_counts_fail() {
         let data = r#"{"data":[{"type":"bar","name":"noEQ","x":["0-1","1-2"],"y":[1,3]},{"type":"bar","name":"autoEQ","x":["0-1","1-2"],"y":[2,1]}]}"#;
         let opts = RenderOptions::default();
-        let image = render(
-            data,
-            "Example",
-            "filters_on_hist_fullrange",
-            900,
-            "Lab",
-            &opts,
-        )
-        .unwrap();
+        let image = render(data, "Example", 900, "Lab", &opts).unwrap();
         let dark = render(
             data,
             "Example",
-            "filters_on_hist_fullrange",
             900,
             "Lab",
             &RenderOptions {
@@ -292,7 +277,6 @@ mod tests {
                 render(
                     data,
                     "Example",
-                    "filters_on_hist_fullrange",
                     900,
                     "Lab",
                     &RenderOptions {
@@ -308,7 +292,6 @@ mod tests {
             render(
                 data,
                 "Example",
-                "filters_on_hist_fullrange",
                 900,
                 "Lab",
                 &RenderOptions {
@@ -322,7 +305,6 @@ mod tests {
             render(
                 &data.replace("[2,1]", "[-2,1]"),
                 "Example",
-                "hist",
                 900,
                 "Lab",
                 &opts

@@ -8,20 +8,21 @@
 
 // Rust guideline compliant 2026-02-21
 
-use std::collections::HashSet;
+use std::{cell::Cell, collections::HashSet, rc::Rc};
 
-use d3rs::axis::{AxisConfig, render_axis};
+use d3rs::axis::AxisConfig;
 use d3rs::grid::{GridConfig, render_grid};
 use d3rs::scale::{LinearScale, LogScale, Scale};
 use d3rs::shape::{CurveType, LineConfig, LinePoint, StrokeDashArray, render_line};
-use d3rs::text::{
-    GlyphTextConfig, HorizontalTextAnchor, VerticalTextAnchor, paint_chart_text_at,
-    render_glyph_text,
-};
+use d3rs::text::{GlyphTextConfig, HorizontalTextAnchor, VerticalTextAnchor};
 use gpui::prelude::*;
-use gpui::{Div, Hsla, PathBuilder, canvas, div, point, px};
+use gpui::{Bounds, Div, Hsla, PathBuilder, Pixels, Rgba, Stateful, canvas, div, point, px};
 use gpui_ui_kit::theme::{Theme, ThemeExt};
 
+use super::plot_text::{
+    compact_axis_width, paint_chart_text_at, render_axis, render_compact_axis, render_glyph_text,
+};
+use crate::types::trace::{GROUP_DELAY_TITLE, axis_domain};
 use crate::types::{
     GenericTrace, GraphDef, GraphDisplayOptions, PlotData, PlotLayout, TraceFill, TraceKind,
     TraceMode,
@@ -51,6 +52,30 @@ fn nice_step(range: f64) -> f64 {
         }
     }
     mag * 10.0
+}
+
+fn frequency_y_step(span: f64, explicit_step: f64) -> f64 {
+    if explicit_step > 0.0 {
+        explicit_step
+    } else if span <= 60.0 {
+        // Keep the site's 5 dB interval on ordinary SPL plots while giving
+        // narrow ranges enough labels to show the scale.
+        nice_step(span).min(5.0)
+    } else {
+        nice_step(span)
+    }
+}
+
+fn phase_tick_step(span: f64, height: f32, label_size: f32) -> f64 {
+    const QUARTER_TURN: f64 = 90.0;
+    let base = if span < 4.0 * QUARTER_TURN {
+        nice_step(span).min(QUARTER_TURN)
+    } else {
+        QUARTER_TURN
+    };
+    // Leave a label-height gap between degree values on short charts.
+    let min_interval = span * f64::from(2.0 * label_size / height.max(1.0));
+    base * (min_interval / base).ceil().max(1.0)
 }
 
 fn ticks(domain: (f64, f64), step: f64) -> Vec<f64> {
@@ -83,29 +108,14 @@ fn formatter_for(domain: (f64, f64)) -> fn(f64) -> String {
     }
 }
 
-fn domain_for(
-    layout_range: Option<(f64, f64)>,
-    log: bool,
-    extent: Option<(f64, f64)>,
-    fallback: (f64, f64),
-) -> (f64, f64) {
-    if let Some((a, b)) = layout_range {
-        // Plotly log axes store exponents (e.g. [1.3, 4.3] for 20 Hz–20 kHz).
-        if log && a.abs() < 10.0 && b.abs() < 10.0 {
-            return (10f64.powf(a), 10f64.powf(b));
-        }
-        if a < b {
-            return (a, b);
-        }
+fn level_formatter(step: f64) -> fn(f64) -> String {
+    if step >= 1.0 && step.fract() == 0.0 {
+        fmt0
+    } else if step >= 0.1 && (step * 10.0).fract() == 0.0 {
+        fmt1
+    } else {
+        fmt2
     }
-    if let Some((a, b)) = extent {
-        if log {
-            return (a.max(1.0), b);
-        }
-        let pad = ((b - a) * 0.05).max(0.5);
-        return (a - pad, b + pad);
-    }
-    fallback
 }
 
 fn grid_config(plot: &PlotData, log_x: bool, x_domain: (f64, f64)) -> GridConfig {
@@ -140,24 +150,65 @@ pub fn render_generic_freq_chart(
     ui_theme: &Theme,
     options: &GraphDisplayOptions,
 ) -> Div {
-    let theme = ChartTheme::from_theme(ui_theme);
-    let scale = (chart_width / 800.0).clamp(0.7, 1.2);
-    let label_size = (10.0 * scale).round();
-    let title_size = (12.0 * scale).round();
-    let tick_size = (6.0 * scale).round().max(4.0);
+    render_frequency_chart(
+        plot,
+        def,
+        hidden,
+        (chart_width, chart_height),
+        ui_theme,
+        options,
+        None,
+    )
+}
 
-    let log_x = plot.layout.x_axis.log
-        || plot
-            .traces
-            .iter()
-            .any(|t| t.kind == TraceKind::Scatter && t.x.iter().any(|&v| v > 100.0));
-    let x_domain = domain_for(
-        plot.layout.x_axis.range,
-        log_x,
-        plot.extent(false, false),
-        (20.0, 20_000.0),
-    );
-    let mut y_domain = domain_for(
+pub(crate) struct FrequencyCursor {
+    pub(crate) frequency: Option<f64>,
+    pub(crate) range: Option<(f64, f64)>,
+    pub(crate) domains: Option<FrequencyDomains>,
+    pub(crate) bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+}
+
+pub(super) fn cursor_layer(cursor: FrequencyCursor, x: Option<f32>, color: Rgba) -> Stateful<Div> {
+    let bounds = cursor.bounds;
+    div()
+        .id("frequency-cursor-area")
+        .debug_selector(|| "frequency-cursor-area".into())
+        .absolute()
+        .inset_0()
+        .child(
+            canvas(move |area, _, _| bounds.set(Some(area)), |_, _, _, _| {})
+                .absolute()
+                .inset_0(),
+        )
+        .when_some(x, |el, x| {
+            el.child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .left(px(x))
+                    .w(px(1.0))
+                    .bg(color),
+            )
+        })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct FrequencyDomains {
+    pub(crate) log_x: bool,
+    pub(crate) x: (f64, f64),
+    pub(crate) y: (f64, f64),
+    pub(crate) secondary: Option<(f64, f64)>,
+}
+
+pub(crate) fn frequency_domains(
+    plot: &PlotData,
+    def: &GraphDef,
+    options: &GraphDisplayOptions,
+) -> FrequencyDomains {
+    let log_x = plot.logarithmic_x();
+    let x = plot.frequency_x_domain();
+    let mut y = axis_domain(
         plot.layout.y_axis.range,
         false,
         plot.extent(false, true),
@@ -166,61 +217,182 @@ pub fn render_generic_freq_chart(
     // Website `splrange`: force the span, anchored at the top,
     // except for angle and group-delay axes (server rule).
     if let Some(span) = options.spl_range.span_db()
+        && primary_frequency_title(plot, def) != GROUP_DELAY_TITLE
         && !matches!(
             def.measurement,
             "Group Delay" | "Horizontal Directivity" | "Vertical Directivity"
         )
     {
-        y_domain = (y_domain.1 - span, y_domain.1);
+        y = (y.1 - span, y.1);
     }
-    let y2_domain = domain_for(
-        plot.layout.y_axis2.as_ref().and_then(|a| a.range),
-        false,
-        plot.extent(true, true),
-        y_domain,
-    );
-    let has_secondary =
-        plot.layout.y_axis2.is_some() && plot.traces.iter().any(|t| t.secondary_axis && t.visible);
-    let y_title: &str = if def.y_title.is_empty() {
-        if plot.layout.y_axis.title.is_empty() {
-            "SPL (dB)"
-        } else {
-            plot.layout.y_axis.title.as_str()
-        }
-    } else {
+    let secondary = plot
+        .layout
+        .y_axis2
+        .as_ref()
+        .filter(|_| plot.traces.iter().any(|t| t.secondary_axis && t.visible))
+        .map(|axis| {
+            let fallback = if secondary_frequency_title(plot) == "Phase (deg)" {
+                let center = plot
+                    .traces
+                    .iter()
+                    .filter(|trace| trace.visible && trace.secondary_axis)
+                    .flat_map(|trace| &trace.y)
+                    .copied()
+                    .find(|sample| sample.is_finite())
+                    .unwrap_or(0.0);
+                (center - 180.0, center + 180.0)
+            } else {
+                y
+            };
+            axis_domain(axis.range, false, plot.extent(true, true), fallback)
+        });
+    FrequencyDomains {
+        log_x,
+        x,
+        y,
+        secondary,
+    }
+}
+
+pub(crate) fn primary_frequency_title<'a>(plot: &'a PlotData, def: &GraphDef) -> &'a str {
+    if !def.y_title.is_empty() {
         def.y_title
-    };
-    let y_step = if def.y_step > 0.0 {
-        def.y_step
-    } else if y_domain.1 - y_domain.0 <= 60.0 {
-        // SPL graphs: a label every 5 dB, as in the Python layout.
-        5.0
+    } else if plot.layout.y_axis.title.is_empty() {
+        "SPL (dB)"
     } else {
-        nice_step(y_domain.1 - y_domain.0)
-    };
-    let y_ticks = ticks(y_domain, y_step);
+        &plot.layout.y_axis.title
+    }
+}
+
+pub(crate) fn secondary_frequency_title(plot: &PlotData) -> &str {
+    match plot.layout.y_axis2.as_ref().map(|axis| axis.title.as_str()) {
+        None | Some("") => "DI (dB)",
+        Some(title) if title.starts_with("Phase") => "Phase (deg)",
+        Some(title) if title.contains("DI") || title.contains("Directivity Index") => "DI (dB)",
+        Some(title) => title,
+    }
+}
+
+fn frequency_tick_size(width: f32) -> f32 {
+    (6.0 * (width / 800.0).clamp(0.7, 1.2)).round().max(4.0)
+}
+
+fn frequency_bottom_axis(label_size: f32, title_size: f32, tick_size: f32) -> AxisConfig {
+    AxisConfig::bottom()
+        .with_ticks_inside(true)
+        .with_label_font_size(label_size)
+        .with_title_font_size(title_size)
+        .with_tick_size(tick_size)
+}
+
+pub(crate) fn interactive_frequency_axis_height(width: f32, text_scale: f32) -> f32 {
+    frequency_bottom_axis(
+        11.0 * text_scale,
+        12.0 * text_scale,
+        frequency_tick_size(width),
+    )
+    .with_title("Frequency (Hz)")
+    .total_size()
+}
+
+pub(crate) fn render_frequency_chart(
+    plot: &PlotData,
+    def: &GraphDef,
+    hidden: &HashSet<String>,
+    (chart_width, chart_height): (f32, f32),
+    ui_theme: &Theme,
+    options: &GraphDisplayOptions,
+    cursor: Option<FrequencyCursor>,
+) -> Div {
+    let theme = ChartTheme::from_theme(ui_theme);
+    let scale = (chart_width / 800.0).clamp(0.7, 1.2);
+    let interactive = cursor.is_some();
+    let text_scale = options.text_size.scale();
+    let label_size = if interactive {
+        11.0
+    } else {
+        (10.0 * scale).round()
+    } * text_scale;
+    let title_size = if interactive {
+        12.0
+    } else {
+        (12.0 * scale).round()
+    } * text_scale;
+    let tick_size = frequency_tick_size(chart_width);
+
+    let domains = cursor
+        .as_ref()
+        .and_then(|c| c.domains)
+        .unwrap_or_else(|| frequency_domains(plot, def, options));
+    let log_x = domains.log_x;
+    let x_domain = cursor.as_ref().and_then(|c| c.range).unwrap_or(domains.x);
+    let y_domain = domains.y;
+    let has_secondary = domains.secondary.is_some();
+    let y2_domain = domains.secondary.unwrap_or(y_domain);
+    let secondary_title = secondary_frequency_title(plot);
+    let phase_axis = has_secondary && secondary_title == "Phase (deg)";
+    let y_title = primary_frequency_title(plot, def);
+    let y_step = frequency_y_step(y_domain.1 - y_domain.0, def.y_step);
     let fmt = formatter_for(y_domain);
-    // `chart_width` is the total width including the Y axes (callers
-    // pass the available content width). The plot area is what remains;
-    // using the total for the plot area makes the chart row overflow
-    // and flex-shrink out of sync with the bottom-axis row, drifting
-    // the frequency labels away from the grid and curves.
-    let left_axis_width = AxisConfig::left()
-        .with_title(y_title)
-        .with_label_font_size(label_size)
-        .with_title_font_size(title_size)
-        .with_tick_size(tick_size)
-        .with_title_padding(super::AXIS_TITLE_PADDING)
-        .total_size();
-    // Always reserve the DI axis width (see freq_spl_plot_margins):
-    // every frequency graph gets the same plot width.
-    let right_axis_width = AxisConfig::right()
-        .with_title("DI (dB)")
-        .with_label_font_size(label_size)
-        .with_title_font_size(title_size)
-        .with_tick_size(tick_size)
-        .with_title_padding(super::AXIS_TITLE_PADDING)
-        .total_size();
+    let vertical_axis = |axis: AxisConfig, domain: (f64, f64), step: f64| {
+        let step = if interactive {
+            // Keep the original tick interval as a base so labels align with the grid.
+            let label_spacing = f64::from(label_size) * 1.35;
+            let min_interval =
+                (domain.1 - domain.0) * label_spacing / f64::from(chart_height.max(1.0));
+            step * (min_interval / step).ceil().max(1.0)
+        } else {
+            step
+        };
+        axis.with_ticks_inside(true)
+            .with_tick_values(ticks(domain, step))
+            .with_formatter(if interactive {
+                level_formatter(step)
+            } else {
+                fmt
+            })
+            .with_label_font_size(label_size)
+            .with_title_font_size(title_size)
+            .with_tick_size(tick_size)
+            .with_title_padding(super::AXIS_TITLE_PADDING)
+    };
+    let left_axis = vertical_axis(AxisConfig::left(), y_domain, y_step).with_title(y_title);
+    let right_axis = has_secondary.then(|| {
+        let title = match secondary_title {
+            title @ ("DI (dB)" | "Phase (deg)") => title,
+            title if interactive => title,
+            _ => "Secondary",
+        };
+        let step = match title {
+            "Phase (deg)" => phase_tick_step(y2_domain.1 - y2_domain.0, chart_height, label_size),
+            "DI (dB)" => 5.0,
+            _ => nice_step(y2_domain.1 - y2_domain.0),
+        };
+        let axis = vertical_axis(AxisConfig::right(), y2_domain, step).with_title(title);
+        if phase_axis {
+            axis.with_formatter(level_formatter(step))
+        } else {
+            axis
+        }
+    });
+    // Curves, annotations, grid, and the cursor share the width between the axes.
+    let left_axis_width = if interactive {
+        compact_axis_width(&left_axis)
+    } else {
+        left_axis.total_size()
+    };
+    let right_axis_width = if interactive || phase_axis {
+        right_axis
+            .as_ref()
+            .map_or(super::SINGLE_AXIS_PADDING, compact_axis_width)
+    } else {
+        // Exported frequency images reserve the DI gutter even without a DI axis.
+        AxisConfig::right()
+            .with_title("DI (dB)")
+            .with_title_font_size(title_size)
+            .with_title_padding(super::AXIS_TITLE_PADDING)
+            .total_size()
+    };
     let plot_width = (chart_width - left_axis_width - right_axis_width).max(1.0);
 
     // Fill polygons (pixel space) painted under the lines.
@@ -243,6 +415,9 @@ pub fn render_generic_freq_chart(
         .collect();
     for (idx, trace) in visible_scatter.iter().enumerate() {
         let Some(fill) = trace.fill else { continue };
+        if interactive && trace.unmeasured_band().is_some() {
+            continue;
+        }
         let color = trace.fill_color.unwrap_or(trace.color).to_rgba();
         let mut poly: Vec<(f32, f32)> = trace
             .points()
@@ -306,7 +481,7 @@ pub fn render_generic_freq_chart(
     .absolute()
     .inset_0();
 
-    // 0 dB reference line: black, slightly thicker than the grid,
+    // 0 dB reference line, slightly thicker than the grid,
     // painted above the grid but below the curves.
     let make_zero_line = || {
         (!plot.layout.hide_zero_line && y_domain.0 <= 0.0 && 0.0 <= y_domain.1).then(|| {
@@ -317,14 +492,29 @@ pub fn render_generic_freq_chart(
                 .right_0()
                 .top(px(zero_y - 0.75))
                 .h(px(1.5))
-                .bg(gpui::black())
+                .bg(theme.line_color)
         })
     };
+    let bands: Vec<_> = if interactive {
+        visible_scatter
+            .iter()
+            .enumerate()
+            .filter_map(|(index, trace)| {
+                let band = trace.unmeasured_band()?;
+                let side = trace.name.split_once(" · ").map(|(side, _)| side);
+                super::frequency_band(index, band, x_domain, side, x_to_px)
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let has_bands = !bands.is_empty();
     let chart_area = div()
         .w(px(plot_width))
         .h(px(chart_height))
         .relative()
         .bg(ui_theme.surface)
+        .children(bands)
         .child(fill_canvas);
     let chart_area = if log_x {
         let xs = LogScale::new()
@@ -414,8 +604,10 @@ pub fn render_generic_freq_chart(
                             .child(render_glyph_text(&a.text, &cfg)),
                     );
                 };
-                let width = a.text.chars().count() as f32 * font_size * 0.62 + 12.0 * scale;
-                let height = font_size * 1.35 + 12.0 * scale;
+                let width = (super::plot_text::annotation_text_width(&a.text, font_size)
+                    + 12.0 * scale)
+                    .min(plot_width);
+                let height = (font_size * 1.35 + 12.0 * scale).min(chart_height);
                 let center = (
                     x_to_px(lx).clamp(width / 2.0, plot_width - width / 2.0),
                     y_px(ly).clamp(height / 2.0, chart_height - height / 2.0),
@@ -491,16 +683,16 @@ pub fn render_generic_freq_chart(
                     ),
                 )
             }));
-    let chart_area = chart_area.child(annotation_layer);
-    let left_axis = AxisConfig::left()
-        .with_ticks_inside(true)
-        .with_tick_values(y_ticks.clone())
-        .with_formatter(fmt)
-        .with_title(y_title)
-        .with_label_font_size(label_size)
-        .with_title_font_size(title_size)
-        .with_tick_size(tick_size)
-        .with_title_padding(super::AXIS_TITLE_PADDING);
+    let chart_area = chart_area
+        .child(annotation_layer)
+        .when_some(cursor, |el, cursor| {
+            let x = cursor
+                .frequency
+                .filter(|f| (x_domain.0..=x_domain.1).contains(f))
+                .map(x_to_px);
+            el.overflow_hidden()
+                .child(cursor_layer(cursor, x, ui_theme.text_primary))
+        });
     let y_scale_axis = LinearScale::new()
         .domain(y_domain.0, y_domain.1)
         .range(f64::from(chart_height), 0.0);
@@ -518,59 +710,48 @@ pub fn render_generic_freq_chart(
     } else {
         ticks(x_domain, nice_step(x_domain.1 - x_domain.0))
     };
+    if interactive {
+        bottom_ticks.retain(|f| (x_domain.0..=x_domain.1).contains(f));
+    }
     if bottom_ticks.is_empty() {
         bottom_ticks = ticks(x_domain, nice_step(x_domain.1 - x_domain.0));
+    }
+    if interactive {
+        let mut previous = f32::NEG_INFINITY;
+        bottom_ticks.retain(|&frequency| {
+            let at = x_to_px(frequency);
+            if at - previous < label_size * 3.6 {
+                return false;
+            }
+            previous = at;
+            true
+        });
     }
 
     let mut top = div()
         .flex()
         .items_start()
-        .child(render_axis(&y_scale_axis, &left_axis, chart_height, &theme))
+        .child(if interactive {
+            render_compact_axis(
+                &y_scale_axis,
+                &left_axis,
+                chart_height,
+                left_axis_width,
+                &theme,
+            )
+        } else {
+            render_axis(&y_scale_axis, &left_axis, chart_height, &theme)
+        })
         .child(chart_area);
-    if has_secondary {
+    if let Some(axis) = right_axis {
         let y2_scale = LinearScale::new()
             .domain(y2_domain.0, y2_domain.1)
             .range(f64::from(chart_height), 0.0);
-        let title2 = plot
-            .layout
-            .y_axis2
-            .as_ref()
-            .map_or_default(|a| a.title.clone());
-        // Title must be 'static for AxisConfig; leak is avoided by using
-        // the known secondary titles, falling back to "DI (dB)".
-        let title2: &'static str = match title2.as_str() {
-            "" => "DI (dB)",
-            other => {
-                if other.starts_with("Phase") {
-                    "Phase (deg)"
-                } else if other.contains("DI") || other.contains("Directivity Index") {
-                    "DI (dB)"
-                } else {
-                    "Secondary"
-                }
-            }
-        };
-        top = top.child(render_axis(
-            &y2_scale,
-            &AxisConfig::right()
-                .with_ticks_inside(true)
-                .with_tick_values(ticks(
-                    y2_domain,
-                    match title2 {
-                        "Phase (deg)" => 90.0,
-                        "DI (dB)" => 5.0,
-                        _ => nice_step(y2_domain.1 - y2_domain.0),
-                    },
-                ))
-                .with_formatter(fmt)
-                .with_title(title2)
-                .with_label_font_size(label_size)
-                .with_title_font_size(title_size)
-                .with_tick_size(tick_size)
-                .with_title_padding(super::AXIS_TITLE_PADDING),
-            chart_height,
-            &theme,
-        ));
+        top = top.child(if interactive || phase_axis {
+            render_compact_axis(&y2_scale, &axis, chart_height, right_axis_width, &theme)
+        } else {
+            render_axis(&y2_scale, &axis, chart_height, &theme)
+        });
     }
 
     let x_title: &'static str = if log_x
@@ -581,63 +762,71 @@ pub fn render_generic_freq_chart(
     } else {
         "X"
     };
-    div().flex().flex_col().child(top).child(
-        div()
-            .flex()
-            .child(div().flex_none().w(px(left_axis_width)))
-            .child(if log_x {
-                let xs = LogScale::new()
-                    .domain(x_domain.0, x_domain.1)
-                    .range(0.0, f64::from(plot_width));
-                render_axis(
-                    &xs,
-                    &AxisConfig::bottom()
-                        .with_ticks_inside(true)
-                        .with_tick_values(bottom_ticks)
-                        .with_minor_tick_values(
-                            (0..=3)
-                                .flat_map(|decade| {
-                                    let base = 10f64.powi(decade + 1);
-                                    (2..=9).map(move |m| f64::from(m) * base)
-                                })
-                                .filter(|f| *f >= x_domain.0 && *f <= x_domain.1)
-                                .collect::<Vec<f64>>(),
-                        )
-                        .with_formatter(|f| {
-                            if f >= 1000.0 {
-                                format!("{:.0}k", f / 1000.0)
+    let compact_frequency_labels = interactive && x_domain.1 - x_domain.0 < 1000.0;
+    let x_formatter = if interactive {
+        formatter_for(x_domain)
+    } else {
+        fmt
+    };
+    let bottom_axis = frequency_bottom_axis(label_size, title_size, tick_size).with_title(x_title);
+    div()
+        .flex()
+        .flex_col()
+        .child(top)
+        .child(
+            div()
+                .flex()
+                .child(div().flex_none().w(px(left_axis_width)))
+                .child(if log_x {
+                    let xs = LogScale::new()
+                        .domain(x_domain.0, x_domain.1)
+                        .range(0.0, f64::from(plot_width));
+                    render_axis(
+                        &xs,
+                        &bottom_axis
+                            .with_tick_values(bottom_ticks)
+                            .with_minor_tick_values(
+                                (0..=3)
+                                    .flat_map(|decade| {
+                                        let base = 10f64.powi(decade + 1);
+                                        (2..=9).map(move |m| f64::from(m) * base)
+                                    })
+                                    .filter(|f| *f >= x_domain.0 && *f <= x_domain.1)
+                                    .collect::<Vec<f64>>(),
+                            )
+                            .with_formatter(if compact_frequency_labels {
+                                x_formatter
                             } else {
-                                format!("{f:.0}")
-                            }
-                        })
-                        .with_title(x_title)
-                        .with_label_font_size(label_size)
-                        .with_title_font_size(title_size)
-                        .with_tick_size(tick_size),
-                    plot_width,
-                    &theme,
-                )
-                .into_any_element()
-            } else {
-                let xs = LinearScale::new()
-                    .domain(x_domain.0, x_domain.1)
-                    .range(0.0, f64::from(plot_width));
-                render_axis(
-                    &xs,
-                    &AxisConfig::bottom()
-                        .with_ticks_inside(true)
-                        .with_tick_values(bottom_ticks)
-                        .with_formatter(fmt)
-                        .with_title(x_title)
-                        .with_label_font_size(label_size)
-                        .with_title_font_size(title_size)
-                        .with_tick_size(tick_size),
-                    plot_width,
-                    &theme,
-                )
-                .into_any_element()
-            }),
-    )
+                                |f| {
+                                    if f >= 1000.0 {
+                                        format!("{:.0}k", f / 1000.0)
+                                    } else {
+                                        format!("{f:.0}")
+                                    }
+                                }
+                            }),
+                        plot_width,
+                        &theme,
+                    )
+                    .into_any_element()
+                } else {
+                    let xs = LinearScale::new()
+                        .domain(x_domain.0, x_domain.1)
+                        .range(0.0, f64::from(plot_width));
+                    render_axis(
+                        &xs,
+                        &bottom_axis
+                            .with_tick_values(bottom_ticks)
+                            .with_formatter(x_formatter),
+                        plot_width,
+                        &theme,
+                    )
+                    .into_any_element()
+                }),
+        )
+        .when(has_bands, |el| {
+            el.child(super::frequency_band_key(ui_theme, text_scale))
+        })
 }
 
 fn add_lines<XS: Scale<f64, f64>, YS: Scale<f64, f64>>(
@@ -652,7 +841,6 @@ fn add_lines<XS: Scale<f64, f64>, YS: Scale<f64, f64>>(
         if trace.mode == TraceMode::None {
             continue;
         }
-        // Null/NaN samples break wrapped phase traces into finite runs.
         let points: Vec<LinePoint> = trace
             .x
             .iter()
@@ -680,11 +868,7 @@ fn add_lines<XS: Scale<f64, f64>, YS: Scale<f64, f64>>(
         } else {
             ys
         };
-        for segment in points.split(|p| !p.x.is_finite() || !p.y.is_finite()) {
-            if !segment.is_empty() {
-                area = area.child(super::render_marked_line(xs, scale_y, segment, &config));
-            }
-        }
+        area = area.child(super::render_marked_line(xs, scale_y, &points, &config));
     }
     area
 }
@@ -713,10 +897,12 @@ pub fn render_generic_polar(
     hidden: &HashSet<String>,
     chart_size: f32,
     ui_theme: &Theme,
+    options: Option<&GraphDisplayOptions>,
 ) -> Div {
     // Category and radial labels scale with the chart so published
     // pictures (rendered large) keep readable text.
-    let label_px = (chart_size * 0.028).clamp(15.0, 26.0);
+    let (text_scale, show_grid) = options.map_or((1.0, true), |o| (o.text_size.scale(), o.grid));
+    let label_px = (chart_size * 0.028).clamp(15.0, 26.0) * text_scale;
     let radial_px = label_px * 0.78;
     let center = chart_size / 2.0;
     let outer = (chart_size / 2.0 - label_px * 3.4).max(40.0);
@@ -790,8 +976,14 @@ pub fn render_generic_polar(
             series.push((pts, trace.color.to_rgba(), trace.stroke_width));
         }
     }
-    let grid_radii: Vec<f32> = [0.25, 0.5, 0.75, 1.0].iter().map(|&t| t * outer).collect();
-    let spokes: Vec<f64> = if categorical && !categories.is_empty() {
+    let grid_radii: Vec<f32> = [0.25, 0.5, 0.75, 1.0]
+        .into_iter()
+        .filter(|_| show_grid)
+        .map(|t| t * outer)
+        .collect();
+    let spokes: Vec<f64> = if !show_grid {
+        Vec::new()
+    } else if categorical && !categories.is_empty() {
         (0..categories.len())
             .map(|i| (i as f64 / categories.len() as f64) * std::f64::consts::TAU)
             .collect()
@@ -1305,6 +1497,31 @@ fn clip_poly_to_rect(poly: &[(f32, f32)], width: f32, height: f32) -> Vec<(f32, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn phase_ticks_fit_wide_and_narrow_ranges_at_phone_height() {
+        let (height, label_size) = (100.0, 14.0);
+        for domain in [(-2100.0, 90.0), (21.0, 48.0)] {
+            let span = domain.1 - domain.0;
+            let labels = ticks(domain, phase_tick_step(span, height, label_size));
+            assert!(labels.len() >= 2, "{domain:?}: {labels:?}");
+            assert!(labels.windows(2).all(|pair| {
+                (pair[1] - pair[0]) * f64::from(height) / span >= 2.0 * f64::from(label_size)
+            }));
+        }
+        let wrapped = ticks((-180.0, 180.0), phase_tick_step(360.0, 150.0, 7.0));
+        assert_eq!(wrapped, [-180.0, -90.0, 0.0, 90.0, 180.0]);
+    }
+
+    #[test]
+    fn frequency_tick_labels_cover_small_difference_ranges() {
+        assert_eq!(
+            ticks((-2.0, 2.0), frequency_y_step(4.0, 0.0)),
+            [-2.0, -1.0, 0.0, 1.0, 2.0]
+        );
+        assert_eq!(frequency_y_step(50.0, 0.0), 5.0);
+        assert_eq!(frequency_y_step(50.0, 10.0), 10.0);
+    }
 
     #[test]
     fn clip_keeps_polygon_inside_the_chart() {

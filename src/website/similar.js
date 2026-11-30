@@ -1,6 +1,5 @@
 // -*- coding: utf-8 -*-
-// Similar speakers as pictures: server-rendered overlays when available,
-// side-by-side single pictures otherwise.
+// Similar speakers as interactive overlays or paired plots.
 //
 // Copyright (C) 2020-2025 Pierre Aubert pierre(at)spinorama(dot)org
 // Licensed under the GNU General Public License v3 or later.
@@ -17,7 +16,8 @@ import {
 } from './download.js';
 import { knownMeasurements } from './plot-labels.js';
 import { loadComparisonImage, loadPreferredSingleImage } from './comparison_images.js';
-import { applyPlotLayout } from './graph_preferences.js';
+import { hasBrowserPlotOptions, purgeMeasurementPlots, renderMeasurementPlot } from './measurement_plot.js';
+import { applyPlotLayout, loadOptions } from './graph_preferences.js';
 
 function getNearSpeakers(metadata) {
     const metaSpeakers = {};
@@ -55,20 +55,20 @@ function makeFigure(src, alt, caption) {
 
 getMetadata()
     .then((metadata) => {
-        const urlSimilar = '/similar.html?';
-        const urlParams = new URLSearchParams(window.location.search);
         const plotContainer = document.querySelector('[data-num="0"]');
         applyPlotLayout();
         const formContainer = plotContainer.querySelector('.plotForm');
         const graphSelector = formContainer.querySelector('#similar-select-graph');
         const speakerSelector = formContainer.querySelector('#similar-select-speaker');
         const [metaSpeakers, speakers] = getNearSpeakers(metadata);
+        const defaultSpeaker = speakers[Math.floor(Math.random() * speakers.length)];
 
         function defaultSide(speakerName) {
             return { speaker: speakerName, origin: null, version: null };
         }
 
         function pairInto(container, measurement, nameA, nameB) {
+            purgeMeasurementPlots(container);
             container.replaceChildren();
             container.classList.remove('graph-similar-pair');
             // Stacked like the Python site: the reference speaker on
@@ -86,7 +86,8 @@ getMetadata()
                 );
                 for (const [index, speaker] of [nameA, nameB].entries()) {
                     const image = container.querySelectorAll('figure img')[index];
-                    loadPreferredSingleImage(image, constructPreferredSpeakerImageUrl(metaSpeakers, measurement, speaker, null, null, 900));
+                    const loadPicture = () => loadPreferredSingleImage(image, constructPreferredSpeakerImageUrl(metaSpeakers, measurement, speaker, null, null, 900));
+                    plotWhenVisible(image, [speaker], measurement, loadPicture);
                 }
             };
             if (!isCompareOverlayMeasurement(measurement)) {
@@ -99,12 +100,49 @@ getMetadata()
                 `${nameA} (reference) vs ${nameB}`
             );
             container.appendChild(figure);
-            loadComparisonImage(figure.querySelector('img'),
-                constructCompareUrl(metaSpeakers, measurement, defaultSide(nameA), defaultSide(nameB), 900),
-                showSideBySide);
+            const image = figure.querySelector('img');
+            plotWhenVisible(image, [nameA, nameB], measurement, () => {
+                loadComparisonImage(image,
+                    constructCompareUrl(metaSpeakers, measurement, defaultSide(nameA), defaultSide(nameB), 900),
+                    () => { if (image.isConnected) showSideBySide(); });
+            });
         }
 
-        function updatePlots(updateHistory = true) {
+        function plotWhenVisible(image, names, measurement, fallback) {
+            const options = loadOptions();
+            options.colorful = localStorage.getItem('spinorama-graph-colors') === 'color';
+            if (!hasBrowserPlotOptions(options)) {
+                fallback();
+                return;
+            }
+            const element = document.createElement('div');
+            image.before(element);
+            const graphs = names.map(speaker => ({ speaker, measurement, version: metaSpeakers[speaker].default_measurement }));
+            const draw = () => renderMeasurementPlot(element, graphs, options).then(rendered => {
+                if (!element.isConnected) return;
+                if (rendered) image.remove();
+                else {
+                    element.remove();
+                    fallback();
+                }
+            });
+            if (typeof IntersectionObserver === 'undefined') {
+                draw();
+                return;
+            }
+            const observer = new IntersectionObserver(entries => {
+                if (entries.some(entry => entry.isIntersecting)) {
+                    observer.disconnect();
+                    draw();
+                }
+            }, { rootMargin: '300px' });
+            pendingObservers.push(observer);
+            observer.observe(image.parentElement);
+        }
+
+        const pendingObservers = [];
+        function renderPlots() {
+            pendingObservers.splice(0).forEach(observer => observer.disconnect());
             const speakerName = speakerSelector.value;
             const graphName = graphSelector.value;
             const neighbors = [];
@@ -117,23 +155,44 @@ getMetadata()
                 const el = document.getElementById('plot' + i);
                 if (!el) continue;
                 if (i < neighbors.length) pairInto(el, graphName, speakerName, neighbors[i]);
-                else el.replaceChildren();
+                else {
+                    purgeMeasurementPlots(el);
+                    el.replaceChildren();
+                }
             }
-            urlParams.set('measurement', graphName);
-            urlParams.set('speaker0', speakerName);
-            if (updateHistory === true) history.pushState({ page: 1 }, 'Change measurement', urlSimilar + urlParams.toString());
         }
 
-        const initSpeaker = (() => {
-            const wanted = urlParams.get('speaker0');
-            if (wanted && speakers.includes(wanted)) return wanted;
-            return speakers[Math.floor(Math.random() * speakers.length)];
-        })();
-        assignOptions(speakers, speakerSelector, initSpeaker);
+        function selectionUrl() {
+            const url = new URL(window.location.href);
+            url.searchParams.set('speaker0', speakerSelector.value);
+            url.searchParams.set('measurement', graphSelector.value);
+            return url;
+        }
+
+        function restoreSelection() {
+            const params = new URLSearchParams(window.location.search);
+            const speaker = params.get('speaker0');
+            const measurement = params.get('measurement');
+            speakerSelector.value = speakers.includes(speaker) ? speaker : defaultSpeaker;
+            graphSelector.value = knownMeasurements.includes(measurement) ? measurement : knownMeasurements[0];
+            renderPlots();
+        }
+
+        function changeSelection() {
+            renderPlots();
+            window.history.pushState(null, '', selectionUrl());
+        }
+
+        assignOptions(speakers, speakerSelector, defaultSpeaker);
         assignOptions(knownMeasurements, graphSelector, knownMeasurements[0]);
-        graphSelector.addEventListener('change', () => updatePlots(), false);
-        speakerSelector.addEventListener('change', () => updatePlots(), false);
-        window.addEventListener('spinorama-config-change', () => { applyPlotLayout(); updatePlots(false); });
-        updatePlots();
+        restoreSelection();
+        window.history.replaceState(window.history.state, '', selectionUrl());
+        graphSelector.addEventListener('change', changeSelection);
+        speakerSelector.addEventListener('change', changeSelection);
+        window.addEventListener('popstate', restoreSelection);
+        window.addEventListener('spinorama-config-change', () => {
+            applyPlotLayout();
+            renderPlots();
+        });
     })
     .catch((err) => console.log(err.message));

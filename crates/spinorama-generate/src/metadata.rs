@@ -305,6 +305,19 @@ pub struct Measurement {
     pub parameters: Option<Parameters>,
     /// Extra flags.
     pub extras: Option<Extras>,
+    /// Whether trace data may be served by the public API and rendered
+    /// in colour on the web. Absent means `true`; `false` restricts the
+    /// measurement to black-and-white pictures on the web and to the
+    /// authenticated native-app API (licence-restricted data).
+    pub public_api: Option<bool>,
+}
+
+impl Measurement {
+    /// Whether the public API may distribute this measurement's traces.
+    #[must_use]
+    pub fn is_public_api(&self) -> bool {
+        self.public_api != Some(false)
+    }
 }
 
 /// One speaker's metadata (`meta.toml`).
@@ -388,6 +401,10 @@ pub struct CatalogueEntry {
     pub min_valid_freq: Option<f64>,
     /// Highest valid frequency from acquisition metadata.
     pub max_valid_freq: Option<f64>,
+    /// Whether the public API may distribute this measurement
+    /// (`public_api` in `meta.toml`); restricted measurements export
+    /// black-and-white public pictures.
+    pub public_api: bool,
 }
 
 /// Loads every `meta.toml` under `root` (one per speaker directory).
@@ -466,6 +483,7 @@ pub fn catalogue_from_dir(root: &Path) -> Result<Vec<CatalogueEntry>> {
                     .data_acquisition
                     .as_ref()
                     .and_then(|d| d.max_valid_freq),
+                public_api: measurement.is_public_api(),
             });
         }
     }

@@ -250,3 +250,20 @@ it('refreshes headphone pictures when the theme changes', async () => {
     expect(url.searchParams.get('dark')).toBe('1');
     document.documentElement.dataset.theme = 'light';
 });
+
+it('keeps licence-restricted graphs on pictures and never calls the trace API', async () => {
+    document.body.dataset.productName = 'Example';
+    document.body.innerHTML = `<form id="graph-options"><input type="checkbox" name="trend" checked></form><div class="graph-grid">
+        <img data-public-api="false" src="/speakers/Example/Lab/test/CEA2034.webp">
+    </div>`;
+    initGraphOptions();
+    await flush();
+    change('trend', false);
+    await flush();
+    const img = document.querySelector('img');
+    // No interactive Plotly container is created for restricted data.
+    expect(img.nextElementSibling?.tagName).not.toBe('DIV');
+    const urls = fetch.mock.calls.map(call => String(call[0]));
+    expect(urls.some(url => url.startsWith('/v1/'))).toBe(false);
+    delete document.body.dataset.productName;
+});

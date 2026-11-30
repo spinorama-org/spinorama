@@ -50,7 +50,6 @@ def staging_files(data_dir: str, run_dir: str):
         ("nginx/sites-available/spinorama-prod", "spinorama-prod.nginx"),
         ("nginx/conf.d/bot-protection.conf", "bot-protection.conf"),
         ("nginx/snippets/bot-protection-server.conf", "bot-protection-server.conf"),
-        ("nginx/snippets/spinorama-banned.conf", "spinorama-banned.conf"),
         ("nginx/snippets/deny-repository-metadata.conf", "deny-repository-metadata.conf"),
     ):
         add(Path("conf/etc") / source, run / "etc" / name)

@@ -79,10 +79,12 @@ pub(super) fn draw_annotations(
         .iter()
         .flat_map(|t| {
             let range = if t.axis == "y2" { y2r } else { yr };
-            freqs
+            t.frequencies(&freqs)
                 .windows(2)
                 .zip(t.values.windows(2))
-                .filter(|(_, y)| y.iter().all(|v| v.is_finite()))
+                .filter(|(f, y)| {
+                    f.iter().all(|v| v.is_finite() && *v > 0.0) && y.iter().all(|v| v.is_finite())
+                })
                 .map(|(f, y)| {
                     (
                         x_of(f[0].log10()),

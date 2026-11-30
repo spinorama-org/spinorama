@@ -10,12 +10,6 @@
     <%include file="nav_search.html"/>
     <%namespace name="util"  module="website.utils" import="*"/>
 
-    <script>
-      Handlebars.registerHelper("isNotEmpty", function (value) {
-        return Object.keys(value).length > 0;
-      });
-    </script>
-
     <script id="templateEQ" type="text/x-handlebars-template">
       <table class="table">
         <tr>
@@ -28,26 +22,27 @@
           <td class="has-text-centered">
             <nav class="level">
               <div class="level-left">
-		{{#if (isNotEmpty othereq)}}
+		{{#if alternatives.length}}
                 <div class="control">
                   <div class="select is-small">
                     <select id="eq-select-{{id}}">
-                      <option value="{{autoeq.key}}">{{autoeq.name}}</option>
-                      {{#each othereq}}
+                      <option value="{{primary.key}}">{{primary.name}}</option>
+                      {{#each alternatives}}
                       <option value="{{key}}">{{name}}</option>
                       {{/each}}
                     </select>
                   </div>
                 </div>
 		{{else}}
-                <span>{{autoeq.name}}</span>
+                <span>{{primary.name}}</span>
 		{{/if}}
               </div>
+              {{#if has_comparison}}
               <div class="level-item">
                 <button
                   class="button is-info is-light is-small"
                   id="eq-button-compare-{{id}}"
-                  arial-label="compare EQs visually"
+                  aria-label="Compare EQs visually"
                   data-target="eq-modal-compare-{{id}}"
                   >
                   <span class="icon">
@@ -55,16 +50,17 @@
                   </span>
                 </button>
               </div>
+              {{/if}}
             </nav>
           </td>
         </tr>
-        <tr id="eq-{{id}}-autoeq">
+        <tr data-eq-preset="{{primary.key}}">
           <td>
             <table class="table is-striped">
               <thead>
                 <tr>
                   <td colspan="4" class="has-text-centered">
-                    Set preamp gain to: <b>{{autoeq.preamp_gain}}dB</b>.
+                    Set preamp gain to: <b>{{primary.preamp_gain}}dB</b>.
                   </td>
                 </tr>
                 <tr>
@@ -75,7 +71,7 @@
                 </tr>
               </thead>
               <tbody>
-                {{#each autoeq.peq}}
+                {{#each primary.peq}}
                 <tr>
                     <td>{{this.type}}</td>
                     <td>{{this.freq}}</td>
@@ -85,6 +81,7 @@
                 {{/each}}
                 <tr>
                   <td colspan="4" class="has-text-centered">
+                    {{#if has_details}}
                     <button
                       class="button is-info is-light"
                       id="eq-button-details-autoeq-{{id}}"
@@ -92,16 +89,16 @@
                       data-target="eq-modal-details-autoeq-{{id}}">
                       Details
                     </button>
-                    <a class="button is-link is-light" href="{{autoeq.url}}">Download</a>
+                    {{/if}}
+                    <a class="button is-link is-light" href="{{primary.url}}">Download</a>
                   </td>
                 </tr>
               </tbody>
             </table>
           </td>
         </tr>
-        {{#if (isNotEmpty othereq)}}
-        {{#each othereq}}
-        <tr class="hidden" id="eq-{{../id}}-{{this.key}}">
+        {{#each alternatives}}
+        <tr class="hidden" data-eq-preset="{{this.key}}">
           <td>
             <table class="table is-striped">
               <thead>
@@ -136,9 +133,8 @@
           </td>
         </tr>
         {{/each}}
-        {{/if}}
       </table>
-      {{#if (isNotEmpty othereq)}}
+      {{#if has_comparison}}
       <div id="eq-modal-compare-{{id}}" class="modal">
         <div class="modal-background"></div>
         <div class="modal-card">
@@ -157,6 +153,7 @@
         </div>
       </div>
       {{/if}}
+      {{#if has_details}}
       <div id="eq-modal-details-autoeq-{{id}}" class="modal">
         <div class="modal-background"></div>
         <div class="modal-card">
@@ -333,6 +330,7 @@
           </section>
         </div>
       </div>
+      {{/if}}
     </script>
 
     <div class="section">

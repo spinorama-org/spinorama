@@ -230,12 +230,7 @@ pub(super) fn render(text: &str, name: &str, width: u32, opts: &RenderOptions) -
             );
         }
     }
-    harden(
-        &image,
-        &format!("graph/spider/{name}"),
-        WATERMARK_TEXT,
-        font.as_ref(),
-    )
+    attributed_webp(&image, ATTRIBUTION_TEXT, font.as_ref())
 }
 
 #[cfg(test)]

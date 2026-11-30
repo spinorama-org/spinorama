@@ -31,13 +31,17 @@ SPEAKER ?=
 export PYTHONPATH := .:./src:./src/spinorama:./src/website:./scripts
 PYTHON_LINT_PATHS ?= src scripts tests
 
+WINDOWS_BINARY ?= target/x86_64-pc-windows-msvc/release/spinorama.exe
+LINUX_BINARY ?= target/release/spinorama
+
 .PHONY: help setup install install-dev install-js rust rust-build rust-python rust-check rust-fmt \
 	rust-clippy build build-dev build-dev-full build-dev-site rebuild serve graph-dev test-graph-dev graph-variants dev run \
 	test test-rust test-python test-js test-dev test-annotations test-annotations-rust lint lint-python \
 	lint-python-strict check annotations clean generate-check generate-fmt generate-clippy \
 	generate-test generate-build renderer-build graphs images images-dev check-meta check-meta-files check-public-dist \
 	workspace-check workspace-fmt workspace-clippy workspace-test workspace-build \
-	api-check api-fmt api-clippy api-test api-build pack-keygen pack-demo pack-full native-ui native-ui-check-mobile deploy-dev deploy-nginx-dev \
+	api-check api-fmt api-clippy api-test api-build \
+	native-ui native-ui-macos native-ui-windows native-ui-linux-deb native-ui-check-mobile deploy-dev deploy-nginx-dev \
 	deploy-binaries-dev deploy-binaries-prod deploy-binaries-all stage-api-prod metaedit test-metaedit python-reference
 
 GRAPH_SELECTION = $(if $(strip $(SPEAKER)),--speaker "$(SPEAKER)") $(if $(strip $(VERSION)),--mversion "$(VERSION)")
@@ -149,17 +153,22 @@ api-test: ## Run Rust API server tests.
 api-build: ## Build the release spinorama-api binary.
 	$(CARGO) build --release --manifest-path $(WORKSPACE_MANIFEST) -p spinorama-api
 
-pack-keygen: ## Print a fresh measurement-pack key (store as server env, never in the app).
-	$(CARGO) run --release -p spinorama-pack --bin generate-pack -- keygen
-
-pack-demo: ## Build the encrypted 10-speaker demo pack (needs SPINORAMA_DEMO_PACK_KEY_B64).
-	$(CARGO) run --release -p spinorama-pack --bin generate-pack -- build --demo --spin-files dist-private/speakers --metadata dist/json/metadata.json --speakers-file $(or $(DEMO_SPEAKERS_FILE),build/demo-speakers.json) --output build/packs/demo.spack
-
-pack-full: ## Build the encrypted full measurement pack (needs SPINORAMA_PACK_KEY_B64).
-	$(CARGO) run --release -p spinorama-pack --bin generate-pack -- build --spin-files dist-private/speakers --metadata dist/json/metadata.json --output build/packs/measurements.spack
-
 native-ui: ## Build the native app for this host (macOS/Linux/Windows desktop binary: spinorama).
 	$(CARGO) build --release -p spinorama-native-ui --bin spinorama
+
+native-ui-macos: ## Build the macOS app and package it in a disk image.
+	python3 crates/spinorama-native-ui/macos/package.py --cargo "$(CARGO)"
+
+native-ui-windows: ## Package the Windows x86-64 release binary (override with WINDOWS_BINARY).
+	@test -f "$(WINDOWS_BINARY)" || { echo "Build the Windows release binary first."; exit 1; }
+	python3 crates/spinorama-native-ui/windows/check_shaders.py "$(WINDOWS_BINARY)"
+	mkdir -p build/native/windows-x86_64
+	makensis -NOCD -DBINARY="$(abspath $(WINDOWS_BINARY))" \
+		-DOUTPUT="$(abspath build/native/windows-x86_64/Spinorama-Setup-x86_64.exe)" \
+		crates/spinorama-native-ui/windows/installer.nsi
+
+native-ui-linux-deb: ## Package the Linux release binary for Debian or Ubuntu.
+	sh crates/spinorama-native-ui/linux/package-deb.sh "$(abspath $(LINUX_BINARY))"
 
 native-ui-check-mobile: ## Type-check the iOS and Android host crates (needs NDK for Android).
 	$(CARGO) check -p spinorama-native-ui-ios --target aarch64-apple-ios-sim
@@ -191,13 +200,13 @@ deploy-dev: build-dev-site ## Build and deploy the dev website and its nginx pol
 deploy-nginx-dev: ## Install and validate only the dev nginx configuration.
 	sh scripts/deploy_nginx_dev.sh
 
-deploy-binaries-dev: ## Build remotely and deploy the full Rust toolchain (generate-* + API) to dev.
+deploy-binaries-dev: ## Build the Linux toolchain on Horn, fetch it locally, and install it on dev.
 	sh scripts/deploy_binaries.sh dev
 
-deploy-binaries-prod: ## Build remotely and deploy only spinorama-api to production (www).
+deploy-binaries-prod: ## Build the Linux API on Horn, fetch it locally, and install it on production.
 	sh scripts/deploy_binaries.sh prod
 
-deploy-binaries-all: ## Build remotely and deploy per site: full toolchain to dev, spinorama-api to production.
+deploy-binaries-all: ## Build on Horn and install locally fetched binaries on both sites.
 	sh scripts/deploy_binaries.sh all
 
 stage-api-prod: ## Stage private API data and nginx files on production; prints installation commands.

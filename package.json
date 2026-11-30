@@ -6,6 +6,7 @@
     "fuse.js": "^7.5.0",
     "handlebars": "4.7.10",
     "npm-check-updates": "23.1.1",
+    "plotly.js-dist-min": "4.1.2",
     "rollup": "^4.68.8",
     "tar": "^7.5.23"
   },

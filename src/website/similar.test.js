@@ -19,11 +19,88 @@
 /*eslint no-undef: "error"*/
 
 import { readFileSync } from 'fs';
-import { beforeAll, describe, expect, it } from 'vitest';
+import { JSDOM } from 'jsdom';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 
+import { getMetadata } from './download.js';
 import { getID } from './misc.js';
 
+vi.mock('./download.js', async (importOriginal) => ({
+    ...(await importOriginal()),
+    getMetadata: vi.fn(),
+}));
+
+vi.mock('./comparison_images.js', () => ({
+    loadComparisonImage: vi.fn(),
+    loadPreferredSingleImage: vi.fn(),
+}));
+
 const METADATA_TEST_FILE = './tests/datas/metadata-20240516.json';
+
+it('restores the shared Similar view on load and browser Back', async () => {
+    const reference = 'Test Reference +';
+    const measurement = 'Estimated In-Room Response Normalized';
+    const catalog = new Map([
+        [
+            'reference',
+            {
+                brand: 'Test',
+                model: 'Reference +',
+                nearest: [[0.2, 'Test Neighbor']],
+                default_measurement: 'asr',
+                measurements: { asr: { origin: 'ASR' } },
+            },
+        ],
+        [
+            'neighbor',
+            {
+                brand: 'Test',
+                model: 'Neighbor',
+                nearest: [[0.2, reference]],
+                default_measurement: 'asr',
+                measurements: { asr: { origin: 'ASR' } },
+            },
+        ],
+    ]);
+    const dom = new JSDOM(readFileSync('./src/website/similar.html', 'utf-8'), {
+        url: `https://www.spinorama.org/similar.html?speaker0=${encodeURIComponent(reference)}&measurement=${encodeURIComponent(measurement)}`,
+    });
+    const { window } = dom;
+    for (const key of ['document', 'history', 'localStorage']) vi.stubGlobal(key, window[key]);
+    vi.stubGlobal('window', window);
+    getMetadata.mockResolvedValue(catalog);
+    try {
+        await import('./similar.js');
+        const speaker = window.document.getElementById('similar-select-speaker');
+        const graph = window.document.getElementById('similar-select-graph');
+        const firstPlot = () => window.document.querySelector('#plot0 img')?.alt;
+        await vi.waitFor(() => expect(firstPlot()).toBeDefined());
+        expect(speaker.value).toBe(reference);
+        expect(graph.value).toBe(measurement);
+        expect(firstPlot()).toBe(`${measurement} comparison: ${reference} vs Test Neighbor`);
+        expect(window.history.length).toBe(1);
+
+        graph.value = 'On Axis';
+        graph.dispatchEvent(new window.Event('change'));
+        expect(new URL(window.location.href).searchParams.get('measurement')).toBe('On Axis');
+        expect(firstPlot()).toBe(`On Axis comparison: ${reference} vs Test Neighbor`);
+
+        speaker.value = 'Test Neighbor';
+        speaker.dispatchEvent(new window.Event('change'));
+        expect(new URL(window.location.href).searchParams.get('speaker0')).toBe('Test Neighbor');
+        expect(firstPlot()).toBe(`On Axis comparison: Test Neighbor vs ${reference}`);
+
+        window.history.back();
+        await vi.waitFor(() => expect(speaker.value).toBe(reference));
+        expect(graph.value).toBe('On Axis');
+        window.history.back();
+        await vi.waitFor(() => expect(graph.value).toBe(measurement));
+        expect(firstPlot()).toBe(`${measurement} comparison: ${reference} vs Test Neighbor`);
+    } finally {
+        dom.window.close();
+        vi.unstubAllGlobals();
+    }
+});
 
 // Reproduce the old buggy getNearSpeakers (only adds speakers with nearest to metaSpeakers)
 function getNearSpeakersBuggy(metadata) {

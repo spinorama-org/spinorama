@@ -1,20 +1,27 @@
-use d3rs::axis::{AxisConfig, render_axis};
+use d3rs::axis::AxisConfig;
 use d3rs::grid::{GridConfig, render_grid};
 use d3rs::scale::{LinearScale, LogScale, Scale};
 use d3rs::shape::{CurveType, LineConfig, LinePoint, render_line};
-use d3rs::text::{
-    GlyphTextConfig, HorizontalTextAnchor, VerticalTextAnchor, paint_chart_text_at,
-    render_glyph_text,
-};
+use d3rs::text::{GlyphTextConfig, HorizontalTextAnchor, VerticalTextAnchor};
 use gpui::prelude::FluentBuilder;
 use gpui::prelude::IntoElement;
-use gpui::{AnyElement, Div, Hsla, ParentElement, PathBuilder, Styled, canvas, div, point, px};
+use gpui::{
+    AnyElement, Div, Hsla, InteractiveElement, ParentElement, PathBuilder, Role, Stateful,
+    StatefulInteractiveElement, Styled, canvas, div, point, px,
+};
 use gpui_ui_kit::theme::Theme;
 
 use super::types::{Annotation, BrushOverlay, PlotCurve, SecondaryAxisConfig};
 use super::utils::ChartTheme;
+use callouts::Callouts;
+use plot_text::{
+    compact_axis_width, paint_chart_text_at, render_axis, render_compact_axis, render_glyph_text,
+};
 
+mod callouts;
 pub mod generic;
+pub(crate) mod legend;
+pub(crate) mod plot_text;
 
 /// Leaves roughly two dozen symbols across a typical frequency plot.
 /// Selection happens in screen space so linear and log grids behave alike.
@@ -47,10 +54,11 @@ where
     YS: Scale<f64, f64>,
 {
     let line = config.clone().show_points(false);
-    let mut layer = div()
-        .absolute()
-        .inset_0()
-        .child(render_line(xs, ys, points, &line));
+    let runs = points.split(|point| !point.x.is_finite() || !point.y.is_finite());
+    let mut layer = div().absolute().inset_0().children(
+        runs.filter(|run| !run.is_empty())
+            .map(|run| render_line(xs, ys, run, &line)),
+    );
     if config.show_points {
         let markers = config.clone().point_radius(
             config.point_radius * crate::utils::markers::scale(config.point_symbol) as f32,
@@ -141,7 +149,9 @@ fn annotation_layer(
     plot_width: f32,
     chart_height: f32,
     scale: f32,
+    adaptive_theme: Option<&Theme>,
 ) -> Div {
+    let mut fitted = adaptive_theme.map(|_| Callouts::new(plot_width, chart_height, 3.0 * scale));
     div()
         .absolute()
         .inset_0()
@@ -177,14 +187,26 @@ fn annotation_layer(
                 );
             };
             let label_anchor = (freq_scale.scale(lx) as f32, y_scale.scale(ly) as f32);
-            let width = a.text.chars().count() as f32 * font_size * 0.62 + 12.0 * scale;
-            let height = font_size * 1.35 + 12.0 * scale;
-            let center = (
-                label_anchor.0.clamp(width / 2.0, plot_width - width / 2.0),
-                label_anchor
-                    .1
-                    .clamp(height / 2.0, chart_height - height / 2.0),
-            );
+            let text_width = plot_text::annotation_text_width(&a.text, font_size);
+            let box_width = text_width + 12.0 * scale;
+            let box_height = font_size * 1.35 + 12.0 * scale;
+            let width = box_width.min(plot_width);
+            let height = box_height.min(chart_height);
+            let center = if let Some(fitted) = &mut fitted {
+                fitted.place(label_anchor, anchor, (box_width, box_height))?
+            } else {
+                (
+                    label_anchor.0.clamp(width / 2.0, plot_width - width / 2.0),
+                    label_anchor
+                        .1
+                        .clamp(height / 2.0, chart_height - height / 2.0),
+                )
+            };
+            let cfg = adaptive_theme.map_or(cfg, |theme| {
+                GlyphTextConfig::horizontal(font_size, theme.text_primary)
+            });
+            let background =
+                adaptive_theme.map_or_else(|| gpui::rgba(0xffffffe0), |theme| theme.background);
             let (dx, dy) = (anchor.0 - center.0, anchor.1 - center.1);
             let edge_t = ((width / 2.0) / dx.abs())
                 .min((height / 2.0) / dy.abs())
@@ -249,7 +271,7 @@ fn annotation_layer(
                         .top(px(center.1 - height / 2.0))
                         .w(px(width))
                         .h(px(height))
-                        .bg(gpui::rgba(0xffffffe0))
+                        .bg(background)
                         .border_1()
                         .border_color(color)
                         .child(label_text),
@@ -264,6 +286,12 @@ fn annotation_layer(
 /// left and right axes; used by every axis config (and the matching
 /// margin computations) so widths stay consistent.
 pub(crate) const AXIS_TITLE_PADDING: f32 = 2.0;
+// Leave room for the final frequency label when the plot has no right axis.
+const SINGLE_AXIS_PADDING: f32 = 10.0;
+pub(crate) use generic::{
+    FrequencyCursor, FrequencyDomains, frequency_domains, interactive_frequency_axis_height,
+    primary_frequency_title, render_frequency_chart, secondary_frequency_title,
+};
 pub use generic::{
     render_generic_bars, render_generic_freq_chart, render_generic_polar, render_generic_subplots,
 };
@@ -274,17 +302,49 @@ pub struct FreqSplPlotMargins {
     pub right_axis_width: f32,
 }
 
-fn freq_spl_plot_axis_sizes(chart_width: f32) -> (f32, f32, f32) {
+fn freq_spl_plot_axis_sizes(chart_width: f32, text_scale: f32) -> (f32, f32, f32) {
     let scale = (chart_width / 800.0).clamp(0.7, 1.2);
-    let label_size = (10.0 * scale).round();
-    let title_size = (12.0 * scale).round();
+    let label_size = (10.0 * scale).round() * text_scale;
+    let title_size = (12.0 * scale).round() * text_scale;
     let tick_size = (6.0 * scale).round().max(4.0);
 
     (label_size, title_size, tick_size)
 }
 
-pub fn freq_spl_plot_margins(chart_width: f32, has_secondary_axis: bool) -> FreqSplPlotMargins {
-    let (label_size, title_size, tick_size) = freq_spl_plot_axis_sizes(chart_width);
+fn freq_spl_bottom_axis(chart_width: f32, text_scale: f32) -> AxisConfig {
+    let (label_size, title_size, tick_size) = freq_spl_plot_axis_sizes(chart_width, text_scale);
+    AxisConfig::bottom()
+        .with_ticks_inside(true)
+        .with_formatter(|f| {
+            if f >= 1000.0 {
+                format!("{:.0}k", f / 1000.0)
+            } else {
+                format!("{f:.0}")
+            }
+        })
+        .with_title("Frequency (Hz)")
+        .with_label_font_size(label_size)
+        .with_title_font_size(title_size)
+        .with_tick_size(tick_size)
+}
+
+pub(crate) fn freq_spl_bottom_axis_height(chart_width: f32, text_scale: f32) -> f32 {
+    freq_spl_bottom_axis(chart_width, text_scale).total_size()
+}
+
+fn db_tick_step(domain: (f64, f64), height: f32, label_size: f32) -> f64 {
+    // Keep a little space between vertically adjacent labels, on the 5 dB grid.
+    let spacing =
+        f64::from(label_size + 3.0) * (domain.1 - domain.0).abs() / f64::from(height.max(1.0));
+    (spacing / 5.0).ceil().max(1.0) * 5.0
+}
+
+pub fn freq_spl_plot_margins(
+    chart_width: f32,
+    has_secondary_axis: bool,
+    text_scale: f32,
+) -> FreqSplPlotMargins {
+    let (label_size, title_size, tick_size) = freq_spl_plot_axis_sizes(chart_width, text_scale);
     let left_axis_width = AxisConfig::left()
         .with_title("SPL (dB)")
         .with_label_font_size(label_size)
@@ -321,6 +381,54 @@ fn plot_area_width(total_width: f32, margins: &FreqSplPlotMargins) -> f32 {
     (total_width - margins.left_axis_width - margins.right_axis_width).max(1.0)
 }
 
+fn frequency_band(
+    index: usize,
+    (low, high): (f64, f64),
+    domain: (f64, f64),
+    side: Option<&str>,
+    x_to_px: impl Fn(f64) -> f32,
+) -> Option<Stateful<Div>> {
+    let visible_low = low.max(domain.0);
+    let visible_high = high.min(domain.1);
+    if visible_low >= visible_high {
+        return None;
+    }
+    let left = x_to_px(visible_low);
+    let right = x_to_px(visible_high);
+    let prefix = side.map_or_else(String::new, |side| format!("{side} · "));
+    Some(
+        div()
+            .id(("frequency-unmeasured", index))
+            .debug_selector(move || format!("frequency-unmeasured-{index}"))
+            .role(Role::Group)
+            .aria_label(format!(
+                "{prefix}Outside valid frequency range, {low} to {high} Hz"
+            ))
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .left(px(left))
+            .w(px(right - left))
+            // Match the published light-green fill at 30% opacity.
+            .bg(gpui::rgba(0x90ee904d)),
+    )
+}
+
+pub(crate) fn frequency_band_key_height(text_scale: f32) -> f32 {
+    (11.0 * text_scale * 1.25).ceil()
+}
+
+fn frequency_band_key(theme: &Theme, text_scale: f32) -> Div {
+    let height = px(frequency_band_key_height(text_scale));
+    div()
+        .flex_none()
+        .h(height)
+        .text_size(px(11.0 * text_scale))
+        .line_height(height)
+        .text_color(theme.text_secondary)
+        .child("Shading lies outside the valid range.")
+}
+
 /// Renders a reusable frequency/SPL plot with optional secondary Y-axis
 ///
 /// This is the common chart used for CEA2034, horizontal SPL, and vertical SPL plots.
@@ -336,6 +444,7 @@ fn plot_area_width(total_width: f32, margins: &FreqSplPlotMargins) -> f32 {
 pub fn render_freq_spl_plot(
     curves: Vec<PlotCurve>,
     annotations: &[Annotation],
+    unmeasured: &[(f64, f64)],
     freq_domain: (f64, f64),
     spl_domain: (f64, f64),
     grid_tickvals: Option<&(Vec<f64>, Vec<f64>)>,
@@ -345,24 +454,16 @@ pub fn render_freq_spl_plot(
     brush_overlay: Option<BrushOverlay>,
     ui_theme: &Theme,
     show_grid: bool,
+    text_scale: f32,
+    clip_plot: bool,
+    compact: bool,
+    cursor: Option<FrequencyCursor>,
 ) -> Div {
     let theme = ChartTheme::from_theme(ui_theme);
 
     // Scale font sizes relative to a 800px reference width, clamped to [8, 14] range
     let scale = (chart_width / 800.0).clamp(0.7, 1.2);
-    let (label_size, title_size, tick_size) = freq_spl_plot_axis_sizes(chart_width);
-    let margins = freq_spl_plot_margins(chart_width, secondary_axis.is_some());
-    let plot_width = plot_area_width(chart_width, &margins);
-
-    // Create log frequency scale with zoom support
-    let freq_scale = LogScale::new()
-        .domain(freq_domain.0, freq_domain.1)
-        .range(0.0, f64::from(plot_width));
-    // Create linear SPL scale for main curves
-    let spl_scale = LinearScale::new()
-        .domain(spl_domain.0, spl_domain.1)
-        .range(f64::from(chart_height), 0.0);
-
+    let (label_size, title_size, tick_size) = freq_spl_plot_axis_sizes(chart_width, text_scale);
     // All possible major frequency ticks
     let all_major_ticks = [
         20.0, 50.0, 100.0, 200.0, 500.0, 1000.0, 2000.0, 5000.0, 10000.0, 20000.0,
@@ -390,35 +491,82 @@ pub fn render_freq_spl_plot(
         .filter(|&f| f >= freq_domain.0 && f <= freq_domain.1)
         .collect();
 
-    // Generate SPL tick values: a label every 5 dB, as in the Python
-    // layout (generate_yaxis_spl with range_step=5 for spinorama plots).
-    let spl_step = 5.0;
+    let spl_step = if clip_plot {
+        db_tick_step(spl_domain, chart_height, label_size)
+    } else {
+        5.0
+    };
     let spl_ticks: Vec<f64> = {
         let start = (spl_domain.0 / spl_step).ceil() as i32;
         let end = (spl_domain.1 / spl_step).floor() as i32;
         (start..=end).map(|i| f64::from(i) * spl_step).collect()
     };
 
-    // Create secondary scale if needed
-    let secondary_scale = secondary_axis.as_ref().map(|cfg| {
+    let vertical_axis = |axis: AxisConfig| {
+        axis.with_ticks_inside(true)
+            .with_formatter(|v| format!("{v:.0}"))
+            .with_label_font_size(label_size)
+            .with_title_font_size(title_size)
+            .with_tick_size(tick_size)
+            .with_title_padding(AXIS_TITLE_PADDING)
+    };
+    let left_axis = vertical_axis(AxisConfig::left())
+        .with_tick_values(spl_ticks)
+        .with_title("SPL (dB)");
+    let level_scale = |domain: (f64, f64)| {
         LinearScale::new()
-            .domain(cfg.domain.0, cfg.domain.1)
+            .domain(domain.0, domain.1)
             .range(f64::from(chart_height), 0.0)
+    };
+    let secondary = secondary_axis.map(|cfg| {
+        let mut ticks = cfg.tick_values;
+        let step = db_tick_step(cfg.domain, chart_height, label_size);
+        if clip_plot && step > 5.0 {
+            ticks.retain(|value| (value % step).abs() < f64::EPSILON);
+        }
+        let axis = vertical_axis(AxisConfig::right())
+            .with_tick_values(ticks)
+            .with_title(cfg.title);
+        (cfg.domain, level_scale(cfg.domain), axis)
     });
+    let margins = if clip_plot {
+        FreqSplPlotMargins {
+            left_axis_width: compact_axis_width(&left_axis),
+            right_axis_width: secondary
+                .as_ref()
+                .map_or(SINGLE_AXIS_PADDING, |(_, _, axis)| compact_axis_width(axis)),
+        }
+    } else {
+        freq_spl_plot_margins(chart_width, secondary.is_some(), text_scale)
+    };
+    let plot_width = plot_area_width(chart_width, &margins);
+    let freq_scale = LogScale::new()
+        .domain(freq_domain.0, freq_domain.1)
+        .range(0.0, f64::from(plot_width));
+    let spl_scale = level_scale(spl_domain);
+    let secondary_scale = secondary.as_ref().map(|(_, scale, _)| scale);
+    let draw_vertical_axis = |scale: &LinearScale, axis: &AxisConfig, width| {
+        if clip_plot {
+            render_compact_axis(scale, axis, chart_height, width, &theme)
+        } else {
+            render_axis(scale, axis, chart_height, &theme)
+        }
+    };
 
-    // Separate curves by axis
+    let has_bands = unmeasured
+        .iter()
+        .any(|&(low, high)| low < freq_domain.1 && high > freq_domain.0);
+    let mut bottom_axis = freq_spl_bottom_axis(chart_width, text_scale)
+        .with_tick_values(major_freq_ticks)
+        .with_minor_tick_values(minor_freq_ticks)
+        .with_minor_tick_size((3.0 * scale).max(2.0));
+    if compact && has_bands {
+        bottom_axis = bottom_axis.with_title("Frequency (Hz) · Shading outside the valid range");
+    }
+
     let primary_curves: Vec<&PlotCurve> = curves.iter().filter(|c| !c.use_secondary_axis).collect();
     let secondary_curves: Vec<&PlotCurve> =
         curves.iter().filter(|c| c.use_secondary_axis).collect();
-    let left_axis_config = AxisConfig::left()
-        .with_ticks_inside(true)
-        .with_tick_values(spl_ticks)
-        .with_formatter(|v| format!("{v:.0}"))
-        .with_title("SPL (dB)")
-        .with_label_font_size(label_size)
-        .with_title_font_size(title_size)
-        .with_tick_size(tick_size)
-        .with_title_padding(AXIS_TITLE_PADDING);
 
     div()
         .flex()
@@ -428,11 +576,10 @@ pub fn render_freq_spl_plot(
                 .flex()
                 .items_start()
                 // Left Y-axis (SPL)
-                .child(render_axis(
+                .child(draw_vertical_axis(
                     &spl_scale,
-                    &left_axis_config,
-                    chart_height,
-                    &theme,
+                    &left_axis,
+                    margins.left_axis_width,
                 ))
                 // Chart area
                 .child(
@@ -440,7 +587,13 @@ pub fn render_freq_spl_plot(
                         .w(px(plot_width))
                         .h(px(chart_height))
                         .relative()
+                        .when(clip_plot, |el| el.overflow_hidden())
                         .bg(ui_theme.surface)
+                        .children(unmeasured.iter().enumerate().filter_map(|(index, &band)| {
+                            frequency_band(index, band, freq_domain, None, |x| {
+                                freq_scale.scale(x) as f32
+                            })
+                        }))
                         .when(show_grid, |el| {
                             el.child(render_grid(
                                 &freq_scale,
@@ -512,8 +665,8 @@ pub fn render_freq_spl_plot(
                             fill_element(curve, freq_domain, spl_domain, plot_width, chart_height)
                         }))
                         .children(secondary_curves.iter().filter_map(|curve| {
-                            let cfg = secondary_axis.as_ref()?;
-                            fill_element(curve, freq_domain, cfg.domain, plot_width, chart_height)
+                            let (domain, _, _) = secondary.as_ref()?;
+                            fill_element(curve, freq_domain, *domain, plot_width, chart_height)
                         }))
                         // Render primary axis curves
                         .children(primary_curves.iter().filter_map(|curve| {
@@ -542,7 +695,7 @@ pub fn render_freq_spl_plot(
                         }))
                         // Render secondary axis curves
                         .children(secondary_curves.iter().filter_map(|curve| {
-                            let sec_scale = secondary_scale.as_ref()?;
+                            let sec_scale = secondary_scale?;
                             if curve.points.is_empty() || curve.stroke_width <= 0.0 {
                                 return None;
                             }
@@ -570,11 +723,18 @@ pub fn render_freq_spl_plot(
                             annotations,
                             &freq_scale,
                             &spl_scale,
-                            secondary_scale.as_ref(),
+                            secondary_scale,
                             plot_width,
                             chart_height,
                             scale,
+                            clip_plot.then_some(ui_theme),
                         ))
+                        .when_some(cursor, |el, cursor| {
+                            let x = cursor
+                                .frequency
+                                .map(|frequency| freq_scale.scale(frequency) as f32);
+                            el.child(generic::cursor_layer(cursor, x, ui_theme.text_primary))
+                        })
                         // Brush selection overlay (when dragging)
                         .when_some(brush_overlay, |el, overlay| {
                             let sel = overlay.selection;
@@ -592,23 +752,8 @@ pub fn render_freq_spl_plot(
                         }),
                 )
                 // Right Y-axis (optional, for DI curves)
-                .when_some(secondary_axis, |el, cfg| {
-                    let sec_scale = LinearScale::new()
-                        .domain(cfg.domain.0, cfg.domain.1)
-                        .range(f64::from(chart_height), 0.0);
-                    // Note: with_formatter takes a fn pointer, so we can't capture max_label_value
-                    // For DI axis, we use the tick values directly and filter with max_label_value
-                    // by passing only tick values up to max_label_value that should have labels
-                    let axis_config = AxisConfig::right()
-                        .with_ticks_inside(true)
-                        .with_tick_values(cfg.tick_values)
-                        .with_formatter(|v| format!("{v:.0}"))
-                        .with_title(cfg.title)
-                        .with_label_font_size(label_size)
-                        .with_title_font_size(title_size)
-                        .with_tick_size(tick_size)
-                        .with_title_padding(AXIS_TITLE_PADDING);
-                    el.child(render_axis(&sec_scale, &axis_config, chart_height, &theme))
+                .when_some(secondary.as_ref(), |el, (_, scale, axis)| {
+                    el.child(draw_vertical_axis(scale, axis, margins.right_axis_width))
                 }),
         )
         // Bottom axis
@@ -616,31 +761,14 @@ pub fn render_freq_spl_plot(
             div()
                 .flex()
                 .child(div().flex_none().w(px(margins.left_axis_width)))
-                .child(render_axis(
-                    &freq_scale,
-                    &AxisConfig::bottom()
-                        .with_ticks_inside(true)
-                        .with_tick_values(major_freq_ticks)
-                        .with_minor_tick_values(minor_freq_ticks)
-                        .with_minor_tick_size((3.0 * scale).max(2.0))
-                        .with_formatter(|f| {
-                            if f >= 1000.0 {
-                                format!("{:.0}k", f / 1000.0)
-                            } else {
-                                format!("{f:.0}")
-                            }
-                        })
-                        .with_title("Frequency (Hz)")
-                        .with_label_font_size(label_size)
-                        .with_title_font_size(title_size)
-                        .with_tick_size(tick_size),
-                    plot_width,
-                    &theme,
-                ))
+                .child(render_axis(&freq_scale, &bottom_axis, plot_width, &theme))
                 .when(margins.right_axis_width > 0.0, |el| {
                     el.child(div().flex_none().w(px(margins.right_axis_width)))
                 }),
         )
+        .when(has_bands && !compact, |el| {
+            el.child(frequency_band_key(ui_theme, text_scale))
+        })
 }
 
 #[cfg(test)]
@@ -649,8 +777,8 @@ mod tests {
 
     #[test]
     fn freq_spl_plot_margins_track_axis_config() {
-        let without_secondary = freq_spl_plot_margins(800.0, false);
-        let with_secondary = freq_spl_plot_margins(800.0, true);
+        let without_secondary = freq_spl_plot_margins(800.0, false, 1.0);
+        let with_secondary = freq_spl_plot_margins(800.0, true, 1.0);
 
         assert!(without_secondary.left_axis_width > 0.0);
         // The DI axis width is reserved on every chart so plot widths
@@ -671,12 +799,12 @@ mod tests {
         // The bottom axis, grid, and curves must share the plot-area
         // width; using the total width drifts the frequency labels
         // away from the grid (flex shrink scales the rows differently).
-        let without_secondary = freq_spl_plot_margins(1200.0, false);
+        let without_secondary = freq_spl_plot_margins(1200.0, false, 1.0);
         assert_eq!(
             plot_area_width(1200.0, &without_secondary),
             1200.0 - without_secondary.left_axis_width - without_secondary.right_axis_width
         );
-        let with_secondary = freq_spl_plot_margins(1200.0, true);
+        let with_secondary = freq_spl_plot_margins(1200.0, true, 1.0);
         assert_eq!(
             plot_area_width(1200.0, &with_secondary),
             1200.0 - with_secondary.left_axis_width - with_secondary.right_axis_width
@@ -692,8 +820,8 @@ mod tests {
 
     #[test]
     fn freq_spl_plot_margins_scale_with_chart_width() {
-        let narrow = freq_spl_plot_margins(400.0, true);
-        let wide = freq_spl_plot_margins(1200.0, true);
+        let narrow = freq_spl_plot_margins(400.0, true, 1.0);
+        let wide = freq_spl_plot_margins(1200.0, true, 1.0);
 
         assert!(wide.left_axis_width > narrow.left_axis_width);
         assert!(wide.right_axis_width > narrow.right_axis_width);

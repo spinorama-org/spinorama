@@ -13,13 +13,31 @@ at [api.spinorama.org/docs](https://api.spinorama.org/docs).
 The examples below use the current `/v1` API prefix and URL-encode names that
 contain spaces or punctuation.
 
-## Authentication
+## Access
 
-Request a personal key by emailing pierre@spinorama.org with the subject
-`[AUTH]: API access request`. Explain your project and intended data use.
-Missing, invalid, expired, or revoked keys receive HTTP 401. Set
-`SPINORAMA_API_KEY` in your environment before running the authenticated examples.
-Never publish the key. The public `/demo/v1/` routes expose only the fixed ASR demo set.
+Measurement endpoints are open to anonymous requests for data Spinorama.org can
+redistribute. Requests are rate-limited. Successful measurement responses may
+be cached for five minutes.
+
+## Measurement data and licensing
+
+Spinorama.org aggregates acoustic measurements from independent sources. The
+software licence does not determine the licensing of third-party measurement data.
+
+Where copyright or similar rights apply, measurement data is distributed under
+the applicable measurement-specific licence. Unless otherwise indicated, the
+default licence is [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/).
+
+Measurement metadata identifies the original source and acquisition method.
+Users should preserve applicable attribution and licensing notices when
+redistributing protected material.
+
+Nothing in this notice restricts the use of public-domain factual information or
+other uses permitted without authorization under applicable law.
+
+API access policies govern access to Spinorama.org infrastructure. They do not
+modify the underlying intellectual property rights or licences applicable to
+the measurements.
 
 ## Speakers
 
@@ -31,8 +49,8 @@ GET /v1/speakers
 ```
 
 ```{.shell}
-curl -H "Authorization: Bearer $SPINORAMA_API_KEY" https://api.spinorama.org/v1/brands
-curl -H "Authorization: Bearer $SPINORAMA_API_KEY" https://api.spinorama.org/v1/speakers
+curl https://api.spinorama.org/v1/brands
+curl https://api.spinorama.org/v1/speakers
 ```
 
 Both endpoints return sorted JSON arrays.
@@ -44,7 +62,7 @@ GET /v1/speaker/{speaker_name}/metadata
 ```
 
 ```{.shell}
-curl -H "Authorization: Bearer $SPINORAMA_API_KEY" "https://api.spinorama.org/v1/speaker/Genelec%208341A/metadata"
+curl "https://api.spinorama.org/v1/speaker/Genelec%208341A/metadata"
 ```
 
 The response contains the brand, model, type, shape, price, measurement
@@ -57,11 +75,29 @@ GET /v1/speaker/{speaker_name}/versions
 ```
 
 ```{.shell}
-curl -H "Authorization: Bearer $SPINORAMA_API_KEY" "https://api.spinorama.org/v1/speaker/Genelec%208341A/versions"
+curl "https://api.spinorama.org/v1/speaker/Genelec%208341A/versions"
 ```
 
 The version values are the measurement keys in the speaker metadata, such as
 `asr`, `vendor`, or `eac`. Use the returned value exactly in the next requests.
+
+Each measurement can include `license`, `attribution`, and `source_url` in the
+speaker metadata. ASR measurements are marked with the [CC BY-NC-SA 4.0
+license](https://creativecommons.org/licenses/by-nc-sa/4.0/). Credit the
+measurement creator and source, link to the license, and indicate changes.
+Commercial use is not permitted under this license, and shared adaptations must
+use the same or a compatible license. Measurement-specific terms take
+precedence. A missing license or source URL means it is not specified in the
+record; do not assume that all sources have the same terms.
+
+When `review_published` is available, `created_at` is that publication date in
+`YYYY-MM-DD` format, and `updated_at` is the same date. These fields describe
+the source date, not when Spinorama generated the graph. Missing dates are
+omitted. `/v1` identifies the API version; it does not identify an immutable
+dataset release. Speaker measurement responses include `data_version`, a SHA-256
+digest of the stored figure JSON. Use it to
+identify the source figure, and save the returned data and metadata to reproduce
+an exact result. The API does not retain old figures by digest.
 
 ### List available measurements
 
@@ -70,7 +106,7 @@ GET /v1/speaker/{speaker_name}/version/{speaker_version}/measurements
 ```
 
 ```{.shell}
-curl -H "Authorization: Bearer $SPINORAMA_API_KEY" "https://api.spinorama.org/v1/speaker/Genelec%208341A/version/asr/measurements"
+curl "https://api.spinorama.org/v1/speaker/Genelec%208341A/version/asr/measurements"
 ```
 
 The endpoint lists precomputed graph names for that speaker and version. The
@@ -84,13 +120,31 @@ radar graphs.
 GET /v1/speaker/{speaker_name}/version/{speaker_version}/measurements/{measurement_name}
 ```
 
-The `measurement_format` query parameter defaults to `json`. PNG, JPG, and WebP
-are available when the corresponding graph exists:
+The `measurement_format` query parameter defaults to `json` and only accepts JSON.
 
 ```{.shell}
-curl -H "Authorization: Bearer $SPINORAMA_API_KEY" "https://api.spinorama.org/v1/speaker/Genelec%208341A/version/asr/measurements/CEA2034?measurement_format=json"
-curl -H "Authorization: Bearer $SPINORAMA_API_KEY" "https://api.spinorama.org/v1/speaker/Genelec%208341A/version/asr/measurements/CEA2034?measurement_format=png" \
-  --output Genelec-8341A-CEA2034.png
+curl "https://api.spinorama.org/v1/speaker/Genelec%208341A/version/asr/measurements/CEA2034?measurement_format=json"
+```
+
+The response is a JSON object. `measurement` names the requested graph, and
+`metadata` contains its existing measurement record. Read `data` and `layout`
+directly as Plotly fields. `metadata` includes the origin, acquisition `format`,
+source URL, attribution, and licence when available. Headphone figure endpoints
+use the same structure. Responses also include an HTTP `Link` header with
+`rel="license"` when the licence URL is known.
+
+```json
+{
+  "measurement": "CEA2034",
+  "metadata": {
+    "origin": "ASR",
+    "format": "klippel",
+    "attribution": "Measurement by Audio Science Review; provided by Spinorama.org",
+    "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/"
+  },
+  "data": [{"name": "On Axis", "x": [100, 1000], "y": [80, 85]}],
+  "layout": {"xaxis": {"type": "log"}}
+}
 ```
 
 The API also accepts names ending in `_unmelted` for the JSON representation
@@ -106,6 +160,7 @@ GET /v1/headphone/shapes
 GET /v1/headphone/{headphone_name}/metadata
 GET /v1/headphone/{headphone_name}/versions
 GET /v1/headphone/{headphone_name}/frequency_response
+GET /v1/headphone/{headphone_name}/version/{version}/measurements/{measurement_name}
 ```
 
 The headphone list accepts optional filters:
@@ -115,13 +170,16 @@ The headphone list accepts optional filters:
 - `recommendation`: `Yes` or `No`
 
 ```{.shell}
-curl -H "Authorization: Bearer $SPINORAMA_API_KEY" "https://api.spinorama.org/v1/headphones?shape=over-ear"
-curl -H "Authorization: Bearer $SPINORAMA_API_KEY" "https://api.spinorama.org/v1/headphone/Example%20Model/metadata"
-curl -H "Authorization: Bearer $SPINORAMA_API_KEY" "https://api.spinorama.org/v1/headphone/Example%20Model/frequency_response"
+curl "https://api.spinorama.org/v1/headphones?shape=over-ear"
+curl "https://api.spinorama.org/v1/headphone/Example%20Model/metadata"
+curl "https://api.spinorama.org/v1/headphone/Example%20Model/frequency_response"
 ```
 
-The frequency-response endpoint returns CSV and uses the headphone's default
-measurement unless a `version` query parameter is supplied.
+The frequency-response endpoint uses the headphone's default measurement
+unless you supply a `version` query parameter. It returns a JSON object with
+`measurement`, `metadata`, `format` set to `csv`, and the original CSV text
+in `data`. Add `?format=csv` to download just the CSV, with the licence in
+the HTTP `Link` header.
 
 ## Validate speaker metadata
 
@@ -134,18 +192,10 @@ Send a JSON object containing at least `brand` and `model`. The response
 contains `valid`, a list of `messages`, and the normalized `speaker_name`.
 
 ```{.shell}
-curl -H "Authorization: Bearer $SPINORAMA_API_KEY" -X POST "https://api.spinorama.org/v1/validate" \
+curl -X POST "https://api.spinorama.org/v1/validate" \
   -H "Content-Type: application/json" \
   -d '{"brand":"MyBrand","model":"MyModel","type":"passive","shape":"bookshelves"}'
 ```
 
 Use this endpoint to catch schema problems before submitting metadata. It does
 not write to the database.
-
-## Attribution limits
-
-Authenticated one-dimensional scatter curves and headphone CSV responses receive
-per-key offsets capped at 0.05 dB. Binary numeric arrays are promoted to 64-bit
-floating point so quantization does not exceed that bound. Contours, surfaces,
-and other non-scatter formats are not fingerprinted. Fingerprinting does not
-replace authentication. The intentional ASR demo serves pristine data without a key.

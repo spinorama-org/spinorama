@@ -20,8 +20,8 @@
 /*eslint no-undef: "error"*/
 
 import { getEQdata } from './download.js';
-import { openModal, closeModal, getPeq, getID, sanitizeFilename } from './misc.js';
-import { process, urlParameters2Sort } from './search.js';
+import { bindEqPresetSelector, closeModal, getEqPresetOptions, getID, openModal, sanitizeFilename } from './misc.js';
+import { process, setupEventListener, urlParameters2Sort } from './search.js';
 import { pagination } from './pagination.js';
 import { createEqComparisonModal } from './eq_comparison_modal.js';
 
@@ -37,86 +37,39 @@ getEQdata()
     .then((metadata) => {
         const source = document.querySelector('#templateEQ').innerHTML;
         const template = Handlebars.compile(source);
-        const speakerContainer = document.querySelector('[data-num="0"');
-
-        function getContext(pKey, pIndex, pValue) {
-            const defaultEQ = pValue.default_eq;
-            let otherEQ = {};
-            for (const eqType in pValue.eqs) {
-                if (eqType !== defaultEQ) {
-                    otherEQ[eqType] = {
-                        key: eqType,
-                        name: pValue.eqs[eqType].display_name,
-                        url:
-                            'https://raw.githubusercontent.com/spinorama-org/spinorama/develop/' +
-                            encodeURI(pValue.eqs[eqType].filename),
-                        preamp_gain: pValue.eqs[eqType].preamp_gain,
-                        peq: getPeq(pValue.eqs[eqType].peq),
-                    };
-                }
+        const speakerContainer = document.querySelector('[data-num="0"]');
+        const modalUpdates = new WeakMap();
+        window.addEventListener('spinorama-config-change', () => {
+            for (const modal of speakerContainer.querySelectorAll('.modal.is-active')) {
+                modalUpdates.get(modal)?.();
             }
-            const origin = pValue.measurements[pValue.default_measurement].origin.replace('Vendors-', '');
+        });
+
+        function getContext(pValue) {
+            const { primary, alternatives } = getEqPresetOptions(pValue);
+            const origin = pValue.measurements?.[pValue.default_measurement]?.origin?.replace('Vendors-', '');
             return {
                 id: getID(pValue.brand, pValue.model),
                 brand: pValue.brand,
                 model: pValue.model,
-                name: pValue.eqs.autoeq.display_name,
+                has_comparison: Boolean(pValue.eqs.autoeq) && alternatives.length > 0,
+                has_details: primary.key === 'autoeq' && Boolean(origin),
                 img_eq_compare: {
                     webp: getPictureEqCompare(pValue.brand, pValue.model, 'webp'),
                     jpg: getPictureEqCompare(pValue.brand, pValue.model, 'jpg'),
                 },
-                img_eq_details: getPictureEqDetails(pValue.brand, pValue.model, origin),
-                autoeq: {
-                    key: 'autoeq',
-                    name: pValue.eqs.autoeq.display_name,
-                    url:
-                        'https://raw.githubusercontent.com/spinorama-org/spinorama/develop/' +
-                        encodeURI(pValue.eqs.autoeq.filename),
-                    preamp_gain: pValue.eqs.autoeq.preamp_gain,
-                    peq: getPeq(pValue.eqs.autoeq.peq),
-                },
-                othereq: otherEQ,
+                img_eq_details: origin ? getPictureEqDetails(pValue.brand, pValue.model, origin) : '',
+                primary,
+                alternatives,
             };
         }
 
-        function switchVisible(divEQ, context, current) {
-            if (current === 'autoeq') {
-                const autoeq = divEQ.querySelector('#eq-' + context.id + '-autoeq');
-                autoeq.classList.remove('hidden');
-                for (const oeq in context.othereq) {
-                    const eq = divEQ.querySelector('#eq-' + context.id + '-' + context.othereq[oeq].key);
-                    eq.classList.add('hidden');
-                }
-            } else {
-                const autoeq = divEQ.querySelector('#eq-' + context.id + '-autoeq');
-                autoeq.classList.add('hidden');
-                for (const oeq in context.othereq) {
-                    if (oeq === current) {
-                        const eq = divEQ.querySelector('#eq-' + context.id + '-' + context.othereq[oeq].key);
-                        eq.classList.remove('hidden');
-                    } else {
-                        const eq = divEQ.querySelector('#eq-' + context.id + '-' + context.othereq[oeq].key);
-                        eq.classList.add('hidden');
-                    }
-                }
-            }
-        }
-
-        function addChangeEvents(divEQ, context) {
-            const selectEQ = divEQ.querySelector('#eq-select-' + context.id);
-            if (selectEQ !== null) {
-                selectEQ.addEventListener('change', function () {
-                    switchVisible(divEQ, context, this.value);
-                });
-            }
-        }
-
         function addModalEventsTag(divEQ, context, tag) {
-            const click = divEQ.querySelector('#' + tag + '-' + context.id);
-            if (click !== null) {
+            const click = [...divEQ.querySelectorAll('[data-target]')].find((button) => button.id === tag + '-' + context.id);
+            if (click) {
                 const target = click.dataset.target;
-                const modal = divEQ.querySelector('#' + target);
-                if (modal !== null) {
+                const modal = [...divEQ.querySelectorAll('.modal')].find((dialog) => dialog.id === target);
+                if (modal) {
                     const speaker = `${sanitizeFilename(context.brand)} ${sanitizeFilename(context.model)}`;
                     const targets = [...modal.querySelectorAll('picture')].map(picture => ({
                         picture, update: createEqComparisonModal(modal, speaker, picture),
@@ -139,9 +92,7 @@ getEQdata()
                             targets.forEach(target => observer.observe(target.picture));
                         } else updateVisible();
                     });
-                    window.addEventListener('spinorama-config-change', () => {
-                        if (modal.classList.contains('is-active')) updateVisible();
-                    });
+                    modalUpdates.set(modal, updateVisible);
                     const childs = modal.querySelectorAll(
                         '.modal-background, .modal-close, .modal-card-head .delete, .modal-card-foot .button'
                     );
@@ -158,19 +109,14 @@ getEQdata()
             addModalEventsTag(divEQ, context, 'eq-button-details-autoeq');
         }
 
-        function printEQ(key, index, pValue) {
+        function printEQ(_key, _index, pValue) {
             const divEQ = document.createElement('div');
             divEQ.setAttribute('class', 'column is-narrow searchable');
             divEQ.setAttribute('id', getID(pValue.brand, pValue.model));
-            if ('eqs' in pValue && 'default_eq' in pValue) {
-                const context = getContext(key, index, pValue);
-                const html = template(context);
-                // populate
-                divEQ.innerHTML = html;
-                // add events
-                addChangeEvents(divEQ, context);
-                addModalEvents(divEQ, context);
-            }
+            const context = getContext(pValue);
+            divEQ.innerHTML = template(context);
+            bindEqPresetSelector(divEQ);
+            addModalEvents(divEQ, context);
             return divEQ;
         }
 
@@ -183,6 +129,7 @@ getEQdata()
         const [maxResults, fragment] = display(metadata, printEQ);
         speakerContainer.appendChild(fragment);
         pagination(maxResults);
+        setupEventListener(metadata, printEQ, speakerContainer);
 
         // should be done once
         speakerContainer.addEventListener('keydown', (event) => {

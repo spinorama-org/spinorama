@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- The website speaker artwork from datas/icons/icon-bookshelves.svg. -->
+    <group android:scaleX="0.102" android:scaleY="0.102"
+        android:translateX="54" android:translateY="54">
+        <path android:fillColor="#CC000000"
+            android:pathData="M-130,-256 H130 A40,40 0,0 1,170,-216 V216 A40,40 0,0 1,130,256 H-130 A40,40 0,0 1,-170,216 V-216 A40,40 0,0 1,-130,-256 Z" />
+        <path android:fillColor="#4DFFFFFF" android:strokeColor="#FFFFFF" android:strokeWidth="10"
+            android:pathData="M-90,-216 H90 A40,40 0,0 1,130,-176 V-126 A40,40 0,0 1,90,-86 H-90 A40,40 0,0 1,-130,-126 V-176 A40,40 0,0 1,-90,-216 Z" />
+        <path android:fillColor="#FFFFFF" android:strokeColor="#209BED" android:strokeWidth="20"
+            android:pathData="M-40,-150 A40,40 0,1 0,40,-150 A40,40 0,1 0,-40,-150 Z" />
+        <path android:fillColor="#FFFFFF" android:strokeColor="#209BED" android:strokeWidth="40"
+            android:pathData="M-130,90 A130,130 0,1 0,130,90 A130,130 0,1 0,-130,90 Z" />
+        <path android:fillColor="#209BED"
+            android:pathData="M-40,90 A40,40 0,1 0,40,90 A40,40 0,1 0,-40,90 Z" />
+        <path android:strokeColor="#FFFFFF" android:strokeWidth="35"
+            android:pathData="M-150,90 A150,150 0,1 0,150,90 A150,150 0,1 0,-150,90 Z" />
+    </group>
+</vector>

@@ -43,6 +43,7 @@ struct Args {
     measurements_root: PathBuf,
     datas_dir: PathBuf,
     output_dir: PathBuf,
+    public_plot_dir: Option<PathBuf>,
     speaker: Option<String>,
     parse_max: Option<usize>,
     jobs: usize,
@@ -56,6 +57,7 @@ fn parse_args() -> Result<Args> {
         measurements_root: PathBuf::from("datas/measurements"),
         datas_dir: PathBuf::from("./datas"),
         output_dir: PathBuf::from("dist/json"),
+        public_plot_dir: None,
         speaker: None,
         parse_max: None,
         jobs: 0,
@@ -72,6 +74,7 @@ fn parse_args() -> Result<Args> {
             "--measurements-root" => args.measurements_root = PathBuf::from(value(&mut it)?),
             "--datas-dir" => args.datas_dir = PathBuf::from(value(&mut it)?),
             "--output-dir" => args.output_dir = PathBuf::from(value(&mut it)?),
+            "--public-plot-dir" => args.public_plot_dir = Some(PathBuf::from(value(&mut it)?)),
             "--speaker" => args.speaker = Some(value(&mut it)?),
             "--parse-max" => {
                 args.parse_max = Some(
@@ -88,7 +91,7 @@ fn parse_args() -> Result<Args> {
             "--help" | "-h" => {
                 println!(
                     "usage: generate-meta [--metadata-dir DIR] [--measurements-root DIR] \
-                     [--datas-dir DIR] [--output-dir DIR] [--speaker NAME] \
+                     [--datas-dir DIR] [--output-dir DIR] [--public-plot-dir DIR] [--speaker NAME] \
                      [--parse-max N] [--jobs N] [--skip-eq] [--skip-near]"
                 );
                 std::process::exit(0);
@@ -382,6 +385,12 @@ fn process_speaker(args: &Args, speaker: &SpeakerMeta) -> SpeakerResult {
                 "quality".to_owned(),
                 Value::from(derived_quality(speaker, version)),
             );
+            // Always explicit so the API and website can gate on it
+            // without re-deriving the default from meta.toml.
+            obj.insert(
+                "public_api".to_owned(),
+                Value::from(measurement.is_public_api()),
+            );
         }
 
         let inwall = speaker.shape.as_str() == "inwall";
@@ -484,6 +493,108 @@ fn process_speaker(args: &Args, speaker: &SpeakerMeta) -> SpeakerResult {
     }
 }
 
+fn plot_image_names(directory: &Path) -> Result<Vec<String>> {
+    let entries = match std::fs::read_dir(directory) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => {
+            return Err(error).with_context(|| format!("reading {}", directory.display()));
+        }
+    };
+    let mut names = Vec::new();
+    for entry in entries {
+        let path = entry?.path();
+        if path
+            .extension()
+            .is_some_and(|extension| extension == "webp")
+            && path.is_file()
+            && let Some(name) = path.file_stem().and_then(|name| name.to_str())
+        {
+            names.push(name.to_owned());
+        }
+    }
+    names.sort_unstable();
+    Ok(names)
+}
+
+fn include_plot_images(root: &Path, meta: &mut BTreeMap<String, Value>) -> Result<()> {
+    if !root.is_dir() {
+        bail!("public plot directory does not exist: {}", root.display());
+    }
+    for (name, record) in meta {
+        let directory = root.join(sanitize_filename(name));
+        let Some(measurements) = record
+            .get_mut("measurements")
+            .and_then(Value::as_object_mut)
+        else {
+            continue;
+        };
+        for (version, measurement) in measurements {
+            let Some(origin) = measurement.get("origin").and_then(Value::as_str) else {
+                continue;
+            };
+            let origin = origin.strip_prefix("Vendors-").unwrap_or(origin);
+            let path = directory.join(origin);
+            let reference = plot_image_names(&path.join(version))?;
+            let eq = plot_image_names(&path.join(format!("{version}_eq")))?;
+            measurement["plot_images"] = serde_json::json!({ "reference": reference, "eq": eq });
+        }
+    }
+    Ok(())
+}
+
+fn include_measurement_licenses(root: &Path, meta: &mut BTreeMap<String, Value>) {
+    for (name, record) in meta {
+        let speaker = sanitize_filename(name);
+        let directory = root.join(&speaker);
+        let Some(measurements) = record
+            .get_mut("measurements")
+            .and_then(Value::as_object_mut)
+        else {
+            continue;
+        };
+        for (version, measurement) in measurements {
+            if measurement.get("license").is_some() {
+                continue;
+            }
+            let Some(origin) = measurement.get("origin").and_then(Value::as_str) else {
+                continue;
+            };
+            let origin = spinorama_generate::meta::origin_dir_name(origin);
+            let Ok(entries) = std::fs::read_dir(directory.join(version)) else {
+                continue;
+            };
+            let has_notice = entries.filter_map(|entry| entry.ok()).any(|entry| {
+                entry.path().is_file()
+                    && matches!(
+                        entry
+                            .file_name()
+                            .to_string_lossy()
+                            .to_ascii_lowercase()
+                            .as_str(),
+                        "license"
+                            | "license.txt"
+                            | "license.md"
+                            | "licence"
+                            | "licence.txt"
+                            | "licence.md"
+                            | "read license agreement.txt"
+                    )
+            });
+            if has_notice {
+                // The website publishes the source notice at this measurement URL.
+                measurement["license"] = format!(
+                    "https://www.spinorama.org/speakers/{}/{}/{}/measurement-license.txt",
+                    urlencoding::encode(&speaker),
+                    urlencoding::encode(origin),
+                    urlencoding::encode(version),
+                )
+                .into();
+            }
+        }
+    }
+}
+
 fn run(args: &Args) -> Result<()> {
     let started = Instant::now();
     let speakers = load_metadata_dir(&args.metadata_dir)?;
@@ -556,10 +667,14 @@ fn run(args: &Args) -> Result<()> {
         }
     }
 
-    let meta: BTreeMap<String, Value> = results
+    let mut meta: BTreeMap<String, Value> = results
         .into_iter()
         .map(|result| (result.name, result.json))
         .collect();
+    include_measurement_licenses(&args.metadata_dir, &mut meta);
+    if let Some(root) = &args.public_plot_dir {
+        include_plot_images(root, &mut meta)?;
+    }
     dump_metadata(&args.output_dir, &meta)?;
     println!(
         "generate-meta: wrote {} speakers to {} in {:?}",

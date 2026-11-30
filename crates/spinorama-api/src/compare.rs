@@ -8,8 +8,7 @@
 //! every curve in black with the same markers. Pictures are drawn from the
 //! pristine trace bundles under
 //! `<spin_files>/<speaker>/<origin>/<version>/traces/<measurement>.json`,
-//! hardened (seeded texture + diagonal watermark + lossy WebP) so the
-//! underlying data is never served, and cached on disk by content hash
+//! encoded as lossless WebP with a source caption and cached by content hash
 //! for one day: repeat requests within the day are plain file reads.
 //! Renders are serialised and
 //! budgeted per minute, mirroring the Python service; budget exhaustion
@@ -19,6 +18,7 @@
 // Rust guideline compliant 2026-10-09
 
 use std::collections::{HashMap, VecDeque};
+use std::io::{Cursor, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -26,7 +26,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result};
 use base64::Engine;
 use fontdue::{Font, FontSettings};
-use image::{Rgb, RgbImage, Rgba, RgbaImage};
+use image::{ImageEncoder, Rgb, RgbImage};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use spinorama_dsp::{
@@ -41,7 +41,7 @@ mod spider;
 mod summary;
 
 /// Cache namespace; bump when the rendered picture changes shape.
-pub(crate) const COMPARE_CACHE_VERSION: &str = "compare-v38-legend-spacing";
+pub(crate) const COMPARE_CACHE_VERSION: &str = "compare-v39-lossless";
 
 const CONTOUR_MEASUREMENTS: [&str; 8] = [
     "SPL Horizontal Contour",
@@ -54,7 +54,7 @@ const CONTOUR_MEASUREMENTS: [&str; 8] = [
     "SPL Vertical Contour Normalized 3D",
 ];
 const RADAR_MEASUREMENTS: [&str; 2] = ["SPL Horizontal Radar", "SPL Vertical Radar"];
-const HEADPHONE_MEASUREMENTS: [&str; 3] = [
+pub(crate) const HEADPHONE_MEASUREMENTS: [&str; 3] = [
     "Frequency Response",
     "Frequency Response Compensated",
     "Target Deviation",
@@ -108,7 +108,7 @@ pub(crate) const ALLOWED_MEASUREMENTS: [&str; 14] = [
 pub(crate) const ALLOWED_WIDTHS: [u32; 2] = [900, 1400];
 
 /// Attribution line burned into every public picture.
-const WATERMARK_TEXT: &str = "spinorama.org  CC BY-NC-SA 4.0";
+const ATTRIBUTION_TEXT: &str = "spinorama.org  CC BY-NC-SA 4.0";
 
 /// Supersampling factor for anti-aliased drawing (Python `_SS`).
 const SS: u32 = 2;
@@ -554,6 +554,18 @@ impl RenderOptions {
         }
     }
 
+    /// Licence-restricted pictures: black-and-white line graphs with
+    /// markers and a greyscale for contours/globes, whatever display
+    /// options the client asked for. Applied before the cache key is
+    /// computed so a colour render can never be served for them.
+    fn force_monochrome(&mut self) {
+        self.colorful = false;
+        self.markers = true;
+        self.palette = Palette::Default;
+        self.contour_scale = contour::ColorScale::Gray;
+        self.font_color = None;
+    }
+
     /// Stable cache-key fragment; empty for the default options so
     /// existing compare cache entries stay valid.
     fn cache_key(&self) -> String {
@@ -596,49 +608,33 @@ impl RenderOptions {
     }
 }
 
-/// Moving-average smoothing over a log-spaced frequency axis with a
-/// window `octaves` wide. NaN samples are skipped; NaN stays NaN.
-fn smooth_octaves(
-    values: &[f64],
-    points: usize,
-    freq_min: f64,
-    freq_max: f64,
-    octaves: f64,
-) -> Vec<f64> {
-    if octaves <= 0.0 || points < 3 || freq_min <= 0.0 || freq_max <= freq_min {
+/// A moving average over a frequency window of the requested width.
+fn smooth_octaves(frequency: &[f64], values: &[f64], octaves: f64) -> Vec<f64> {
+    if !octaves.is_finite()
+        || octaves <= 0.0
+        || frequency.len() != values.len()
+        || frequency.iter().any(|f| !f.is_finite() || *f <= 0.0)
+        || !frequency.is_sorted()
+    {
         return values.to_vec();
     }
-    #[expect(clippy::cast_precision_loss, reason = "point counts fit in f64")]
-    let points_per_octave = points as f64 / (freq_max / freq_min).log2();
-    #[expect(clippy::cast_possible_truncation, reason = "window size is small")]
-    #[expect(clippy::cast_sign_loss, reason = "window size is positive")]
-    let half = ((octaves * points_per_octave) / 2.0).round() as usize;
-    if half == 0 {
-        return values.to_vec();
-    }
-    let mut out = Vec::with_capacity(values.len());
-    for i in 0..values.len() {
-        if !values[i].is_finite() {
-            out.push(f64::NAN);
-            continue;
-        }
-        let lo = i.saturating_sub(half);
-        let hi = (i + half).min(values.len() - 1);
-        let (mut sum, mut count) = (0.0, 0_usize);
-        for v in &values[lo..=hi] {
-            if v.is_finite() {
-                sum += v;
-                count += 1;
+    let ratio = 2.0_f64.powf(octaves / 2.0);
+    frequency
+        .iter()
+        .zip(values)
+        .map(|(&f, &value)| {
+            if !value.is_finite() {
+                return value;
             }
-        }
-        #[expect(clippy::cast_precision_loss, reason = "window size fits in f64")]
-        out.push(if count > 0 {
-            sum / count as f64
-        } else {
-            f64::NAN
-        });
-    }
-    out
+            let first = frequency.partition_point(|&sample| sample < f / ratio);
+            let last = frequency.partition_point(|&sample| sample <= f * ratio);
+            let (sum, count) = values[first..last]
+                .iter()
+                .filter(|v| v.is_finite())
+                .fold((0.0, 0_u32), |(sum, count), value| (sum + value, count + 1));
+            sum / f64::from(count)
+        })
+        .collect()
 }
 
 /// Shared compare-render state: cache directory, render budget, and the
@@ -658,7 +654,7 @@ impl CompareState {
         }
     }
 
-    fn budget_available(&self, now: Instant) -> bool {
+    fn budget_available(&self, now: Instant, cost: usize) -> bool {
         // 60/min: one speaker page asks for ~30 unique graphs, and the
         // serialised renderer needs ~0.4 s each, so 20/min made a
         // single cold page load exhaust the budget (503s for humans).
@@ -673,10 +669,10 @@ impl CompareState {
         {
             renders.pop_front();
         }
-        if renders.len() >= limit {
+        if renders.len().saturating_add(cost) > limit {
             return false;
         }
-        renders.push_back(now);
+        renders.extend(std::iter::repeat_n(now, cost));
         true
     }
 }
@@ -685,6 +681,12 @@ impl CompareState {
 pub(crate) struct ComparePicture {
     pub body: Vec<u8>,
     pub cache_hit: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ComparisonLayout {
+    Overlay,
+    Paired,
 }
 
 /// A client-visible compare failure.
@@ -870,12 +872,23 @@ struct Trace {
     name: String,
     axis: String,
     color: Option<Rgb<u8>>,
+    frequency: Vec<f64>,
     values: Vec<f64>,
     polygon: Vec<[f64; 2]>,
     opacity: f64,
     dashed: bool,
     show_legend: bool,
     phase: Option<PhaseData>,
+}
+
+impl Trace {
+    fn frequencies<'a>(&'a self, legacy_grid: &'a [f64]) -> &'a [f64] {
+        if self.frequency.is_empty() {
+            legacy_grid
+        } else {
+            &self.frequency
+        }
+    }
 }
 
 struct PhaseData {
@@ -960,12 +973,18 @@ struct Bundle {
     annotation_requests: Vec<annotations_rust::RawRequest>,
 }
 
-fn decode_values(trace: &Value) -> Vec<f64> {
-    if let Some(values) = trace.get("y_values").and_then(Value::as_array) {
-        return values
+fn samples(value: &Value) -> Option<Vec<f64>> {
+    value.as_array().map(|values| {
+        values
             .iter()
             .map(|value| value.as_f64().unwrap_or(f64::NAN))
-            .collect();
+            .collect()
+    })
+}
+
+fn decode_values(trace: &Value) -> Vec<f64> {
+    if let Some(values) = samples(&trace["y_values"]) {
+        return values;
     }
     let Some(encoded) = trace.get("y_int16_b64").and_then(Value::as_str) else {
         return Vec::new();
@@ -997,7 +1016,7 @@ fn range_of(bundle: &Value, key: &str) -> Option<(f64, f64)> {
 
 fn parse_bundle(text: &str) -> Result<Bundle> {
     let value: Value = serde_json::from_str(text).context("parsing trace bundle")?;
-    let traces = value
+    let traces: Vec<Trace> = value
         .get("traces")
         .and_then(Value::as_array)
         .map(|traces| {
@@ -1018,6 +1037,7 @@ fn parse_bundle(text: &str) -> Result<Bundle> {
                         .get("color")
                         .and_then(Value::as_str)
                         .and_then(|text| parse_font_color(Some(&text.to_owned()))),
+                    frequency: samples(&trace["x_values"]).unwrap_or_default(),
                     values: decode_values(trace),
                     polygon: trace
                         .get("polygon")
@@ -1037,6 +1057,18 @@ fn parse_bundle(text: &str) -> Result<Bundle> {
                 .collect()
         })
         .unwrap_or_default();
+    if value
+        .get("v")
+        .and_then(Value::as_u64)
+        .is_some_and(|version| version >= 3)
+    {
+        anyhow::ensure!(
+            traces.iter().all(|trace: &Trace| {
+                trace.frequency.len() >= 2 && trace.frequency.len() == trace.values.len()
+            }),
+            "invalid trace frequencies"
+        );
+    }
     Ok(Bundle {
         freq_min: value.get("freq_min").and_then(Value::as_f64).unwrap_or(0.0),
         freq_max: value.get("freq_max").and_then(Value::as_f64).unwrap_or(0.0),
@@ -1054,6 +1086,68 @@ fn parse_bundle(text: &str) -> Result<Bundle> {
             .and_then(|v| serde_json::from_value(v.clone()).ok())
             .unwrap_or_default(),
     })
+}
+
+fn encode_float_samples(values: &[f64]) -> Value {
+    let bytes: Vec<_> = values
+        .iter()
+        .flat_map(|value| value.to_le_bytes())
+        .collect();
+    serde_json::json!({
+        "dtype": "f8",
+        "bdata": base64::engine::general_purpose::STANDARD.encode(bytes),
+    })
+}
+
+/// Reads a generated headphone bundle as a frequency figure.
+///
+/// # Errors
+/// Returns an error when the bundle is missing, corrupt, or has no usable curves.
+pub(crate) fn headphone_figure(path: &Path) -> Result<Value> {
+    let bundle = parse_bundle(&std::fs::read_to_string(path)?)?;
+    // Bound the reconstructed grid for earlier bundle versions.
+    anyhow::ensure!(bundle.points <= 100_000, "invalid headphone frequency grid");
+    let legacy_grid = bundle.freqs();
+    let traces: Vec<_> = bundle
+        .traces
+        .into_iter()
+        .filter(|trace| {
+            let frequencies = trace.frequencies(&legacy_grid);
+            trace.axis == "y" && frequencies.len() >= 2 && trace.values.len() == frequencies.len()
+        })
+        .map(|trace| {
+            let color = trace
+                .color
+                .map(|Rgb([r, g, b])| format!("#{r:02x}{g:02x}{b:02x}"));
+            let dash = if trace.name == "Zero" {
+                "dot"
+            } else if trace.dashed {
+                "dash"
+            } else {
+                "solid"
+            };
+            serde_json::json!({
+                "type": "scatter",
+                "mode": "lines",
+                "name": trace.name,
+                "x": encode_float_samples(trace.frequencies(&legacy_grid)),
+                "y": encode_float_samples(&trace.values),
+                "line": {"color": color, "dash": dash},
+                "opacity": trace.opacity,
+                "showlegend": trace.show_legend,
+            })
+        })
+        .collect();
+    anyhow::ensure!(!traces.is_empty(), "missing headphone curves");
+    let has_zero = traces.iter().any(|trace| trace["name"] == "Zero");
+    Ok(serde_json::json!({
+        "data": traces,
+        "layout": {
+            "xaxis": {"type": "log", "range": [bundle.freq_min.max(20.0).log10(), bundle.freq_max.log10()], "title": "Frequency (Hz)"},
+            "yaxis": {"range": bundle.y_range, "title": "SPL (dB)"},
+            "hide_zero_line": has_zero,
+        },
+    }))
 }
 
 fn parse_eq_comparison(text: &str) -> Result<Bundle> {
@@ -1111,6 +1205,10 @@ fn parse_eq_comparison(text: &str) -> Result<Bundle> {
                 .unwrap_or("EQ")
                 .to_owned(),
             axis: "y".to_owned(),
+            frequency: x
+                .iter()
+                .map(|value| value.as_f64().unwrap_or(f64::NAN))
+                .collect(),
             values: y.iter().map(|v| v.as_f64().unwrap_or(f64::NAN)).collect(),
             opacity: 1.0,
             show_legend: true,
@@ -1402,186 +1500,73 @@ fn draw_axis_title(
     );
 }
 
-/// Deterministic byte RNG seeded like Python `_seed_bytes`
-/// (SHA-256 of `"<salt>|<seed>"`), expanded with xorshift64*.
-struct Rng(u64);
-
-impl Rng {
-    fn new(seed_text: &str) -> Self {
-        let salt = std::env::var("SPINORAMA_IMAGE_SALT").unwrap_or_default();
-        let digest = Sha256::digest(format!("{salt}|{seed_text}").as_bytes());
-        Self(u64::from_le_bytes(
-            digest[..8].try_into().unwrap_or([0x9e; 8]),
-        ))
-    }
-
-    fn next_u8(&mut self) -> u8 {
-        let mut x = self.0;
-        x ^= x >> 12;
-        x ^= x << 25;
-        x ^= x >> 27;
-        self.0 = x;
-        (x.wrapping_mul(0x2545_f491_4f6c_dd1d) >> 56) as u8
-    }
+/// Encodes a plot losslessly with an attribution footer below the graph.
+fn attributed_webp(image: &RgbImage, caption: &str, font: Option<&Font>) -> Result<Vec<u8>> {
+    let mut output;
+    let graph = if let Some(font) = font {
+        let width = image.width();
+        let height = image.height();
+        let background = *image.get_pixel(0, height - 1);
+        let text_color = if background
+            .0
+            .iter()
+            .map(|&channel| u16::from(channel))
+            .sum::<u16>()
+            > 384
+        {
+            Rgb([45, 45, 45])
+        } else {
+            Rgb([220, 220, 220])
+        };
+        const FOOTER_HEIGHT: u32 = 24;
+        output = RgbImage::from_pixel(width, height + FOOTER_HEIGHT, background);
+        image::imageops::overlay(&mut output, image, 0, 0);
+        let px = fit_text(font, caption, 12.0, f64::from(width.saturating_sub(24)));
+        draw_text(
+            &mut output,
+            font,
+            caption,
+            px,
+            12.0,
+            f64::from(height) + 15.0,
+            text_color,
+        );
+        &output
+    } else {
+        image
+    };
+    let mut bytes = Vec::new();
+    image::codecs::webp::WebPEncoder::new_lossless(&mut bytes).write_image(
+        graph.as_raw(),
+        graph.width(),
+        graph.height(),
+        image::ExtendedColorType::Rgb8,
+    )?;
+    Ok(bytes)
 }
 
-/// Rotates an RGBA overlay by `degrees` around its centre (bilinear).
-fn rotate_overlay(src: &RgbaImage, degrees: f64) -> RgbaImage {
-    let (w, h) = (f64::from(src.width()), f64::from(src.height()));
-    let (cx, cy) = (w / 2.0, h / 2.0);
-    let (sin, cos) = degrees.to_radians().sin_cos();
-    let mut out = RgbaImage::new(src.width(), src.height());
-    for y in 0..src.height() {
-        for x in 0..src.width() {
-            let (dx, dy) = (f64::from(x) - cx, f64::from(y) - cy);
-            let (sx, sy) = (cx + dx * cos + dy * sin, cy - dx * sin + dy * cos);
-            if sx < 0.0 || sy < 0.0 || sx >= w - 1.0 || sy >= h - 1.0 {
-                continue;
-            }
-            let (x0, y0) = (sx.floor(), sy.floor());
-            let (tx, ty) = (sx - x0, sy - y0);
-            let mut acc = [0.0f64; 4];
-            for (ox, oy, weight) in [
-                (0.0, 0.0, (1.0 - tx) * (1.0 - ty)),
-                (1.0, 0.0, tx * (1.0 - ty)),
-                (0.0, 1.0, (1.0 - tx) * ty),
-                (1.0, 1.0, tx * ty),
-            ] {
-                #[expect(clippy::cast_possible_truncation, reason = "coords checked in range")]
-                #[expect(clippy::cast_sign_loss, reason = "coords checked in range")]
-                let pixel = src.get_pixel((x0 + ox) as u32, (y0 + oy) as u32);
-                for (a, &v) in acc.iter_mut().zip(pixel.0.iter()) {
-                    *a += f64::from(v) * weight;
-                }
-            }
-            #[expect(clippy::cast_possible_truncation, reason = "blend stays in 0..=255")]
-            let px = acc.map(|v| v.round() as u8);
-            out.put_pixel(x, y, Rgba(px));
-        }
-    }
-    out
-}
-
-/// Applies the anti-scraping hardening and encodes lossy WebP.
-///
-/// Same layers as Python `harden_png_to_webp`: fine seeded texture, a
-/// smooth luminance blotch, the repeated diagonal attribution
-/// watermark, then WebP at quality 82. Geometry is never distorted.
-fn harden(
-    img: &RgbImage,
-    seed_text: &str,
-    watermark: &str,
-    font: Option<&Font>,
-) -> Result<Vec<u8>> {
-    let (width, height) = (img.width(), img.height());
-    let mut rng = Rng::new(seed_text);
-    let mut out = img.clone();
-    for pixel in out.pixels_mut() {
-        let noise = f64::from(rng.next_u8());
-        for channel in pixel.0.iter_mut() {
-            #[expect(clippy::cast_possible_truncation, reason = "blend stays in 0..=255")]
-            let blended = (f64::from(*channel) * 0.965 + noise * 0.035).round() as u8;
-            *channel = blended;
-        }
-    }
-    let (small_w, small_h) = ((width / 16).max(8), (height / 16).max(8));
-    let mut small = RgbImage::new(small_w, small_h);
-    for pixel in small.pixels_mut() {
-        let value = rng.next_u8();
-        *pixel = Rgb([value, value, value]);
-    }
-    let blotch =
-        image::imageops::resize(&small, width, height, image::imageops::FilterType::Triangle);
-    for (pixel, blotch_pixel) in out.pixels_mut().zip(blotch.pixels()) {
-        for (channel, blotch_channel) in pixel.0.iter_mut().zip(blotch_pixel.0.iter()) {
-            #[expect(clippy::cast_possible_truncation, reason = "blend stays in 0..=255")]
-            let blended =
-                (f64::from(*channel) * 0.97 + f64::from(*blotch_channel) * 0.03).round() as u8;
-            *channel = blended;
-        }
-    }
-
-    if let Some(font) = font {
-        #[expect(clippy::cast_precision_loss, reason = "dimensions fit in f32")]
-        let font_px = (width / 44).max(20) as f32;
-        #[expect(clippy::cast_possible_wrap, reason = "dimensions fit in i32")]
-        let step_y = ((height / 5).max(120)) as i32;
-        #[expect(clippy::cast_possible_wrap, reason = "dimensions fit in i32")]
-        let step_x =
-            ((width / 2).max(360) as i32).max(text_width(font, watermark, font_px) as i32 + 80);
-        let mut overlay = RgbaImage::new(width, height);
-        let mut row = 0i32;
-        let mut y = -step_y;
-        #[expect(clippy::cast_possible_wrap, reason = "dimensions fit in i32")]
-        let height_i = height as i32;
-        #[expect(clippy::cast_possible_wrap, reason = "dimensions fit in i32")]
-        let width_i = width as i32;
-        while y < height_i + step_y {
-            let x_offset = (row % 2) * (step_x / 2) - step_x / 3;
-            let mut x = x_offset;
-            while x < width_i + step_x {
-                // (65,65,65) at alpha 30/255, like the Python overlay.
-                let mut cursor = f64::from(x);
-                for c in watermark.chars() {
-                    let (metrics, bitmap) = font.rasterize(c, font_px);
-                    for (i, &coverage) in bitmap.iter().enumerate() {
-                        if coverage == 0 || metrics.width == 0 {
-                            continue;
-                        }
-                        #[expect(clippy::cast_possible_truncation, reason = "bitmap fits in i32")]
-                        #[expect(clippy::cast_possible_wrap, reason = "bitmap fits in i32")]
-                        let bx = (i % metrics.width) as i32;
-                        #[expect(clippy::cast_possible_truncation, reason = "bitmap fits in i32")]
-                        #[expect(clippy::cast_possible_wrap, reason = "bitmap fits in i32")]
-                        let by = (i / metrics.width) as i32;
-                        let px_x = cursor.round() as i32 + metrics.xmin + bx;
-                        let px_y = y - metrics.ymin - metrics.height as i32 + by;
-                        if px_x < 0 || px_y < 0 {
-                            continue;
-                        }
-                        if let (Ok(ux), Ok(uy)) = (u32::try_from(px_x), u32::try_from(px_y))
-                            && let Some(pixel) = overlay.get_pixel_mut_checked(ux, uy)
-                        {
-                            let alpha = (u16::from(coverage) * 30 / 255).min(255);
-                            let alpha = alpha as u8;
-                            if alpha > pixel.0[3] {
-                                *pixel = Rgba([65, 65, 65, alpha]);
-                            }
-                        }
-                    }
-                    cursor += f64::from(metrics.advance_width);
-                }
-                x += step_x;
-            }
-            y += step_y;
-            row += 1;
-        }
-        let overlay = rotate_overlay(&overlay, 24.0);
-        let mut rgba = image::DynamicImage::ImageRgb8(out).to_rgba8();
-        image::imageops::overlay(&mut rgba, &overlay, 0, 0);
-        out = image::DynamicImage::ImageRgba8(rgba).to_rgb8();
-    }
-
-    let encoder = webp::Encoder::from_rgb(out.as_raw(), width, height);
-    let mut config =
-        webp::WebPConfig::new().map_err(|()| anyhow::anyhow!("libwebp config init failed"))?;
-    config.lossless = 0;
-    config.quality = 82.0;
-    config.method = 4;
-    let memory = encoder
-        .encode_advanced(&config)
-        .map_err(|e| anyhow::anyhow!("webp encode failed: {e:?}"))?;
-    Ok(memory.to_vec())
-}
-
-/// Serves one `/compare.webp` request.
+/// Serves one public overlay or paired-image request.
 ///
 /// `spin_files` is the pristine speakers tree; bundles are read from
 /// `traces/` subdirectories and never exposed directly.
+#[cfg(test)]
 pub(crate) fn serve(
     spin_files: &Path,
     state: &CompareState,
     query: &HashMap<String, String>,
+    layout: ComparisonLayout,
+) -> CompareResult<ComparePicture> {
+    serve_with_access(spin_files, state, query, layout, false)
+}
+
+/// [`serve`] with licence gating: `force_monochrome` renders the
+/// picture black-and-white regardless of the requested options.
+pub(crate) fn serve_with_access(
+    spin_files: &Path,
+    state: &CompareState,
+    query: &HashMap<String, String>,
+    layout: ComparisonLayout,
+    force_monochrome: bool,
 ) -> CompareResult<ComparePicture> {
     let measurement = query.get("measurement").map_or("", String::as_str);
     if !ALLOWED_MEASUREMENTS.contains(&measurement) {
@@ -1634,7 +1619,10 @@ pub(crate) fn serve(
         .map(|p| std::fs::read(p).unwrap_or_default())
         .collect();
 
-    let opts = RenderOptions::parse(query, false);
+    let mut opts = RenderOptions::parse(query, false);
+    if force_monochrome {
+        opts.force_monochrome();
+    }
     let mut digest = Sha256::new();
     digest.update(
         format!(
@@ -1643,28 +1631,92 @@ pub(crate) fn serve(
         )
         .as_bytes(),
     );
+    if layout == ComparisonLayout::Paired {
+        digest.update(b"paired-v1");
+        for (speaker, origin, version) in &sides {
+            for part in [speaker, origin, version] {
+                digest.update(part.len().to_le_bytes());
+                digest.update(part.as_bytes());
+            }
+        }
+    }
     for bytes in &bundle_bytes {
+        if layout == ComparisonLayout::Paired {
+            digest.update(bytes.len().to_le_bytes());
+        }
         digest.update(bytes);
     }
+    let (extension, cost) = match layout {
+        ComparisonLayout::Overlay => ("webp", 1),
+        ComparisonLayout::Paired => ("zip", 2),
+    };
     let cache_file = state
         .cache_dir
-        .join(format!("{:x}.webp", digest.finalize()));
-    cached_render(state, &cache_file, || {
+        .join(format!("{:x}.{extension}", digest.finalize()));
+    cached_render(state, &cache_file, cost, || {
         let bundle_a = parse_bundle(std::str::from_utf8(&bundle_bytes[0])?)?;
         let bundle_b = parse_bundle(std::str::from_utf8(&bundle_bytes[1])?)?;
         let name_a = format!("{} ({})", sides[0].0, sides[0].1);
         let name_b = format!("{} ({})", sides[1].0, sides[1].1);
         let source_a = source_label(&sides[0].1, &sides[0].2);
         let source_b = source_label(&sides[1].1, &sides[1].2);
-        render_bundles(
-            &[&bundle_a, &bundle_b],
-            &[name_a.as_str(), name_b.as_str()],
+        let bundles = [&bundle_a, &bundle_b];
+        let names = [name_a.as_str(), name_b.as_str()];
+        let sources = [source_a.as_str(), source_b.as_str()];
+        match layout {
+            ComparisonLayout::Overlay => {
+                render_bundles(&bundles, &names, measurement, width, &sources, &opts)
+            }
+            ComparisonLayout::Paired => {
+                render_pair(&bundles, &names, measurement, width, &sources, &opts)
+            }
+        }
+    })
+}
+
+fn render_pair(
+    bundles: &[&Bundle; 2],
+    names: &[&str; 2],
+    measurement: &str,
+    width: u32,
+    sources: &[&str; 2],
+    options: &RenderOptions,
+) -> Result<Vec<u8>> {
+    let mut phase = false;
+    let mut directivity = false;
+    for trace in bundles
+        .iter()
+        .flat_map(|bundle| bundle.visible_traces(options, false))
+    {
+        if trace.axis == "y2" {
+            phase |= trace.name == "Phase (deg)";
+            directivity |= trace.name != "Phase (deg)";
+        }
+    }
+    anyhow::ensure!(
+        !(phase && directivity),
+        "incompatible secondary axes for paired plots"
+    );
+
+    let mut archive = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for (index, entry) in ["a.webp", "b.webp"].into_iter().enumerate() {
+        let panel = render_bundles_on_frame(
+            &bundles[index..=index],
+            &names[index..=index],
             measurement,
             width,
-            &[source_a.as_str(), source_b.as_str()],
-            &opts,
-        )
-    })
+            &sources[index..=index],
+            options,
+            bundles,
+        )?;
+        archive.start_file(
+            entry,
+            zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Stored),
+        )?;
+        archive.write_all(&panel)?;
+    }
+    Ok(archive.finish()?.into_inner())
 }
 
 /// Rendered pictures are reused for one day; older cache files are
@@ -1688,6 +1740,7 @@ fn read_fresh_cache(cache_file: &Path) -> Option<Vec<u8>> {
 fn cached_render(
     state: &CompareState,
     cache_file: &Path,
+    cost: usize,
     render: impl FnOnce() -> Result<Vec<u8>>,
 ) -> CompareResult<ComparePicture> {
     if let Some(body) = read_fresh_cache(cache_file) {
@@ -1717,17 +1770,17 @@ fn cached_render(
             }
         }
     };
-    if !state.budget_available(Instant::now()) {
-        let mut failure = CompareFailure::new(503, "render budget exhausted");
-        failure.retry_after = Some(30);
-        return Err(failure);
-    }
     // Re-check under the lock: another request may have rendered it.
     if let Some(body) = read_fresh_cache(cache_file) {
         return Ok(ComparePicture {
             body,
             cache_hit: true,
         });
+    }
+    if !state.budget_available(Instant::now(), cost) {
+        let mut failure = CompareFailure::new(503, "render budget exhausted");
+        failure.retry_after = Some(30);
+        return Err(failure);
     }
 
     let body = match render() {
@@ -1737,7 +1790,8 @@ fn cached_render(
     if let Some(parent) = cache_file.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    let tmp = cache_file.with_extension("webp.tmp");
+    let mut tmp = cache_file.as_os_str().to_owned();
+    tmp.push(".tmp");
     if std::fs::write(&tmp, &body).is_ok() {
         let _ = std::fs::rename(&tmp, cache_file);
     }
@@ -1896,7 +1950,7 @@ pub(crate) fn export_graph_variants(
                         } else if let Some(inputs) = &summary_inputs {
                             summary::render(&text, inputs, &name, 1400, &source, &options)?
                         } else if is_histogram {
-                            histogram::render(&text, &name, measurement, 1400, &source, &options)?
+                            histogram::render(&text, &name, 1400, &source, &options)?
                         } else if is_radar {
                             radar::render(&text, &name, measurement, 1400, &source, &options)?
                         } else if is_globe {
@@ -1974,10 +2028,22 @@ pub(crate) fn export_graph_variants(
 
 /// Single-speaker dynamic graph (`/graph-render/graph.webp`): renders
 /// one measurement bundle with display options, cached like compare.
+#[cfg(test)]
 pub(crate) fn serve_graph(
     spin_files: &Path,
     state: &CompareState,
     query: &HashMap<String, String>,
+) -> CompareResult<ComparePicture> {
+    serve_graph_with_access(spin_files, state, query, false)
+}
+
+/// [`serve_graph`] with licence gating: `force_monochrome` renders
+/// the picture black-and-white regardless of the requested options.
+pub(crate) fn serve_graph_with_access(
+    spin_files: &Path,
+    state: &CompareState,
+    query: &HashMap<String, String>,
+    force_monochrome: bool,
 ) -> CompareResult<ComparePicture> {
     let measurement = query.get("measurement").map_or("", String::as_str);
     let is_headphone = match query.get("kind").map(String::as_str) {
@@ -2077,7 +2143,10 @@ pub(crate) fn serve_graph(
     } else {
         None
     };
-    let opts = RenderOptions::parse(query, true);
+    let mut opts = RenderOptions::parse(query, true);
+    if force_monochrome {
+        opts.force_monochrome();
+    }
     let mut digest = Sha256::new();
     digest.update(
         format!(
@@ -2113,7 +2182,7 @@ pub(crate) fn serve_graph(
     let speaker = speaker.to_owned();
     let origin = origin.to_owned();
     let version = version.to_owned();
-    cached_render(state, &cache_file, || {
+    cached_render(state, &cache_file, 1, || {
         let name = if is_overview {
             speaker.clone()
         } else {
@@ -2141,7 +2210,6 @@ pub(crate) fn serve_graph(
             return histogram::render(
                 std::str::from_utf8(&bundle_bytes)?,
                 &name,
-                measurement,
                 width,
                 &source,
                 &opts,
@@ -2424,12 +2492,12 @@ fn source_label(origin: &str, version: &str) -> String {
         .map_or_else(|| origin.to_owned(), ToOwned::to_owned)
 }
 
-fn watermark_text(source: &str) -> String {
+fn attribution_text(source: &str) -> String {
     let source = source.split_whitespace().collect::<Vec<_>>().join(" ");
     if source.is_empty() {
-        WATERMARK_TEXT.to_owned()
+        ATTRIBUTION_TEXT.to_owned()
     } else {
-        format!("{WATERMARK_TEXT}  |  {source}")
+        format!("{ATTRIBUTION_TEXT}  |  {source}")
     }
 }
 
@@ -2481,7 +2549,19 @@ fn render_bundles(
     sources: &[&str],
     opts: &RenderOptions,
 ) -> Result<Vec<u8>> {
-    let has_y2 = bundles.iter().any(|b| {
+    render_bundles_on_frame(bundles, names, graph_name, width, sources, opts, bundles)
+}
+
+fn render_bundles_on_frame(
+    bundles: &[&Bundle],
+    names: &[&str],
+    graph_name: &str,
+    width: u32,
+    sources: &[&str],
+    opts: &RenderOptions,
+    frame_bundles: &[&Bundle],
+) -> Result<Vec<u8>> {
+    let has_y2 = frame_bundles.iter().any(|b| {
         b.visible_traces(opts, bundles.len() > 1)
             .iter()
             .any(|t| t.axis == "y2")
@@ -2505,11 +2585,11 @@ fn render_bundles(
     let mut y_range = if is_directivity {
         (-180.0, 180.0)
     } else if is_eq_response {
-        eq_response_range(bundles)
+        eq_response_range(frame_bundles)
     } else if is_group_delay {
         (gd_min, gd_max)
     } else {
-        axis_range(bundles, "y").unwrap_or((-40.0, 10.0))
+        axis_range(frame_bundles, "y").unwrap_or((-40.0, 10.0))
     };
     if !is_group_delay
         && !is_directivity
@@ -2519,7 +2599,7 @@ fn render_bundles(
         y_range = (y_range.1 - span, y_range.1);
     }
     let y_range = y_range;
-    let phase_axis = bundles.iter().any(|bundle| {
+    let phase_axis = frame_bundles.iter().any(|bundle| {
         bundle
             .visible_traces(opts, bundles.len() > 1)
             .iter()
@@ -2527,7 +2607,7 @@ fn render_bundles(
     });
     let show_group = graph_name == "On Axis" && opts.group_delay;
     if (phase_axis && (!opts.phase_wrap || !opts.phase_remove_delay) || show_group)
-        && bundles
+        && frame_bundles
             .iter()
             .flat_map(|bundle| &bundle.traces)
             .any(|trace| trace.name == "Phase (deg)" && trace.phase.is_none())
@@ -2538,7 +2618,7 @@ fn render_bundles(
         if opts.phase_wrap {
             Some((-180.0, 180.0))
         } else {
-            let (min, max) = bundles
+            let (min, max) = frame_bundles
                 .iter()
                 .flat_map(|bundle| &bundle.traces)
                 .filter_map(|trace| trace.phase.as_ref())
@@ -2561,7 +2641,7 @@ fn render_bundles(
         None
     };
     let phase_has_data = graph_name == "On Axis"
-        && bundles
+        && frame_bundles
             .iter()
             .flat_map(|bundle| &bundle.traces)
             .any(|trace| trace.phase.is_some());
@@ -2570,7 +2650,7 @@ fn render_bundles(
     } else {
         phase_range
     };
-    let n_traces = bundles
+    let n_traces = frame_bundles
         .iter()
         .map(|b| {
             b.visible_traces(opts, bundles.len() > 1)
@@ -2729,11 +2809,11 @@ fn render_bundles(
     );
     let (plot_w, plot_h) = (plot_x1 - plot_x0, plot_y1 - plot_y0);
 
-    let freq_lo = bundles
+    let freq_lo = frame_bundles
         .iter()
         .map(|b| b.freq_min)
         .fold(f64::INFINITY, f64::min);
-    let freq_hi = bundles
+    let freq_hi = frame_bundles
         .iter()
         .map(|b| b.freq_max)
         .fold(f64::NEG_INFINITY, f64::max);
@@ -2868,7 +2948,7 @@ fn render_bundles(
             let (min, max) = phase_range.unwrap_or(range);
             nice_ticks(min, max)
         } else {
-            let (min, max) = di_display_range(bundles, range);
+            let (min, max) = di_display_range(frame_bundles, range);
             let mut ticks = Vec::new();
             let mut tick = min;
             while tick <= max {
@@ -2928,7 +3008,7 @@ fn render_bundles(
                 if phase_axis {
                     (plot_y0 + plot_y1) / 2.0
                 } else {
-                    let (min, max) = di_display_range(bundles, y2_range.unwrap_or(y_range));
+                    let (min, max) = di_display_range(frame_bundles, y2_range.unwrap_or(y_range));
                     y_of((min + max) / 2.0, y2_range.unwrap_or(y_range))
                 },
                 (true, text_color, Rgb([255, 255, 255])),
@@ -2969,10 +3049,7 @@ fn render_bundles(
     }
 
     for (speaker_idx, bundle) in bundles.iter().enumerate() {
-        let freqs = bundle.freqs();
-        if freqs.is_empty() {
-            continue;
-        }
+        let legacy_grid = bundle.freqs();
         let dashed = speaker_idx == 1;
         for trace in bundle.visible_traces(opts, bundles.len() > 1) {
             if !trace.polygon.is_empty() {
@@ -3025,22 +3102,17 @@ fn render_bundles(
                 draw_polyline(&mut img, &points, color, true, 2.0 * f64::from(SS));
                 continue;
             }
+            let freqs = trace.frequencies(&legacy_grid);
             let values = if is_phase || is_group_delay {
                 trace.values.clone()
             } else {
-                smooth_octaves(
-                    &trace.values,
-                    bundle.points,
-                    bundle.freq_min,
-                    bundle.freq_max,
-                    opts.smooth_oct,
-                )
+                smooth_octaves(freqs, &trace.values, opts.smooth_oct)
             };
             let points: Vec<(f64, f64)> = freqs
                 .iter()
                 .zip(&values)
                 .map(|(f, v)| {
-                    if v.is_finite() {
+                    if f.is_finite() && *f > 0.0 && v.is_finite() {
                         (x_of(*f), y_of(*v, range))
                     } else {
                         (f64::NAN, f64::NAN)
@@ -3252,8 +3324,7 @@ fn render_bundles(
         .filter(|s| !s.is_empty())
         .collect::<Vec<_>>()
         .join(" + ");
-    let seed = format!("graph/{graph_name}/{}", names.join("/"));
-    harden(&img, &seed, &watermark_text(&sources), font.as_ref())
+    attributed_webp(&img, &attribution_text(&sources), font.as_ref())
 }
 
 /// Draws a polyline; NaN points break it. `dashed` walks the same
@@ -3374,6 +3445,33 @@ mod tests {
         // Recommended zones are dropped from the overlay.
         assert_eq!(bundle.visible_traces(&opts, true).len(), 1);
         assert_eq!(bundle.freqs().len(), 3);
+    }
+
+    #[test]
+    fn a_shared_axis_cannot_mix_phase_and_directivity() {
+        let json = bundle_json(&[0, -100, -200], &[0, 0, 0]);
+        let mut phase = parse_bundle(&json).unwrap();
+        let mut directivity = parse_bundle(&json).unwrap();
+        phase.traces[0].axis = "y2".into();
+        phase.traces[0].name = "Phase (deg)".into();
+        directivity.traces[0].axis = "y2".into();
+        directivity.traces[0].name = "Sound Power DI".into();
+        let error = render_pair(
+            &[&phase, &directivity],
+            &["A", "B"],
+            "On Axis",
+            900,
+            &["Lab", "Lab"],
+            &RenderOptions {
+                phase: true,
+                ..RenderOptions::default()
+            },
+        )
+        .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "incompatible secondary axes for paired plots"
+        );
     }
 
     #[test]
@@ -3932,16 +4030,28 @@ mod tests {
         .iter()
         .map(|(k, v)| (k.to_string(), v.to_string()))
         .collect();
-        let first = serve(&root.join("files"), &state, &query).expect("first serve");
+        let first = serve(
+            &root.join("files"),
+            &state,
+            &query,
+            ComparisonLayout::Overlay,
+        )
+        .expect("first serve");
         assert!(!first.cache_hit);
-        let second = serve(&root.join("files"), &state, &query).expect("second serve");
+        let second = serve(
+            &root.join("files"),
+            &state,
+            &query,
+            ComparisonLayout::Overlay,
+        )
+        .expect("second serve");
         assert!(second.cache_hit);
         assert_eq!(first.body, second.body);
 
         let mut bad = query.clone();
         bad.insert("measurement".to_owned(), "SPL Horizontal Globe".to_owned());
         assert_eq!(
-            serve(&root.join("files"), &state, &bad)
+            serve(&root.join("files"), &state, &bad, ComparisonLayout::Overlay)
                 .err()
                 .map(|e| e.status),
             Some(400)
@@ -4051,7 +4161,6 @@ mod tests {
     fn rendered_pictures_use_curve_colors_in_compare_and_black_single() {
         // Chromatic predicates, not raw distance: grey axes/text sit
         // within a loose distance of the blue, but have no chroma.
-        // Hardening (texture + lossy WebP) only shifts channels a bit.
         fn count_where(body: &[u8], pred: impl Fn(u8, u8, u8) -> bool) -> usize {
             let img = image::load_from_memory(body)
                 .expect("decode webp")
@@ -4153,13 +4262,14 @@ mod tests {
 
     #[test]
     fn smooth_octaves_averages_and_keeps_nan() {
+        let frequency = [99.8, 100.0, 100.2, 201.0, 299.5, 300.0, 301.0];
         let values = [0.0, 10.0, 0.0, f64::NAN, 0.0, 10.0, 0.0];
-        let out = smooth_octaves(&values, 701, 20.0, 20_000.0, 1.0 / 48.0);
+        let out = smooth_octaves(&frequency, &values, 1.0 / 48.0);
         assert!(out[3].is_nan());
         // The spikes are pulled toward their neighbours.
         assert!(out[1] < 10.0 && out[1] > 0.0);
         // Zero smoothing is the identity.
-        assert_eq!(smooth_octaves(&values, 701, 20.0, 20_000.0, 0.0)[1], 10.0);
+        assert_eq!(smooth_octaves(&frequency, &values, 0.0)[1], 10.0);
     }
 
     #[test]
@@ -4202,7 +4312,7 @@ mod tests {
         std::fs::write(&cache_file, b"stale").unwrap();
         let state = CompareState::new(root.join("cache"));
         // Fresh file: served from cache, the render closure is unused.
-        let hit = cached_render(&state, &cache_file, || Ok(b"new".to_vec())).expect("cache hit");
+        let hit = cached_render(&state, &cache_file, 1, || Ok(b"new".to_vec())).expect("cache hit");
         assert!(hit.cache_hit);
         assert_eq!(hit.body, b"stale");
         // Two-day-old file: re-rendered and overwritten.
@@ -4212,7 +4322,8 @@ mod tests {
             .unwrap();
         file.set_modified(std::time::SystemTime::now() - Duration::from_secs(2 * 24 * 60 * 60))
             .unwrap();
-        let miss = cached_render(&state, &cache_file, || Ok(b"new".to_vec())).expect("re-render");
+        let miss =
+            cached_render(&state, &cache_file, 1, || Ok(b"new".to_vec())).expect("re-render");
         assert!(!miss.cache_hit);
         assert_eq!(miss.body, b"new");
         let _ = std::fs::remove_dir_all(&root);

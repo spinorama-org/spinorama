@@ -1,9 +1,11 @@
 //! Browser-safe adapters for the Spinorama measurement API.
 
+use crate::types::DirectivityPlane;
 use base64::Engine as _;
 use ndarray::Array1;
 use serde_json::Value;
 use std::collections::HashMap;
+use std::sync::Arc;
 
 #[derive(Debug, Clone)]
 pub struct Curve {
@@ -18,10 +20,15 @@ pub struct DirectivityCurve {
     pub spl: Array1<f64>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct DirectivityData {
     pub horizontal: Vec<DirectivityCurve>,
     pub vertical: Vec<DirectivityCurve>,
+}
+
+pub(crate) struct AngularPlot {
+    pub(crate) curves: Vec<DirectivityCurve>,
+    pub(crate) unmeasured: Vec<(f64, f64)>,
 }
 
 #[derive(Debug, Clone)]
@@ -50,13 +57,24 @@ impl Runtime {
         }
     }
 
+    /// Runs work on Tokio until it finishes or the caller drops the request.
     #[cfg(not(target_family = "wasm"))]
     pub async fn spawn<F>(&self, future: F) -> Result<F::Output, String>
     where
         F: std::future::Future + Send + 'static,
         F::Output: Send + 'static,
     {
-        self.inner.spawn(future).await.map_err(|e| e.to_string())
+        struct AbortOnDrop(tokio::task::AbortHandle);
+
+        impl Drop for AbortOnDrop {
+            fn drop(&mut self) {
+                self.0.abort();
+            }
+        }
+
+        let task = self.inner.spawn(future);
+        let _abort = AbortOnDrop(task.abort_handle());
+        task.await.map_err(|e| e.to_string())
     }
 
     #[cfg(target_family = "wasm")]
@@ -65,17 +83,62 @@ impl Runtime {
     }
 }
 
-/// True when an API error string is an HTTP 401/403 (missing/invalid key).
-pub fn is_auth_error(error: &str) -> bool {
-    error.contains("401") || error.contains("403")
+async fn get(url: &str) -> Result<Value, String> {
+    get_inner(url, None).await
 }
 
-async fn get(url: &str, api_key: Option<&str>) -> Result<Value, String> {
-    let client = reqwest::Client::new();
-    let mut request = client.get(url);
-    if let Some(key) = api_key.filter(|k| !k.trim().is_empty()) {
-        request = request.bearer_auth(key.trim());
+/// Bearer token for the authenticated `/v1/app` routes, which serve
+/// licence-restricted (`public_api = false`) measurements in colour.
+/// Provisioned out of band: `SPINORAMA_APP_TOKEN` env var, else the
+/// OS keyring entry `spinorama/app-token`. The server only stores
+/// the token's SHA-256 (`SPINORAMA_APP_TOKEN_SHA256`).
+fn app_token() -> Option<&'static str> {
+    #[cfg(target_family = "wasm")]
+    {
+        None
     }
+    #[cfg(not(target_family = "wasm"))]
+    {
+        static TOKEN: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+        TOKEN
+            .get_or_init(|| {
+                if let Ok(token) = std::env::var("SPINORAMA_APP_TOKEN")
+                    && !token.trim().is_empty()
+                {
+                    return Some(token.trim().to_owned());
+                }
+                keyring::Entry::new("spinorama", "app-token")
+                    .and_then(|entry| entry.get_password())
+                    .ok()
+                    .filter(|token| !token.trim().is_empty())
+            })
+            .as_deref()
+    }
+}
+
+/// GET `path` on the public API; when that fails and an app token is
+/// provisioned, retry on the authenticated `/v1/app` mirror (the
+/// public API hides `public_api = false` measurements entirely).
+async fn get_path(path: &str) -> Result<Value, String> {
+    match get(&api_url(path)).await {
+        Ok(value) => Ok(value),
+        Err(public_error) => match app_token() {
+            Some(token) => get_inner(&api_url(&format!("app/{path}")), Some(token))
+                .await
+                .map_err(|_| public_error),
+            None => Err(public_error),
+        },
+    }
+}
+
+async fn get_inner(url: &str, token: Option<&str>) -> Result<Value, String> {
+    let request = crate::public_http::client().get(url);
+    let request = match token {
+        Some(token) => request.bearer_auth(token),
+        None => request,
+    };
+    #[cfg(not(target_family = "wasm"))]
+    let request = request.timeout(std::time::Duration::from_secs(15));
     request
         .send()
         .await
@@ -87,170 +150,64 @@ async fn get(url: &str, api_key: Option<&str>) -> Result<Value, String> {
         .map_err(|e| e.to_string())
 }
 
-/// Full-access API base (requires a token).
-pub const FULL_API_BASE_URL: &str = "https://api.spinorama.org/v1";
-/// Demo API base (no token, 10 speakers).
-pub const DEMO_API_BASE_URL: &str = "https://api.spinorama.org/demo/v1";
-/// Explicit base-URL override (CI / headless / tests).
+pub const API_BASE_URL: &str = "https://api.spinorama.org/v1";
 pub const ENV_API_BASE_URL: &str = "SPINORAMA_API_BASE";
-/// Set to `1`/`true`/`demo` to default to the demo API.
-pub const ENV_USE_DEMO_API: &str = "SPINORAMA_USE_DEMO";
 
-/// True when the process (or wasm query string) requests the demo API.
-///
-/// Native: `SPINORAMA_USE_DEMO=1` (or `true`/`demo`), or a
-/// `SPINORAMA_API_BASE` containing `/demo/`.
-/// Wasm: `?demo=1` (or `?api=demo`) on the hosting page URL.
-pub fn demo_api_requested() -> bool {
-    if std::env::var(ENV_USE_DEMO_API)
-        .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true") || v.eq_ignore_ascii_case("demo"))
-    {
-        return true;
-    }
-    if let Ok(base) = std::env::var(ENV_API_BASE_URL)
-        && base.contains("/demo/")
-    {
-        return true;
-    }
-    #[cfg(target_family = "wasm")]
-    {
-        if gpui_miniapp::web_query_param("demo")
-            .as_deref()
-            .is_some_and(|v| {
-                v == "1" || v.eq_ignore_ascii_case("true") || v.eq_ignore_ascii_case("demo")
-            })
-        {
-            return true;
-        }
-        if gpui_miniapp::web_query_param("api")
-            .as_deref()
-            .is_some_and(|v| v.eq_ignore_ascii_case("demo"))
-        {
-            return true;
-        }
-    }
-    false
+#[cfg(not(target_family = "wasm"))]
+struct DevEndpoints {
+    api: reqwest::Url,
+    site: String,
 }
 
-/// Base URL for the selected API mode.
-///
-/// An explicit `SPINORAMA_API_BASE` always wins (native and tests);
-/// otherwise the demo flag selects between the demo (10 speakers, no
-/// token) and the full token-protected API. On wasm the base is the
-/// same-origin proxy, matching the production nginx locations.
-// The wasm branch reads the browser origin and can fail, so the
-// `Result` is only vacuous on native targets.
-#[allow(clippy::unnecessary_wraps)]
-pub fn api_base_url(use_demo: bool) -> Result<String, String> {
-    if let Ok(custom) = std::env::var(ENV_API_BASE_URL) {
-        let trimmed = custom.trim().trim_end_matches('/').to_string();
-        if !trimmed.is_empty() {
-            return Ok(trimmed);
-        }
+#[cfg(not(target_family = "wasm"))]
+static DEV_ENDPOINTS: std::sync::OnceLock<DevEndpoints> = std::sync::OnceLock::new();
+
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn set_dev_api_base(value: &str) -> Result<(), &'static str> {
+    const INVALID_URL: &str = "expected an HTTP(S) API base URL without a query or fragment";
+    let url = reqwest::Url::parse(value).map_err(|_| INVALID_URL)?;
+    if !matches!(url.scheme(), "http" | "https")
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return Err(INVALID_URL);
     }
-    if use_demo {
-        #[cfg(not(target_family = "wasm"))]
-        {
-            return Ok(DEMO_API_BASE_URL.to_string());
-        }
-        #[cfg(target_family = "wasm")]
-        {
-            // Same-origin proxy mirrors the upstream path; derive the
-            // suffix from the public constant so both stay in sync.
-            let suffix = DEMO_API_BASE_URL
-                .strip_prefix("https://api.spinorama.org/")
-                .unwrap_or("demo/v1");
-            return Ok(format!(
-                "{}/api/spinorama/{suffix}",
-                web_sys::window()
-                    .ok_or("Browser window unavailable")?
-                    .location()
-                    .origin()
-                    .map_err(|_| "Browser origin unavailable")?
-            ));
-        }
-    }
-    // The wasm branch reads the browser origin and can fail, so the
-    // `Result` is only vacuous on native targets.
+    let site = format!("{}/", url.origin().ascii_serialization());
+    DEV_ENDPOINTS
+        .set(DevEndpoints { api: url, site })
+        .map_err(|_| "specified more than once")
+}
+
+pub(crate) fn dev_site() -> Option<&'static str> {
     #[cfg(not(target_family = "wasm"))]
-    let base = FULL_API_BASE_URL.to_string();
+    return DEV_ENDPOINTS.get().map(|endpoints| endpoints.site.as_str());
     #[cfg(target_family = "wasm")]
-    let base = {
-        let suffix = FULL_API_BASE_URL
-            .strip_prefix("https://api.spinorama.org/")
-            .unwrap_or("v1");
-        format!(
-            "{}/api/spinorama/{suffix}",
-            web_sys::window()
-                .ok_or("Browser window unavailable")?
-                .location()
-                .origin()
-                .map_err(|_| "Browser origin unavailable")?
-        )
-    };
-    Ok(base)
+    None
 }
 
-// The wasm branch reads the browser origin and can fail, so the
-// `Result` is only vacuous on native targets.
-#[allow(clippy::unnecessary_wraps)]
-fn api_url(path: &str) -> Result<String, String> {
-    Ok(format!("{}/{path}", api_base_url(false)?))
+fn api_url(path: &str) -> String {
+    #[cfg(not(target_family = "wasm"))]
+    if let Some(endpoints) = DEV_ENDPOINTS.get() {
+        return format!("{}/{path}", endpoints.api.as_str().trim_end_matches('/'));
+    }
+    let base = std::env::var(ENV_API_BASE_URL).unwrap_or_default();
+    let base = base.trim().trim_end_matches('/');
+    let base = if base.is_empty() { API_BASE_URL } else { base };
+    format!("{base}/{path}")
 }
 
-fn api_url_for(path: &str, use_demo: bool) -> Result<String, String> {
-    Ok(format!("{}/{path}", api_base_url(use_demo)?))
-}
-
-pub async fn fetch_versions(
-    speaker: &str,
-    api_key: Option<&str>,
-    use_demo: bool,
-) -> Result<Vec<String>, String> {
-    let value = get(
-        &api_url_for(
-            &format!("speaker/{}/versions", urlencoding::encode(speaker)),
-            use_demo,
-        )?,
-        api_key,
-    )
+pub async fn fetch_versions(speaker: &str) -> Result<Vec<String>, String> {
+    let value = get_path(&format!(
+        "speaker/{}/versions",
+        urlencoding::encode(speaker)
+    ))
     .await?;
     serde_json::from_value(value).map_err(|e| e.to_string())
 }
 
-#[cfg_attr(
-    test,
-    allow(dead_code, reason = "live caller is gated out in unit tests")
-)]
-pub async fn fetch_available_speakers(
-    api_key: Option<&str>,
-    use_demo: bool,
-) -> Result<Vec<String>, String> {
-    let value = get(&api_url_for("speakers", use_demo)?, api_key).await?;
+pub async fn fetch_available_speakers() -> Result<Vec<String>, String> {
+    let value = get_path("speakers").await?;
     serde_json::from_value(value).map_err(|e| e.to_string())
-}
-
-/// Public (unauthenticated) PNG URL for a measurement.
-///
-/// Used in picture mode: the user sees the rendered result without any
-/// access to the underlying measurement data. The demo API serves JSON
-/// only, so requesting a demo PNG is an error — demo mode stays
-/// interactive instead of entering picture mode.
-pub fn measurement_image_url(
-    speaker: &str,
-    version: &str,
-    measurement: &str,
-    use_demo: bool,
-) -> Result<String, String> {
-    if use_demo {
-        return Err("The demo API serves JSON measurements only (no PNG pictures)".into());
-    }
-    api_url(&format!(
-        "speaker/{}/version/{}/measurements/{}?measurement_format=png",
-        urlencoding::encode(speaker),
-        urlencoding::encode(version),
-        urlencoding::encode(measurement)
-    ))
 }
 
 fn normalize(mut value: Value) -> Result<Value, String> {
@@ -273,29 +230,75 @@ pub async fn fetch_measurement_plot_data(
     speaker: &str,
     version: &str,
     measurement: &str,
-    api_key: Option<&str>,
-    use_demo: bool,
 ) -> Result<Value, String> {
-    // The encrypted pack (when installed) is the primary source;
-    // it holds every displayable measurement inside the app.
-    if let Some(packed) =
-        crate::pack::measurement_from_pack(speaker, version, measurement, api_key, use_demo).await
-    {
-        return packed;
+    let path = format!(
+        "speaker/{}/version/{}/measurements/{}",
+        urlencoding::encode(speaker),
+        urlencoding::encode(version),
+        urlencoding::encode(measurement)
+    );
+    normalize(get_path(&path).await?)
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct SpeakerPlots<'a> {
+    pub(crate) speaker: &'a str,
+    pub(crate) version: &'a str,
+    pub(crate) online: bool,
+}
+
+impl SpeakerPlots<'_> {
+    pub(crate) async fn measurement(self, measurement: &str) -> Result<Value, String> {
+        if !self.online {
+            return Err("Connect to load interactive measurements.".into());
+        }
+        fetch_measurement_plot_data(self.speaker, self.version, measurement).await
     }
-    let url = api_url_for(
-        &format!(
-            "speaker/{}/version/{}/measurements/{}?measurement_format=json",
-            urlencoding::encode(speaker),
-            urlencoding::encode(version),
-            urlencoding::encode(measurement)
-        ),
-        use_demo,
-    )?;
-    normalize(get(&url, api_key).await?)
+
+    pub(crate) async fn contour(self, measurement: &str) -> Result<ContourPlotData, String> {
+        contour(&self.measurement(measurement).await?)
+    }
+
+    pub(crate) async fn directivity(self, plane: DirectivityPlane) -> Result<AngularPlot, String> {
+        let measurement = match plane {
+            DirectivityPlane::Horizontal => "SPL Horizontal",
+            DirectivityPlane::Vertical => "SPL Vertical",
+        };
+        directivity(&self.measurement(measurement).await?)
+    }
+}
+
+pub(crate) async fn fetch_headphone_plot(
+    graph: &crate::headphones::HeadphoneGraph,
+) -> Result<crate::types::PlotData, String> {
+    use urlencoding::encode;
+    let measurement = graph.view.graph_name(graph.deviation);
+    let mut path = format!(
+        "headphone/{}/version/{}/measurements/{}",
+        encode(&graph.name),
+        encode(&graph.version),
+        encode(measurement),
+    );
+    if let Some(eq) = graph.view.eq_key() {
+        path.push_str(&format!("?eq={eq}"));
+    }
+    let payload = normalize(get_path(&path).await?)?;
+    let plot = parse_plot(&payload)?;
+    if plot.traces.iter().all(|trace| trace.x.is_empty()) {
+        return Err("This headphone figure contains no curves.".into());
+    }
+    Ok(plot)
 }
 
 fn numbers(value: &Value) -> Result<Vec<f64>, String> {
+    let values = decode_numbers(value)?;
+    if values.iter().any(|v| !v.is_finite()) {
+        return Err("Non-finite measurement sample".into());
+    }
+    Ok(values)
+}
+
+fn decode_numbers(value: &Value) -> Result<Vec<f64>, String> {
     let values = if let Some(array) = value.as_array() {
         array
             .iter()
@@ -345,9 +348,6 @@ fn numbers(value: &Value) -> Result<Vec<f64>, String> {
             })
             .collect()
     };
-    if values.iter().any(|v| !v.is_finite()) {
-        return Err("Non-finite measurement sample".into());
-    }
     Ok(values)
 }
 
@@ -367,7 +367,11 @@ fn line_numbers(value: &Value) -> Result<Vec<f64>, String> {
             })
             .collect()
     } else {
-        numbers(value)
+        let values = decode_numbers(value)?;
+        if values.iter().any(|v| v.is_infinite()) {
+            return Err("Infinite measurement sample".into());
+        }
+        Ok(values)
     }
 }
 
@@ -388,9 +392,12 @@ pub fn plotly_symbol(name: &str) -> Option<d3rs::shape::SymbolType> {
     }
 }
 
-fn curve(trace: &Value) -> Result<Curve, String> {
+fn curve(
+    trace: &Value,
+    decode_spl: fn(&Value) -> Result<Vec<f64>, String>,
+) -> Result<Curve, String> {
     let freq = numbers(&trace["x"])?;
-    let spl = numbers(&trace["y"])?;
+    let spl = decode_spl(&trace["y"])?;
     if freq.len() < 2
         || freq.len() != spl.len()
         || freq.iter().any(|f| *f <= 0.0)
@@ -424,7 +431,13 @@ pub fn extract_cea2034_curves_original(
             .iter()
             .find(|t| t["name"].as_str() == Some(name))
             .ok_or_else(|| format!("Missing {name} curve"))?;
-        curves.insert(name.to_string(), curve(trace)?);
+        curves.insert(name.to_string(), curve(trace, line_numbers)?);
+    }
+    if !curves
+        .values()
+        .any(|curve| curve.spl.iter().any(|sample| sample.is_finite()))
+    {
+        return Err("No CEA2034 samples available".into());
     }
     let lw = &curves["Listening Window"];
     let er = &curves["Early Reflections"];
@@ -455,12 +468,23 @@ pub fn extract_cea2034_curves_original(
     Ok(curves)
 }
 
-fn directivity(plot: &Value) -> Result<Vec<DirectivityCurve>, String> {
+fn directivity(plot: &Value) -> Result<AngularPlot, String> {
     let traces = plot["data"]
         .as_array()
         .ok_or("Missing directivity traces")?;
     let mut curves = Vec::new();
+    let mut unmeasured = Vec::new();
     for trace in traces {
+        if trace["name"] == "N/A"
+            && trace["mode"] == "none"
+            && trace["fill"] == "toself"
+            && trace["visible"] != false
+            && trace["visible"] != "legendonly"
+            && let (Ok(x), Ok(y)) = (line_numbers(&trace["x"]), line_numbers(&trace["y"]))
+            && let Some(band) = crate::types::trace::unmeasured_rectangle(&x, &y)
+        {
+            unmeasured.push(band);
+        }
         let name = trace["name"]
             .as_str()
             .unwrap_or("")
@@ -473,7 +497,7 @@ fn directivity(plot: &Value) -> Result<Vec<DirectivityCurve>, String> {
                 .find_map(|s| s.parse::<f64>().ok())
         };
         if let Some(angle) = angle {
-            let response = curve(trace)?;
+            let response = curve(trace, numbers)?;
             curves.push(DirectivityCurve {
                 angle,
                 freq: response.freq,
@@ -485,24 +509,27 @@ fn directivity(plot: &Value) -> Result<Vec<DirectivityCurve>, String> {
     if curves.is_empty() {
         return Err("No angular measurements available".into());
     }
-    Ok(curves)
+    Ok(AngularPlot { curves, unmeasured })
 }
 
 pub async fn fetch_directivity_data(
     speaker: &str,
     version: &str,
-    api_key: Option<&str>,
-    use_demo: bool,
 ) -> Result<DirectivityData, String> {
-    let horizontal = directivity(
-        &fetch_measurement_plot_data(speaker, version, "SPL Horizontal", api_key, use_demo).await?,
-    )?;
-    let vertical = directivity(
-        &fetch_measurement_plot_data(speaker, version, "SPL Vertical", api_key, use_demo).await?,
-    )?;
+    let request = SpeakerPlots {
+        speaker,
+        version,
+        online: true,
+    };
     Ok(DirectivityData {
-        horizontal,
-        vertical,
+        horizontal: request
+            .directivity(DirectivityPlane::Horizontal)
+            .await?
+            .curves,
+        vertical: request
+            .directivity(DirectivityPlane::Vertical)
+            .await?
+            .curves,
     })
 }
 
@@ -513,17 +540,39 @@ fn contour(plot: &Value) -> Result<ContourPlotData, String> {
         .ok_or("No contour measurement")?;
     let freq = numbers(&trace["x"])?;
     let angles = numbers(&trace["y"])?;
-    let spl = if let Some(rows) = trace["z"].as_array() {
+    let is_monotonic = |axis: &[f64]| {
+        axis.windows(2).all(|pair| pair[0] < pair[1])
+            || axis.windows(2).all(|pair| pair[0] > pair[1])
+    };
+    if freq.len() < 2
+        || angles.len() < 2
+        || freq.iter().any(|&f| f <= 0.0)
+        || !is_monotonic(&freq)
+        || !is_monotonic(&angles)
+    {
+        return Err("Contour axes must be ordered and frequencies must be positive".into());
+    }
+    let spl = if let Some(rows) = trace["z"].as_array()
+        && rows
+            .first()
+            .is_some_and(|row| row.is_array() || row.is_object())
+    {
         rows.iter()
-            .map(numbers)
+            .map(|row| {
+                let row = line_numbers(row)?;
+                if row.len() != freq.len() {
+                    return Err("Contour row width does not match its frequency axis".into());
+                }
+                Ok::<_, String>(row)
+            })
             .collect::<Result<Vec<_>, _>>()?
             .into_iter()
             .flatten()
             .collect()
     } else {
-        numbers(&trace["z"])?
+        line_numbers(&trace["z"])?
     };
-    if freq.len() < 2 || angles.len() < 2 || spl.len() != freq.len() * angles.len() {
+    if spl.len() != freq.len() * angles.len() {
         return Err("Contour grid dimensions do not match".into());
     }
     Ok(ContourPlotData {
@@ -536,7 +585,7 @@ fn contour(plot: &Value) -> Result<ContourPlotData, String> {
 }
 
 /// Parse contour data from an already-fetched Plotly measurement payload.
-#[cfg(all(target_os = "macos", feature = "capture-bench"))]
+#[cfg(any(test, all(target_os = "macos", feature = "capture-bench")))]
 pub fn contour_plot_data(plot: &Value) -> Result<ContourPlotData, String> {
     contour(plot)
 }
@@ -545,15 +594,13 @@ pub async fn fetch_contour_data(
     speaker: &str,
     version: &str,
     plane: &str,
-    api_key: Option<&str>,
-    use_demo: bool,
 ) -> Result<ContourPlotData, String> {
     let measurement = if plane == "horizontal" {
         "SPL Horizontal Contour"
     } else {
         "SPL Vertical Contour"
     };
-    fetch_contour_measurement(speaker, version, measurement, api_key, use_demo).await
+    fetch_contour_measurement(speaker, version, measurement).await
 }
 
 /// Fetches a named contour measurement (incl. Normalized variants).
@@ -561,10 +608,14 @@ pub async fn fetch_contour_measurement(
     speaker: &str,
     version: &str,
     measurement: &str,
-    api_key: Option<&str>,
-    use_demo: bool,
 ) -> Result<ContourPlotData, String> {
-    contour(&fetch_measurement_plot_data(speaker, version, measurement, api_key, use_demo).await?)
+    SpeakerPlots {
+        speaker,
+        version,
+        online: true,
+    }
+    .contour(measurement)
+    .await
 }
 
 fn string_values(value: &Value) -> Vec<String> {
@@ -724,6 +775,7 @@ pub fn parse_plot(plot: &Value) -> Result<crate::types::PlotData, String> {
                 .replace("<br>", " ")
                 .replace("<br/>", " ");
             let xref = item.get("xref").and_then(Value::as_str).unwrap_or("");
+            let yref = item.get("yref").and_then(Value::as_str).unwrap_or("");
             let (x, y) = (
                 item.get("x").and_then(Value::as_f64).unwrap_or(0.0),
                 item.get("y").and_then(Value::as_f64).unwrap_or(0.0),
@@ -755,7 +807,10 @@ pub fn parse_plot(plot: &Value) -> Result<crate::types::PlotData, String> {
                     y,
                     label,
                     color,
-                    secondary_axis: item.get("yref").and_then(Value::as_str) == Some("y2"),
+                    secondary_axis: yref == "y2",
+                    figure_relative: [xref, yref]
+                        .into_iter()
+                        .any(|reference| reference == "paper" || reference.ends_with(" domain")),
                 });
             }
         }
@@ -779,6 +834,7 @@ pub fn parse_plot(plot: &Value) -> Result<crate::types::PlotData, String> {
                 text,
                 x,
                 y,
+                figure_relative: true,
                 ..Default::default()
             }),
         }
@@ -897,11 +953,56 @@ pub fn parse_plot(plot: &Value) -> Result<crate::types::PlotData, String> {
                 generic.kind = crate::types::TraceKind::Scatter;
                 generic.x = line_numbers(&trace["x"]).unwrap_or_default();
                 generic.y = line_numbers(&trace["y"]).unwrap_or_default();
+                if generic.secondary_axis && generic.is_phase() {
+                    generic.phase = trace
+                        .pointer("/meta/spinorama_phase")
+                        .and_then(parse_phase_samples)
+                        .map(Arc::new);
+                }
             }
         }
         out.traces.push(generic);
     }
+    if out
+        .traces
+        .iter()
+        .any(|trace| trace.secondary_axis && trace.is_phase())
+    {
+        let axis = out.layout.y_axis2.get_or_insert_default();
+        if axis.title.is_empty() {
+            axis.title = "Phase (deg)".into();
+        }
+    }
     Ok(out)
+}
+
+fn parse_phase_samples(value: &Value) -> Option<crate::types::trace::PhaseSamples> {
+    let frequency = numbers(value.get("freq")?).ok()?;
+    let measured = line_numbers(value.get("measured")?).ok()?;
+    let corrected = line_numbers(value.get("corrected")?).ok()?;
+    if frequency.len() != measured.len()
+        || frequency.len() != corrected.len()
+        || frequency.first().is_none_or(|first| *first <= 0.0)
+        || !frequency.windows(2).all(|pair| pair[0] < pair[1])
+        || measured
+            .iter()
+            .filter(|sample| sample.is_finite())
+            .nth(1)
+            .is_none()
+        || corrected
+            .iter()
+            .filter(|sample| sample.is_finite())
+            .nth(1)
+            .is_none()
+    {
+        return None;
+    }
+    Some(crate::types::trace::PhaseSamples {
+        frequency,
+        measured,
+        corrected,
+        delay_seconds: value.get("delay_seconds").and_then(Value::as_f64),
+    })
 }
 
 fn d3rs_color_from_hex(hex: u32) -> d3rs::color::D3Color {
@@ -925,6 +1026,85 @@ mod tests {
     }
 
     #[test]
+    fn phase_options_keep_wrap_crossings_out_of_cursor_interpolation() {
+        use crate::types::trace::PhaseControls;
+        use crate::types::{GraphDisplayOptions, apply_display_options};
+
+        let mut payload = json!({"data": [{
+            "name": "Phase (deg)", "x": [100, 200, 300, 400, 500],
+            "y": [-100, -100, null, -100, -100], "yaxis": "y2",
+            "meta": {"spinorama_phase": {
+                "freq": [100, 200, 300, 400, 500],
+                "measured": [-172, -244, null, -388, -460],
+                "corrected": [-100, -100, null, -100, -100],
+                "delay_seconds": 0.002
+            }}
+        }], "layout": {"yaxis2": {
+            "range": [-180, 360], "title": {"text": "Phase (deg; 2.00 ms delay removed)"}
+        }}});
+        let plot = parse_plot(&payload).unwrap();
+        let phase = PhaseControls::for_plots([&plot]);
+        assert!(phase.show && phase.wrap && phase.remove_delay);
+        let options = GraphDisplayOptions::default();
+        let corrected = apply_display_options(&plot, &options);
+        assert_eq!(
+            corrected.traces[0].sample_at(200.0, true),
+            Some((-100.0, true))
+        );
+        let measured = GraphDisplayOptions {
+            phase_remove_delay: false,
+            ..options
+        };
+        let wrapped = apply_display_options(&plot, &measured);
+        assert_eq!(
+            wrapped.traces[0].sample_at(100.0, true),
+            Some((-172.0, true))
+        );
+        assert_eq!(
+            wrapped.traces[0].sample_at(200.0, true),
+            Some((116.0, true))
+        );
+        assert_eq!(wrapped.traces[0].sample_at(150.0, true), None);
+        assert_eq!(wrapped.traces[0].sample_at(350.0, true), None);
+        let unwrapped = apply_display_options(
+            &plot,
+            &GraphDisplayOptions {
+                phase_wrap: false,
+                ..measured
+            },
+        );
+        assert_eq!(
+            unwrapped.traces[0].sample_at(200.0, true),
+            Some((-244.0, true))
+        );
+        assert_eq!(
+            unwrapped.traces[0].sample_at(500.0, true),
+            Some((-460.0, true))
+        );
+        assert!(unwrapped.traces[0].sample_at(150.0, true).is_some());
+        let axis = unwrapped.layout.y_axis2.unwrap();
+        assert_eq!(axis.range, None);
+        assert_eq!(axis.title, "Phase (deg)");
+        assert_eq!(plot.traces[0].sample_at(200.0, true), Some((-100.0, true)));
+
+        payload["data"][0]["meta"]["spinorama_phase"]["delay_seconds"] = Value::Null;
+        let no_delay = parse_plot(&payload).unwrap();
+        let phase = PhaseControls::for_plots([&no_delay]);
+        assert!(phase.wrap && !phase.remove_delay);
+
+        payload["data"][0]["meta"] = Value::Null;
+        payload["layout"] = Value::Null;
+        let legacy = parse_plot(&payload).unwrap();
+        let phase = PhaseControls::for_plots([&plot, &legacy]);
+        assert!(phase.show && !phase.wrap && !phase.remove_delay);
+        assert_eq!(legacy.layout.y_axis2.as_ref().unwrap().title, "Phase (deg)");
+        assert_eq!(
+            apply_display_options(&legacy, &measured).traces[0].sample_at(200.0, true),
+            Some((-100.0, true))
+        );
+    }
+
+    #[test]
     fn real_api_fixture_preserves_samples_and_energy_weighted_pir() {
         let plot: Value =
             serde_json::from_str(include_str!("../tests/fixtures/kef-r3-asr-cea2034.json"))
@@ -945,31 +1125,74 @@ mod tests {
     }
 
     #[test]
+    fn cea2034_keeps_missing_samples_in_the_response_and_predicted_in_room_curves() {
+        let traces = [
+            "On Axis",
+            "Listening Window",
+            "Early Reflections",
+            "Sound Power",
+            "Early Reflections DI",
+            "Sound Power DI",
+        ]
+        .map(|name| {
+            let spl = if name == "Sound Power" {
+                json!([70, null, 80])
+            } else {
+                json!([70, 75, 80])
+            };
+            json!({"name": name, "x": [100, 1000, 10000], "y": spl})
+        });
+        let mut plot = json!({"data": traces});
+        let curves = extract_cea2034_curves_original(&plot, "CEA2034").unwrap();
+        let sound_power = &curves["Sound Power"];
+        let in_room = &curves["Estimated In-Room Response"];
+        assert_eq!(
+            sound_power.freq.as_slice().unwrap(),
+            &[100.0, 1000.0, 10000.0]
+        );
+        for curve in [sound_power, in_room] {
+            assert!((curve.spl[0] - 70.0).abs() < 1e-10);
+            assert!(curve.spl[1].is_nan());
+            assert!((curve.spl[2] - 80.0).abs() < 1e-10);
+        }
+        assert_eq!(curves["On Axis"].spl[1], 75.0);
+
+        for trace in plot["data"].as_array_mut().unwrap() {
+            trace["y"] = json!([null, null, null]);
+        }
+        assert!(extract_cea2034_curves_original(&plot, "CEA2034").is_err());
+    }
+
+    #[test]
     fn api_wrappers_and_plain_angular_arrays_are_supported() {
         let plot = json!({"data": [
             {"name": "10°", "x": [100, 1000], "y": [1, 2]},
             {"name": "−10°", "x": [100, 1000], "y": [3, 4]},
-            {"name": "ON", "x": [100, 1000], "y": [5, 6]}
+            {"name": "ON", "x": [100, 1000], "y": [5, 6]},
+            {"name":"N/A", "mode":"none", "fill":"toself",
+             "x":[20,125,125,20], "y":[-45,-45,5,5]}
         ]});
         for wrapped in [
             plot.clone(),
             json!(plot.to_string()),
             json!([plot.to_string()]),
         ] {
-            let curves = directivity(&normalize(wrapped).unwrap()).unwrap();
+            let plot = directivity(&normalize(wrapped).unwrap()).unwrap();
+            let curves = plot.curves;
             assert_eq!(
                 curves.iter().map(|c| c.angle).collect::<Vec<_>>(),
                 [-10.0, 0.0, 10.0]
             );
             assert_eq!(curves[1].spl[1], 6.0);
+            assert_eq!(plot.unmeasured, [(20.0, 125.0)]);
         }
     }
 
     #[test]
     fn malformed_grids_and_truncated_typed_arrays_are_rejected() {
         numbers(&json!({"dtype": "f8", "bdata": "AA=="})).unwrap_err();
-        curve(&json!({"x": [100, 10], "y": [1, 2]})).unwrap_err();
-        curve(&json!({"x": [100, 1000], "y": [1]})).unwrap_err();
+        curve(&json!({"x": [100, 10], "y": [1, 2]}), line_numbers).unwrap_err();
+        curve(&json!({"x": [100, 1000], "y": [1]}), line_numbers).unwrap_err();
         contour(&json!({"data": [{"x": [100, 1000], "y": [-10, 10], "z": [[1, 2]]}]})).unwrap_err();
     }
 
@@ -984,13 +1207,13 @@ mod tests {
 
     #[cfg(not(target_family = "wasm"))]
     #[test]
-    fn bearer_header_is_sent_only_with_a_key() {
+    fn requests_are_anonymous() {
         use std::io::{BufRead, BufReader, Write};
         use std::sync::mpsc;
         let listener = match std::net::TcpListener::bind("127.0.0.1:0") {
             Ok(listener) => listener,
             Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
-                eprintln!("skipping bearer-header socket test: local bind is not permitted");
+                eprintln!("skipping local API socket test: local bind is not permitted");
                 return;
             }
             Err(error) => panic!("bind: {error}"),
@@ -998,42 +1221,30 @@ mod tests {
         let addr = listener.local_addr().expect("addr");
         let (tx, rx) = mpsc::channel::<Vec<String>>();
         std::thread::spawn(move || {
-            for _ in 0..2 {
-                let (mut stream, _) = listener.accept().expect("accept");
-                let mut reader = BufReader::new(stream.try_clone().expect("clone stream"));
-                let mut headers = Vec::new();
-                loop {
-                    let mut line = String::new();
-                    reader.read_line(&mut line).expect("read line");
-                    if line == "\r\n" || line.is_empty() {
-                        break;
-                    }
-                    headers.push(line.trim().to_string());
+            let (mut stream, _) = listener.accept().expect("accept");
+            let mut reader = BufReader::new(stream.try_clone().expect("clone stream"));
+            let mut headers = Vec::new();
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).expect("read line");
+                if line == "\r\n" || line.is_empty() {
+                    break;
                 }
-                tx.send(headers).expect("send headers");
-                let body = "{}";
-                write!(
+                headers.push(line.trim().to_string());
+            }
+            tx.send(headers).expect("send headers");
+            let body = "{}";
+            write!(
                     stream,
                     "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
                     body.len(),
                     body
                 )
                 .expect("write response");
-            }
         });
         let runtime = tokio::runtime::Runtime::new().expect("tokio runtime");
         let url = format!("http://{addr}/v1/speakers");
-        runtime.block_on(async {
-            get(&url, Some("secret-key-1")).await.expect("authed get");
-            get(&url, None).await.expect("anon get");
-        });
-        let authed = rx.recv().expect("authed headers");
-        assert!(
-            authed
-                .iter()
-                .any(|h| h.eq_ignore_ascii_case("authorization: Bearer secret-key-1")),
-            "missing Bearer header in {authed:?}"
-        );
+        runtime.block_on(get(&url)).expect("anonymous request");
         let anon = rx.recv().expect("anon headers");
         assert!(
             !anon
@@ -1074,8 +1285,6 @@ mod tests {
         );
         assert_eq!(data.layout.annotations[0].text, "note");
         assert!(data.layout.x_axis.log);
-        assert!(is_auth_error("HTTP status client error (401 Unauthorized)"));
-        assert!(!is_auth_error("HTTP status client error (404 Not Found)"));
     }
 
     #[test]
@@ -1100,15 +1309,18 @@ mod tests {
             "layout": {"xaxis":{"type":"log"}, "annotations":[
                 {"text":"0.94 db/oct sm 0.74", "x":4.0, "y":8.0, "xref":"x", "yref":"y2",
                     "ax":3.5, "ay":12.0, "axref":"x", "font":{"color":"#000000"}},
-                {"text":"hidden", "x":3.0, "y":1.0, "visible":false}
+                {"text":"hidden", "x":3.0, "y":1.0, "visible":false},
+                {"text":"Figure note", "x":0.5, "y":1.0, "xref":"paper", "yref":"y domain"}
             ]}
         });
         let plot = parse_plot(&value).unwrap();
         assert!(!plot.traces[0].show_legend);
-        assert_eq!(plot.layout.annotations.len(), 1);
+        assert_eq!(plot.layout.annotations.len(), 2);
         let annotation = &plot.layout.annotations[0];
         assert_eq!(annotation.x, 10000.0);
         assert!(annotation.secondary_axis);
+        assert!(!annotation.figure_relative);
+        assert!(plot.layout.annotations[1].figure_relative);
         let (x, y) = annotation.label.unwrap();
         assert!((x - 10f64.powf(3.5)).abs() < 1e-9);
         assert_eq!(y, 12.0);
@@ -1116,9 +1328,8 @@ mod tests {
     }
 
     #[test]
-    fn spinorama_surface_colors_match_contour_colors() {
+    fn surface_colors_match_contour_colors() {
         let colormap = crate::types::Colormap::Spinorama;
-        let contour = colormap.color_scale();
         let surface = colormap.surface_colormap();
         let stops = [
             0x0000a8, 0x0000c8, 0x004aff, 0x0098ff, 0x4affa1, 0xa1ff4a, 0xffff00, 0xea9f00,
@@ -1131,14 +1342,37 @@ mod tests {
             assert!((g - expected.g).abs() < 1e-6);
             assert!((b - expected.b).abs() < 1e-6);
         }
-        // Check interpolation and clamping as well as the palette stops.
-        for sample in -10..=110 {
-            let t = f64::from(sample) / 100.0;
-            let expected = contour(t);
-            let (r, g, b) = surface.color_at(t as f32);
-            assert!((r - expected.r).abs() < 1e-6);
-            assert!((g - expected.g).abs() < 1e-6);
-            assert!((b - expected.b).abs() < 1e-6);
+        use crate::types::Colormap;
+        let rgb8 = |color: d3rs::color::D3Color| {
+            [color.r, color.g, color.b].map(|channel| (channel * 255.0).round() as u8)
+        };
+        for (palette, low, high) in [
+            (Colormap::Spinorama, 0x0000a8, 0xfd0e0d),
+            (Colormap::Viridis, 0x440154, 0xfde725),
+            (Colormap::Plasma, 0x0d0887, 0xf0f921),
+            (Colormap::Magma, 0x000004, 0xfcfdbf),
+            (Colormap::Inferno, 0x000004, 0xfcffa4),
+            (Colormap::Heat, 0x0571b0, 0xca0020),
+            (Colormap::Coolwarm, 0x3b4cc0, 0xb40426),
+        ] {
+            let contour = palette.color_scale();
+            let surface = palette.surface_colormap();
+            assert_eq!(
+                rgb8(contour(0.0)),
+                rgb8(d3rs::color::D3Color::from_hex(low))
+            );
+            assert_eq!(
+                rgb8(contour(1.0)),
+                rgb8(d3rs::color::D3Color::from_hex(high))
+            );
+            for sample in -10..=110 {
+                let t = f64::from(sample) / 100.0;
+                let expected = contour(t);
+                let (r, g, b) = surface.color_at(t as f32);
+                assert!((r - expected.r).abs() < 1e-6, "{palette:?} at {t}");
+                assert!((g - expected.g).abs() < 1e-6, "{palette:?} at {t}");
+                assert!((b - expected.b).abs() < 1e-6, "{palette:?} at {t}");
+            }
         }
     }
 

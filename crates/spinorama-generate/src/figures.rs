@@ -918,25 +918,25 @@ pub fn spin_figures(
         "SPL Horizontal Contour",
         title("SPL Horizontal Contour"),
         &data.horizontal,
-        false,
+        ContourProjection::Map,
     );
     let contour_v = contour_figure(
         "SPL Vertical Contour",
         title("SPL Vertical Contour"),
         &data.vertical,
-        false,
+        ContourProjection::Map,
     );
     let contour_hn = contour_figure(
         "SPL Horizontal Contour Normalized",
         title("SPL Horizontal Contour Normalized"),
         &data.horizontal_normalized,
-        false,
+        ContourProjection::Map,
     );
     let contour_vn = contour_figure(
         "SPL Vertical Contour Normalized",
         title("SPL Vertical Contour Normalized"),
         &data.vertical_normalized,
-        false,
+        ContourProjection::Map,
     );
     if let Some(contour) = &contour_hn
         && let Some(figure) = directivity_figure(
@@ -964,25 +964,25 @@ pub fn spin_figures(
         "SPL Horizontal Contour 3D",
         title("SPL Horizontal Contour 3D"),
         &data.horizontal,
-        true,
+        ContourProjection::Surface,
     ));
     figures.extend(contour_figure(
         "SPL Vertical Contour 3D",
         title("SPL Vertical Contour 3D"),
         &data.vertical,
-        true,
+        ContourProjection::Surface,
     ));
     figures.extend(contour_figure(
         "SPL Horizontal Contour Normalized 3D",
         title("SPL Horizontal Contour Normalized 3D"),
         &data.horizontal_normalized,
-        true,
+        ContourProjection::Surface,
     ));
     figures.extend(contour_figure(
         "SPL Vertical Contour Normalized 3D",
         title("SPL Vertical Contour Normalized 3D"),
         &data.vertical_normalized,
-        true,
+        ContourProjection::Surface,
     ));
     // Globe (sphere) views reuse the 2D contour grid; the renderer
     // wraps it on a sphere. Without these payloads the catalog's Globe
@@ -991,25 +991,25 @@ pub fn spin_figures(
         "SPL Horizontal Globe",
         title("SPL Horizontal Globe"),
         &data.horizontal,
-        false,
+        ContourProjection::Globe,
     ));
     figures.extend(contour_figure(
         "SPL Vertical Globe",
         title("SPL Vertical Globe"),
         &data.vertical,
-        false,
+        ContourProjection::Globe,
     ));
     figures.extend(contour_figure(
         "SPL Horizontal Globe Normalized",
         title("SPL Horizontal Globe Normalized"),
         &data.horizontal_normalized,
-        false,
+        ContourProjection::Globe,
     ));
     figures.extend(contour_figure(
         "SPL Vertical Globe Normalized",
         title("SPL Vertical Globe Normalized"),
         &data.vertical_normalized,
-        false,
+        ContourProjection::Globe,
     ));
     figures.push(radar_figure(
         "SPL Horizontal Radar",
@@ -1060,7 +1060,19 @@ fn contour_rows(plane: &SplPlane) -> Vec<(f64, Vec<f64>)> {
     rows
 }
 
-fn contour_figure(name: &str, title: String, plane: &SplPlane, surface: bool) -> Option<Figure> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ContourProjection {
+    Map,
+    Surface,
+    Globe,
+}
+
+fn contour_figure(
+    name: &str,
+    title: String,
+    plane: &SplPlane,
+    projection: ContourProjection,
+) -> Option<Figure> {
     let rows = contour_rows(plane);
     if rows.len() < 2 {
         // A contour needs at least two angles; single-angle planes
@@ -1076,6 +1088,7 @@ fn contour_figure(name: &str, title: String, plane: &SplPlane, surface: bool) ->
         .map(|(index, _)| index)
         .collect();
     let freq: Vec<f64> = indices.iter().map(|index| plane.freq[*index]).collect();
+    let surface = projection == ContourProjection::Surface;
     let (z, surface_color) = if surface {
         let db_max = plane
             .column("On Axis")
@@ -1105,7 +1118,15 @@ fn contour_figure(name: &str, title: String, plane: &SplPlane, surface: bool) ->
             .map(|(_, values)| {
                 indices
                     .iter()
-                    .map(|index| values[*index].clamp(-30.0, 3.0))
+                    .map(|index| {
+                        let value = values[*index];
+                        if projection == ContourProjection::Globe {
+                            // The renderer clips the color scale. The probe needs the full level.
+                            value
+                        } else {
+                            value.clamp(-30.0, 3.0)
+                        }
+                    })
                     .collect()
             })
             .collect();
@@ -1380,14 +1401,10 @@ fn onaxis_phase(plane: &SplPlane, valid_range: (f64, f64)) -> Option<(Trace, Sec
 
 fn group_delay_figure(title: String, freq: &[f64], phase_deg: &[f64]) -> Option<Figure> {
     let group_delay = group_delay_ms(freq, phase_deg);
-    if group_delay
+    group_delay
         .iter()
         .filter(|value| value.is_finite())
-        .nth(1)
-        .is_none()
-    {
-        return None;
-    }
+        .nth(1)?;
     let mut figure = Figure::scatter(
         "Group Delay",
         title,

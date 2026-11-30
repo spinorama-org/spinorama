@@ -813,6 +813,17 @@ pub fn place_annotations(
             hidden_count: usize,
         }
 
+        struct Placement {
+            center: Point,
+            rect: Rect,
+            base_score: f64,
+            curve_score: f64,
+            leader_score: f64,
+            grid_score: f64,
+            clears_all_traces: bool,
+            clears_own_trace: bool,
+        }
+
         let mut states = vec![SearchState {
             occupied: Vec::new(),
             arrows: Vec::new(),
@@ -873,40 +884,74 @@ pub fn place_annotations(
                     .get(&request.yref)
                     .unwrap_or(&all_segment_index)
             };
+            let grid_y = grid_y.get(&request.yref).map(Vec::as_slice).unwrap_or(&[]);
+            // Trace and grid checks depend on the candidate alone. Recovery
+            // states only add collisions with placed labels and their leaders.
+            let placements: Vec<Placement> = request_candidates
+                .into_iter()
+                .filter_map(|(center, rank)| {
+                    let rect = rect_from_center(center, size);
+                    let distance = (center.0 - anchor.0).hypot(center.1 - anchor.1);
+                    // Recovery can use long leaders to avoid hiding a label.
+                    if distance <= MIN_LEADER_LENGTH
+                        || !has_acceptable_leader_geometry(anchor, center)
+                        || rect.0 < plot.0
+                        || rect.2 > plot.2
+                        || rect.1 < plot.1
+                        || rect.3 > plot.3
+                        || reserved
+                            .iter()
+                            .any(|other| rect_overlap(rect, *other) > 0.0)
+                    {
+                        return None;
+                    }
+                    let clears_all_traces =
+                        !leader_crosses_indexed_trace(anchor, center, &all_segment_index);
+                    let clears_own_trace = !leader_crosses_trace(anchor, center, own);
+                    if !clears_all_traces && !clears_own_trace {
+                        return None;
+                    }
+                    let curve_score = curve_penalty(rect, curve_points, curve_index)?;
+                    Some(Placement {
+                        center,
+                        rect,
+                        base_score: distance
+                            + rank as f64 * 2.0
+                            + leader_geometry_penalty(anchor, center)
+                            + direction_penalty(&request.direction, anchor, center).min(250.0),
+                        curve_score,
+                        leader_score: leader_indexed_curve_penalty(
+                            anchor,
+                            center,
+                            &all_segment_index,
+                        ),
+                        grid_score: grid_alignment_penalty(rect, &grid_x, grid_y),
+                        clears_all_traces,
+                        clears_own_trace,
+                    })
+                })
+                .collect();
             let mut next_states = Vec::new();
 
             for state in &states {
                 let mut choices = Vec::new();
                 for global in [true, false] {
                     let mut phase = Vec::new();
-                    for (center, rank) in &request_candidates {
-                        let rect = rect_from_center(*center, size);
-                        let distance = (center.0 - anchor.0).hypot(center.1 - anchor.1);
-                        // The greedy pass enforces the preferred 260-pixel
-                        // leader limit. Recovery owns the former JavaScript
-                        // fallback policy, so it may use any in-frame candidate
-                        // rather than hiding a label and solving everything a
-                        // second time in JavaScript.
-                        if distance <= MIN_LEADER_LENGTH
-                            || !has_acceptable_leader_geometry(anchor, *center)
-                            || rect.0 < plot.0
-                            || rect.2 > plot.2
-                            || rect.1 < plot.1
-                            || rect.3 > plot.3
+                    for placement in &placements {
+                        let Placement { center, rect, .. } = *placement;
+                        if (global && !placement.clears_all_traces)
+                            || (!global && !placement.clears_own_trace)
                             || state
                                 .occupied
-                                .iter()
-                                .any(|other| rect_overlap(rect, *other) > 0.0)
-                            || reserved
                                 .iter()
                                 .any(|other| rect_overlap(rect, *other) > 0.0)
                             || state
                                 .arrows
                                 .iter()
-                                .any(|arrow| segments_intersect(anchor, *center, arrow.0, arrow.1))
+                                .any(|arrow| segments_intersect(anchor, center, arrow.0, arrow.1))
                             || state.occupied.iter().any(|other| {
                                 !point_in_rect(anchor, *other)
-                                    && segment_intersects_rect(anchor, *center, *other)
+                                    && segment_intersects_rect(anchor, center, *other)
                             })
                             || state.arrows.iter().any(|arrow| {
                                 !point_in_rect(arrow.0, rect)
@@ -915,43 +960,19 @@ pub fn place_annotations(
                         {
                             continue;
                         }
-                        let leader_score = if global {
-                            if leader_crosses_indexed_trace(anchor, *center, &all_segment_index) {
-                                continue;
-                            }
-                            leader_indexed_curve_penalty(anchor, *center, &all_segment_index)
-                        } else {
-                            if leader_crosses_trace(anchor, *center, own) {
-                                continue;
-                            }
-                            leader_indexed_curve_penalty(anchor, *center, &all_segment_index)
-                        };
-                        let Some(curve) = curve_penalty(rect, curve_points, curve_index) else {
-                            continue;
-                        };
-                        let score = distance
-                            + *rank as f64 * 2.0
-                            + leader_geometry_penalty(anchor, *center)
-                            // In recovery, direction is a strong preference
-                            // rather than a constraint that can force static
-                            // fallback for the entire annotation set.
-                            + direction_penalty(&request.direction, anchor, *center).min(250.0)
+                        let score = placement.base_score
                             + pending_anchor_penalty(
-                                *center,
+                                center,
                                 &anchors,
                                 &state.output,
                                 &requests,
                                 &request.yref,
                                 index,
                             )
-                            + curve
-                            + leader_score
-                            + grid_alignment_penalty(
-                                rect,
-                                &grid_x,
-                                grid_y.get(&request.yref).map(Vec::as_slice).unwrap_or(&[]),
-                            );
-                        phase.push((score, *center, rect));
+                            + placement.curve_score
+                            + placement.leader_score
+                            + placement.grid_score;
+                        phase.push((score, center, rect));
                     }
                     if !phase.is_empty() {
                         choices = phase;

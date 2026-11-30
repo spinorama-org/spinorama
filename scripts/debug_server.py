@@ -34,10 +34,12 @@ class CORSRequestHandler(SimpleHTTPRequestHandler):
     live_graph_scripts = True
 
     def do_GET(self):
-        if self.graph_socket and self.path.split("?", 1)[0] in (
+        path_only = self.path.split("?", 1)[0]
+        if self.graph_socket and (path_only.startswith("/v1/") or path_only in (
             "/graph-render/graph.webp",
             "/compare-render/compare.webp",
-        ):
+            "/compare-render/paired-v1.zip",
+        )):
             self.proxy_graph()
             return
         if self.graph_socket and re.fullmatch(
@@ -61,8 +63,16 @@ class CORSRequestHandler(SimpleHTTPRequestHandler):
                 self.path.split("?", 1)[0],
             )
             if match:
-                data = (ROOT / "src/website" / f"{match.group(1)}.js").read_bytes()
-                self.send_javascript(data)
+                source = (ROOT / "src/website" / f"{match.group(1)}.js").read_text(encoding="utf-8")
+                if match.group(1) == "graph_options":
+                    # Measurement plots use the built module to resolve the Plotly asset.
+                    bundle_path = Path(self.translate_path(self.path))
+                    if bundle_path.is_file():
+                        bundled = bundle_path.read_text(encoding="utf-8")
+                        match_import = re.search(r"""['"](/js/measurement_plot-[^'"]+\.js)['"]""", bundled)
+                        if match_import:
+                            source = source.replace("./measurement_plot.js", match_import[1])
+                self.send_javascript(source.encode("utf-8"))
                 return
         super().do_GET()
 
@@ -80,7 +90,7 @@ class CORSRequestHandler(SimpleHTTPRequestHandler):
             response = connection.getresponse()
             body = response.read()
             self.send_response(response.status)
-            for name in ("Content-Type", "Retry-After"):
+            for name in ("Content-Type", "Retry-After", "Link"):
                 value = response.getheader(name)
                 if value:
                     self.send_header(name, value)
@@ -133,6 +143,10 @@ def main():
                 root = Path(temp)
                 (root / "assets").mkdir()
                 (root / "assets/metadata.json").symlink_to(metadata)
+                headphones = ROOT / "dist/json/headphone_metadata.json"
+                if headphones.is_file():
+                    (root / "assets/headphone_metadata.json").symlink_to(headphones)
+                    (root / "assets/headphones").symlink_to(ROOT / "datas/headphones")
                 socket_path = root / "api.sock"
                 env = os.environ.copy()
                 env.update(

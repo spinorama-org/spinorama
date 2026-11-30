@@ -1,5 +1,5 @@
 ##
-# Dev server configuration (mirrors prod bot protection for testing)
+# Dev server configuration (mirrors production rate limits for testing)
 #
 server {
     include /etc/nginx/snippets/deny-repository-metadata.conf;

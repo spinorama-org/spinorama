@@ -259,7 +259,7 @@ def test_history_check_finds_deleted_measurements(tmp_path, data_case):
 
 
 @pytest.mark.parametrize("invalid", [False, True])
-def test_dev_nginx_installs_all_policies_and_rolls_back_without_touching_bans(tmp_path, invalid):
+def test_dev_nginx_installs_all_policies_and_rolls_back(tmp_path, invalid):
     script = tmp_path / "scripts/deploy_nginx_dev.sh"
     script.parent.mkdir()
     shutil.copy2(ROOT / "scripts/deploy_nginx_dev.sh", script)
@@ -271,7 +271,6 @@ def test_dev_nginx_installs_all_policies_and_rolls_back_without_touching_bans(tm
         "snippets/bot-protection-server.conf",
         "snippets/deny-repository-metadata.conf",
         "conf.d/bot-protection.conf",
-        "snippets/spinorama-banned.conf",
     ]
     for relative in relatives:
         path = destination / relative
@@ -317,7 +316,7 @@ elif name == 'scp':
     assert (result.returncode == 0) == (not invalid), result.stdout + result.stderr
     for relative in relatives:
         actual = (destination / relative).read_text()
-        if invalid or relative.endswith("spinorama-banned.conf"):
+        if invalid:
             assert actual == "original " + relative
         else:
             assert actual == (ROOT / "conf/etc/nginx" / relative).read_text()

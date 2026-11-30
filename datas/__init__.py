@@ -237,13 +237,14 @@ class HeadphoneMeasurement(TypedDict, total=False):
 class HeadphoneRequired(TypedDict):
     brand: str
     model: str
-    type: HeadphoneType
     shape: HeadphoneShape
     default_measurement: str
     measurements: dict[str, HeadphoneMeasurement]
 
 
 class Headphone(HeadphoneRequired, total=False):
+    type: HeadphoneType
+    connectivity_source: str
     price: str
     skip: bool
     default_eq: str

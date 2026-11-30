@@ -20,6 +20,7 @@
 from glob import glob
 import json
 import os
+from pathlib import Path
 import re
 import shlex
 import shutil
@@ -30,6 +31,12 @@ from urllib.parse import quote
 import argparse
 
 from mako.lookup import TemplateLookup
+from check_public_dist import (
+    CATALOGUE_MANIFEST,
+    HEADPHONE_GRAPH_NAMES,
+    native_catalogue_manifest,
+    write_app_associations,
+)
 from update_reviewers import reviewer_options
 
 from datas.speaker import speakers_info as extradata
@@ -56,7 +63,7 @@ def find_original_speaker_name(sanitized_name):
 
 SITEPROD = "https://www.spinorama.org"
 SITEDEV = "https://dev.spinorama.org"
-CACHE_VERSION = "v48"
+CACHE_VERSION = "v50"
 
 
 def get_files(dir: str, ext: str) -> list[str]:
@@ -80,6 +87,7 @@ WEBSITE_JS_FILES = (
     "eq_comparison_modal",
     "graph_options",
     "graph_preferences",
+    "measurement_plot",
     "index",
     "meta",
     "misc",
@@ -204,6 +212,7 @@ def adapt_imports(jscode, versions: dict[str, str], js_files: list[str], mini: s
     This is very very basic.
     """
     replacements = [
+        ("/js3rd/plotly-VERSION.min.js", "/js3rd/plotly-{}.min.js".format(versions["PLOTLY"])),
         (" from 'fuse.js';", " from '/js3rd/fuse-{}.min.mjs';".format(versions["FUSE"])),
         (
             " from 'handlebars.js';",
@@ -232,8 +241,11 @@ FREQ_FILTER = [
     "Group Delay",
     "Early Reflections",
     "Estimated In-Room Response",
+    "Estimated In-Room Response Normalized",
     "Horizontal Reflections",
     "Vertical Reflections",
+    "Horizontal Directivity",
+    "Vertical Directivity",
     "SPL Horizontal",
     "SPL Vertical",
     "SPL Horizontal Normalized",
@@ -371,6 +383,9 @@ def generate_measurement(
                     speaker=speaker_name,
                     graph=graph_name,
                     has_group_delay="Group Delay" in freq,
+                    public_api=measurement_versions.get(source_version, {}).get(
+                        "public_api", True
+                    ),
                     meta=meta,
                     site=site,
                     min=".min" if flag_optim else "",
@@ -446,6 +461,87 @@ def generate_speakers(mako, dataframe, meta, site, use_search, versions):
         )
 
     return 0
+
+
+def generate_headphone_pages(mako, meta, site, versions, min_suffix):
+    """Render the headphone pages and record their public graphs in metadata."""
+    gallery = mako.get_template("headphone.html")
+    graph = mako.get_template("graph.html")
+    root = Path(cpaths.CPATH_DIST_HEADPHONES)
+
+    for name, headphone in meta.items():
+        if headphone.get("skip"):
+            continue
+        default = headphone.get("default_measurement", "asr")
+        measurements = headphone.get("measurements") or {default: {"origin": "ASR"}}
+        available = {}
+        for version, measurement in measurements.items():
+            measurement["public_graphs"] = {}
+            origin = measurement.get("origin", "ASR")
+            directory = root / name / origin / version
+            images = [
+                label for label in HEADPHONE_GRAPH_NAMES["reference"]
+                if (directory / f"{label}.webp").is_file()
+            ]
+            if images:
+                available[version] = (origin, images)
+
+        links = {
+            version: (origin, f"../{quote(origin, safe='')}/index_{quote(version, safe='')}.html")
+            for version, (origin, _) in available.items()
+        }
+        for version, (origin, images) in available.items():
+            directory = root / name / origin
+            eq_graphs = {}
+            if version == default:
+                for eq in ("autoeq_flat", "autoeq_score"):
+                    variant = f"{version}_eq_{eq}"
+                    eq_graphs[eq] = (
+                        variant,
+                        [
+                            label for label in HEADPHONE_GRAPH_NAMES[eq]
+                            if (directory / variant / f"{label}.webp").is_file()
+                        ],
+                    )
+            flat_key, flat = eq_graphs.get("autoeq_flat", (None, []))
+            score_key, score = eq_graphs.get("autoeq_score", (None, []))
+            content = gallery.render(
+                headphone=name,
+                g_freq=images,
+                g_key=version,
+                meta=meta,
+                origin=origin,
+                measurement_links=links,
+                default_measurement=default,
+                has_eq_flat=bool(flat),
+                has_eq_score=bool(score),
+                eq_flat_key=flat_key,
+                eq_score_key=score_key,
+                g_eq_flat=flat,
+                g_eq_score=score,
+                site=site,
+                use_search=False,
+                min=min_suffix,
+                versions=versions,
+            )
+            index = f"index_{version}.html"
+            write_if_different(content, str(directory / index), force=False)
+            measurement_link = (f"../{quote(index, safe='')}", origin.removeprefix("Vendors-"), version)
+            for view, (variant, graph_names) in (("reference", (version, images)), *eq_graphs.items()):
+                for label in graph_names:
+                    content = graph.render(
+                        speaker=name,
+                        graph=label,
+                        public_api=measurements[version].get("public_api", True),
+                        measurement_link=measurement_link,
+                        meta=meta,
+                        site=site,
+                        min=min_suffix,
+                        versions=versions,
+                    )
+                    write_if_different(content, str(directory / variant / f"{label}.html"), force=False)
+                if graph_names:
+                    measurements[version]["public_graphs"][view] = graph_names
 
 
 def main():
@@ -647,114 +743,16 @@ def main():
                 hp_filename = f"{cpaths.CPATH_DIST}/{dist_name}"
                 write_if_different(hp_content, hp_filename, force=False)
 
-            # per-headphone pages
-            hp_html = mako_templates.get_template("headphone.html")
-            graph_html = mako_templates.get_template("graph.html")
-
-            HEADPHONE_FREQ_FILTER = [
-                "Frequency Response Compensated",
-                "Target Deviation",
-            ]
-
-            for hp_name, hp_data in hp_meta.items():
-                if hp_data.get("skip", False):
-                    continue
-                default_m = hp_data.get("default_measurement", "asr")
-                m_data = hp_data.get("measurements", {}).get(default_m, {})
-                origin = m_data.get("origin", "ASR")
-
-                hp_dist_dir = "{}/{}/{}/".format(cpaths.CPATH_DIST_HEADPHONES, hp_name, origin)
-                os.makedirs(hp_dist_dir, exist_ok=True)
-
-                # Check which graphs exist
-                freq_graphs = {}
-                for gname in HEADPHONE_FREQ_FILTER:
-                    gpath = "{}/{}/{}.webp".format(hp_dist_dir, default_m, gname)
-                    if os.path.isfile(gpath):
-                        freq_graphs[gname] = {}
-
-                if not freq_graphs:
-                    continue
-
-                # Check which EQ graphs exist
-                eq_graph_names = ["Frequency Response", "Target Deviation"]
-                eq_graphs = {}
-                has_eq_flat = False
-                has_eq_score = False
-                eq_flat_key = None
-                eq_score_key = None
-                for eq_key in ("autoeq_score", "autoeq_flat"):
-                    eq_subdir = "{}_eq_{}".format(default_m, eq_key)
-                    eq_subdir_path = os.path.join(hp_dist_dir, eq_subdir)
-                    if not os.path.isdir(eq_subdir_path):
-                        continue
-                    graphs = {}
-                    for gname in eq_graph_names:
-                        gpath = os.path.join(eq_subdir_path, "{}.webp".format(gname))
-                        if os.path.isfile(gpath):
-                            graphs[gname] = {}
-                    if not graphs:
-                        continue
-                    eq_graphs[eq_key] = (eq_subdir, graphs)
-                    if eq_key == "autoeq_flat":
-                        has_eq_flat = True
-                        eq_flat_key = eq_subdir
-                    else:
-                        has_eq_score = True
-                        eq_score_key = eq_subdir
-
-                index_name = "{}/index_{}.html".format(hp_dist_dir, default_m)
-                logger.info("Writing %s for %s", index_name, hp_name)
-                hp_content = hp_html.render(
-                    headphone=hp_name,
-                    g_freq=freq_graphs,
-                    g_key=default_m,
-                    meta=hp_meta,
-                    origin=origin,
-                    has_eq_flat=has_eq_flat,
-                    has_eq_score=has_eq_score,
-                    eq_flat_key=eq_flat_key,
-                    eq_score_key=eq_score_key,
-                    g_eq_flat=eq_graphs.get("autoeq_flat", ({}, {}))[1],
-                    g_eq_score=eq_graphs.get("autoeq_score", ({}, {}))[1],
-                    site=site,
-                    use_search=False,
-                    min=".min" if flag_optim else "",
-                    versions=versions,
-                )
-                write_if_different(hp_content, index_name, force=False)
-
-                # per-graph html pages
-                for graph_name in freq_graphs:
-                    graph_filename = "{}/{}/{}.html".format(hp_dist_dir, default_m, graph_name)
-                    graph_content = graph_html.render(
-                        speaker=hp_name,
-                        graph=graph_name,
-                        meta=hp_meta,
-                        site=site,
-                        min=".min" if flag_optim else "",
-                        versions=versions,
-                    )
-                    write_if_different(graph_content, graph_filename, force=False)
-
-                # per-EQ-graph html pages
-                for eq_subdir, graphs in eq_graphs.values():
-                    for graph_name in graphs:
-                        graph_filename = "{}/{}/{}.html".format(hp_dist_dir, eq_subdir, graph_name)
-                        graph_content = graph_html.render(
-                            speaker=hp_name,
-                            graph=graph_name,
-                            meta=hp_meta,
-                            site=site,
-                            min=".min" if flag_optim else "",
-                            versions=versions,
-                        )
-                        write_if_different(graph_content, graph_filename, force=False)
-    except Exception as e:
-        print("Generating headphone pages failed with {}".format(e))
-        import traceback
-
-        traceback.print_exc()
+            generate_headphone_pages(
+                mako_templates, hp_meta, site, versions, ".min" if flag_optim else ""
+            )
+            public_meta = {
+                name: {key: value for key, value in record.items() if key != "eqs"}
+                for name, record in hp_meta.items()
+            }
+            write_if_different(json.dumps(public_meta), hp_meta_file)
+    except Exception as error:
+        raise SystemExit(f"Generating headphone pages failed: {error}") from error
 
     # write a file per speaker
     if not skip_speakers:
@@ -922,6 +920,18 @@ def main():
         sys.exit(1)
 
     prune_obsolete_js(cpaths.CPATH_DIST, CACHE_VERSION)
+    catalogue_directory = Path(cpaths.CPATH_DIST_JSON)
+    manifest_path = catalogue_directory / CATALOGUE_MANIFEST
+    manifest = native_catalogue_manifest(catalogue_directory)
+    if manifest is None:
+        manifest_path.unlink(missing_ok=True)
+    else:
+        write_if_different(json.dumps(manifest, sort_keys=True) + "\n", str(manifest_path))
+    try:
+        write_app_associations(Path(cpaths.CPATH_DIST), production=not flag_dev)
+    except (OSError, ValueError) as error:
+        message = f"Could not write native app associations: {error}"
+        raise SystemExit(message) from error
     sys.exit(0)
 
 

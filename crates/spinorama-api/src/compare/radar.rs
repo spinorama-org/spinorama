@@ -333,12 +333,7 @@ pub(super) fn render(
             }
         }
     }
-    harden(
-        &image,
-        &format!("graph/{graph}/{name}"),
-        &watermark_text(source),
-        font.as_ref(),
-    )
+    attributed_webp(&image, &attribution_text(source), font.as_ref())
 }
 
 #[cfg(test)]

@@ -60,7 +60,7 @@ fn metadata_check_passes_on_repository() {
     );
     // Exact count on purpose: an accidental speaker drop or duplicate
     // in the catalogue must fail loudly. Bump when speakers are added.
-    assert_eq!(report.speakers, 1169);
+    assert_eq!(report.speakers, 1170);
 }
 
 fn metadata_fixture(label: &str) -> (PathBuf, PathBuf) {
@@ -167,4 +167,45 @@ fn unknown_key_is_a_hard_error() {
     .expect("write meta");
     let error = load_metadata_dir(&dir).expect_err("unknown key must fail");
     assert!(format!("{error:#}").contains("typo_key") || format!("{error:#}").contains("unknown"));
+}
+
+#[test]
+fn public_api_defaults_true_and_restricted_entries_are_flagged() {
+    let Some(root) = repo_measurements() else {
+        return;
+    };
+    let speakers = load_metadata_dir(&root).expect("catalogue parses");
+    let restricted: Vec<_> = speakers
+        .values()
+        .flat_map(|speaker| speaker.measurements.values())
+        .filter(|measurement| !measurement.is_public_api())
+        .collect();
+    // ErinsAudioCorner measurements migrated from the old hard-coded
+    // API block (scripts/set_public_api.py); everything else defaults
+    // to public.
+    assert!(
+        restricted.len() >= 300,
+        "expected the migrated restricted set, got {}",
+        restricted.len()
+    );
+    assert!(
+        restricted
+            .iter()
+            .all(|measurement| measurement.public_api == Some(false)),
+        "restriction must be explicit in meta.toml"
+    );
+    // Catalogue entries skip `skip = true` speakers, so compare
+    // against the restricted measurements of the remaining ones.
+    let live_restricted = speakers
+        .values()
+        .filter(|speaker| !speaker.skip)
+        .flat_map(|speaker| speaker.measurements.values())
+        .filter(|measurement| !measurement.is_public_api())
+        .count();
+    let entries = catalogue_from_dir(&root).expect("entries build");
+    assert_eq!(
+        entries.iter().filter(|entry| !entry.public_api).count(),
+        live_restricted,
+        "catalogue entries must carry the flag for WebP gating"
+    );
 }

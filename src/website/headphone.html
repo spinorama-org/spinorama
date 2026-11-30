@@ -1,13 +1,27 @@
+<%! from urllib.parse import quote %>
 <!DOCTYPE html>
 <html lang="en" data-theme="light">
   <head>
     <title>Measurements for headphone ${headphone}</title>
     <%include file="head.html"/>
   </head>
-  <body>
+  <body data-product-name="${headphone | h}">
     <%include file="nav_simple.html"/>
     <%namespace name="util" module="website.utils" import="*"/>
 
+    <% measurement_links = context.get('measurement_links', {}) %>
+    <% _meas = (meta[headphone].get('measurements', {}) or {}).get(g_key, {}) %>
+    <% _public_api_attr = '' if _meas.get('public_api', True) is not False else 'data-public-api="false"' %>
+    % if len(measurement_links) > 1:
+    <nav class="buttons px-3 pt-3 mb-0" aria-label="Measurements">
+      % for version, (measurement_origin, href) in measurement_links.items():
+      <a class="button is-small ${'is-link is-light' if version == g_key else ''}"
+         href="${href | h}"${' aria-current="page"' if version == g_key else ''}>
+        ${measurement_origin.removeprefix('Vendors-') | h} · ${version | h}${' · Default' if version == default_measurement else ''}
+      </a>
+      % endfor
+    </nav>
+    % endif
     <%include file="headphone_tabs_header.html"/>
     <div id="graph-options" hidden></div>
     <script type="module" src="/js/graph_options-${versions['CACHE']}${min}.js"></script>
@@ -30,8 +44,8 @@
         % for freq in g_freq:
         <div class="graph-cell">
           <div class="box has-background-white-bis m-1 p-1">
-            <a href="${g_key}/${freq | space2url}.html">
-	      <img src="./${g_key}/${freq | space2url}.webp" alt="${freq} graph for ${headphone}" loading="lazy" decoding="async" style="max-width:100%;height:auto">
+            <a href="${quote(g_key, safe='')}/${freq | space2url}.html">
+              <img src="./${quote(g_key, safe='')}/${freq | space2url}.webp" alt="${freq} graph for ${headphone}" ${_public_api_attr} loading="lazy" decoding="async" style="max-width:100%;height:auto">
             </a>
           </div>
         </div>
@@ -48,8 +62,8 @@
           % for freq in g_eq_flat:
           <div class="graph-cell">
             <div class="box has-background-white-bis m-1 p-1">
-              <a href="${eq_flat_key}/${freq | space2url}.html">
-                <img src="./${eq_flat_key}/${freq | space2url}.webp" alt="${freq} graph for ${headphone}" loading="lazy" decoding="async" style="max-width:100%;height:auto">
+              <a href="${quote(eq_flat_key, safe='')}/${freq | space2url}.html">
+                <img src="./${quote(eq_flat_key, safe='')}/${freq | space2url}.webp" alt="${freq} graph for ${headphone}" ${_public_api_attr} loading="lazy" decoding="async" style="max-width:100%;height:auto">
               </a>
             </div>
           </div>
@@ -67,8 +81,8 @@
           % for freq in g_eq_score:
           <div class="graph-cell">
             <div class="box has-background-white-bis m-1 p-1">
-              <a href="${eq_score_key}/${freq | space2url}.html">
-                <img src="./${eq_score_key}/${freq | space2url}.webp" alt="${freq} graph for ${headphone}" loading="lazy" decoding="async" style="max-width:100%;height:auto">
+              <a href="${quote(eq_score_key, safe='')}/${freq | space2url}.html">
+                <img src="./${quote(eq_score_key, safe='')}/${freq | space2url}.webp" alt="${freq} graph for ${headphone}" ${_public_api_attr} loading="lazy" decoding="async" style="max-width:100%;height:auto">
               </a>
             </div>
           </div>

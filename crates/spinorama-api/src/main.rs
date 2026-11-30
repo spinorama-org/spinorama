@@ -1,26 +1,12 @@
 //! `spinorama-api`: low-resource Rust API server for spinorama.org.
 //!
-//! Drop-in replacement for the FastAPI/Gunicorn service: same routes,
-//! same Bearer-key SQLite database, same per-key fingerprinting, but a
-//! single small process (no Python interpreter, no worker pool). It
-//! serves a handful of requests per second; throughput is not a goal,
-//! memory and CPU headroom on a 2 GB VPS are.
-//!
-//! Usage:
-//!   spinorama-api serve            # HTTP server (default)
-//!   spinorama-api keys init|issue|list|revoke ...
-//!
-//! Configuration is via the same environment variables as the Python
-//! service (`SPINORAMA_API_FILES`, `SPINORAMA_SPINFILES`,
-//! `SPINORAMA_API_KEY_DB`, `SPINORAMA_FINGERPRINT_SECRET`,
-//! `SPINORAMA_FINGERPRINT_AMPLITUDE_DB`) plus `SPINORAMA_API_BIND`
-//! (`unix:/path.sock` or `tcp:127.0.0.1:8000`, default the latter).
+//! Serves published measurement figures and attribution metadata.
+//! Run `spinorama-api serve` with `SPINORAMA_API_FILES` for the data
+//! root and `SPINORAMA_API_BIND` for the listener.
 
 // Rust guideline compliant 2026-02-21
 
 mod compare;
-mod fingerprint;
-mod keys;
 mod validate;
 
 use std::collections::{BTreeMap, HashMap};
@@ -33,6 +19,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
 use serde_json::{Map, Value};
+use sha2::{Digest, Sha256};
 
 fn utc_timestamp(time: SystemTime) -> String {
     chrono::DateTime::<chrono::Utc>::from(time).to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
@@ -56,8 +43,13 @@ const DEFAULT_API_FILES: &str = "/home/spin/spinorama-data/api";
 
 const KNOWN_MEASUREMENTS: &[&str] = &[
     "CEA2034",
+    "CEA2034 Normalized",
+    "Group Delay",
     "On Axis",
     "Estimated In-Room Response",
+    "Estimated In-Room Response Normalized",
+    "Horizontal Directivity",
+    "Vertical Directivity",
     "Early Reflections",
     "Horizontal Reflections",
     "Vertical Reflections",
@@ -85,7 +77,11 @@ const KNOWN_MEASUREMENTS: &[&str] = &[
 /// Records are kept as text so the resident set stays close to the
 /// on-disk size instead of a fully materialized value tree.
 struct Store {
+    /// Public records: measurements with `public_api = false` removed.
     records: BTreeMap<String, String>,
+    /// All records (enriched, unfiltered), for the authenticated
+    /// native-app routes and for per-measurement access decisions.
+    all_records: BTreeMap<String, String>,
     brands: Vec<String>,
     names: Vec<String>,
     origins: Vec<String>,
@@ -95,6 +91,7 @@ impl Store {
     fn empty() -> Self {
         Self {
             records: BTreeMap::new(),
+            all_records: BTreeMap::new(),
             brands: Vec::new(),
             names: Vec::new(),
             origins: Vec::new(),
@@ -106,7 +103,32 @@ impl Store {
             std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
         let parsed: Value =
             serde_json::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
-        let filtered = filter_api_measurements(&parsed);
+        let mut all = parsed;
+        if let Some(records) = all.as_object_mut() {
+            for record in records.values_mut() {
+                if let Some(measurements) = record
+                    .get_mut("measurements")
+                    .and_then(Value::as_object_mut)
+                {
+                    for measurement in measurements.values_mut() {
+                        enrich_measurement(measurement);
+                    }
+                }
+            }
+        }
+        let mut all_records = BTreeMap::new();
+        if let Some(obj) = all.as_object() {
+            for (name, record) in obj {
+                if record.get("skip").and_then(Value::as_bool) == Some(true) {
+                    continue;
+                }
+                all_records.insert(
+                    name.clone(),
+                    serde_json::to_string(record).unwrap_or_default(),
+                );
+            }
+        }
+        let filtered = filter_api_measurements(&all);
         let mut records = BTreeMap::new();
         let mut brand_set: Vec<String> = Vec::new();
         let mut origins: Vec<String> = Vec::new();
@@ -136,6 +158,7 @@ impl Store {
         let names: Vec<String> = records.keys().cloned().collect();
         Ok(Self {
             records,
+            all_records,
             brands: brand_set,
             names,
             origins,
@@ -147,26 +170,187 @@ impl Store {
             .get(name)
             .and_then(|text| serde_json::from_str(text).ok())
     }
+
+    fn parse_record_all(&self, name: &str) -> Option<Value> {
+        self.all_records
+            .get(name)
+            .and_then(|text| serde_json::from_str(text).ok())
+    }
+
+    fn raw_record_for(&self, name: &str, app: bool) -> Option<&String> {
+        if app {
+            self.all_records.get(name)
+        } else {
+            self.records.get(name)
+        }
+    }
+
+    fn names_for(&self, app: bool) -> Vec<String> {
+        if app {
+            self.all_records.keys().cloned().collect()
+        } else {
+            self.names.clone()
+        }
+    }
+
+    /// Full record by display name or by on-disk directory name
+    /// (graph requests carry the sanitised directory name).
+    fn find_record_all(&self, name: &str) -> Option<Value> {
+        if let Some(record) = self.parse_record_all(name) {
+            return Some(record);
+        }
+        let key = self
+            .all_records
+            .keys()
+            .find(|key| graph_directory_name(key) == name)?;
+        self.parse_record_all(key)
+    }
+
+    fn parse_record_for(&self, name: &str, app: bool) -> Option<Value> {
+        if app {
+            self.parse_record_all(name)
+        } else {
+            self.parse_record(name)
+        }
+    }
+
+    /// Whether `version` of `name` may be served as traces / in colour
+    /// by the public API. Unknown products/versions fail closed so
+    /// picture rendering degrades to black-and-white.
+    fn measurement_is_public(&self, name: &str, version: &str) -> bool {
+        let Some(record) = self.find_record_all(name) else {
+            return false;
+        };
+        let Some(measurements) = record.get("measurements").and_then(Value::as_object) else {
+            return false;
+        };
+        if let Some(measurement) = measurements.get(base_version(version)) {
+            return can_distribute_measurement(measurement);
+        }
+        // Derived views (`filters`, `overview`, EQ variants of an
+        // unlisted key) inherit the default measurement's flag.
+        record
+            .get("default_measurement")
+            .and_then(Value::as_str)
+            .and_then(|default| measurements.get(default))
+            .is_some_and(can_distribute_measurement)
+    }
 }
 
-/// Removes ErinsAudioCorner measurements (Python `filter_api_measurements`).
+/// Strips EQ suffixes (`_eq`, `_eq_autoeq_score`, ...) from a version key.
+fn base_version(version: &str) -> &str {
+    match version.split_once("_eq") {
+        Some((base, _)) if !base.is_empty() => base,
+        _ => version,
+    }
+}
+
+const DEFAULT_DATA_LICENSE: &str = "https://creativecommons.org/licenses/by-nc-sa/4.0/";
+
+fn enrich_measurement(measurement: &mut Value) {
+    let Some(fields) = measurement.as_object_mut() else {
+        return;
+    };
+    let origin = fields
+        .get("origin")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    let source = fields
+        .get("review")
+        .and_then(Value::as_str)
+        .or_else(|| {
+            fields
+                .get("reviews")
+                .and_then(|r| r.get(origin.to_lowercase()))
+                .and_then(Value::as_str)
+        })
+        .map(str::to_owned);
+    if let Some(source) = source {
+        fields.entry("source_url").or_insert_with(|| source.into());
+    }
+    if !origin.is_empty() {
+        let creator = if origin == "ASR" {
+            "Audio Science Review"
+        } else {
+            &origin
+        };
+        fields.entry("attribution").or_insert_with(|| {
+            format!("Measurement by {creator}; provided by Spinorama.org").into()
+        });
+    }
+    if !origin.is_empty() && !fields.contains_key("license") {
+        fields.insert("license".into(), DEFAULT_DATA_LICENSE.into());
+    }
+    if let Some(date) = fields.get("review_published").and_then(Value::as_str)
+        && date.len() == 8
+        && date.bytes().all(|b| b.is_ascii_digit())
+    {
+        let date = format!("{}-{}-{}", &date[..4], &date[4..6], &date[6..]);
+        fields.insert("created_at".into(), date.clone().into());
+        fields.insert("updated_at".into(), date.into());
+    }
+}
+
+fn license_header(response: &mut Response, measurement: &Value) {
+    if let Some(license) = measurement.get("license").and_then(Value::as_str)
+        && license.starts_with("https://")
+        && license
+            .bytes()
+            .all(|b| b.is_ascii_graphic() && !matches!(b, b'<' | b'>' | b'"' | b'\\'))
+    {
+        response
+            .extra_headers
+            .push(("Link".into(), format!("<{license}>; rel=\"license\"")));
+    }
+}
+
+fn measurement_response(name: &str, metadata: Value, mut payload: Value) -> Response {
+    let Some(fields) = payload.as_object_mut() else {
+        return Response::error("Invalid measurement data");
+    };
+    fields.insert("measurement".into(), name.into());
+    fields.insert("metadata".into(), metadata);
+    let mut response = Response::json(200, &payload);
+    cache_measurement(&mut response);
+    license_header(&mut response, &payload["metadata"]);
+    response
+}
+
+fn cache_measurement(response: &mut Response) {
+    response
+        .extra_headers
+        .push(("Cache-Control".into(), "public, max-age=300".into()));
+}
+
+/// Whether the public API may distribute this measurement's traces.
+/// `public_api` comes from `meta.toml` (`public_api = false` on a
+/// measurement); absent means public. Licence-restricted measurements
+/// are excluded from public records, rendered black-and-white, and
+/// served in colour only through the authenticated `/v1/app` routes.
+fn can_distribute_measurement(measurement: &Value) -> bool {
+    measurement.get("public_api").and_then(Value::as_bool) != Some(false)
+        && measurement
+            .get("origin")
+            .and_then(Value::as_str)
+            .is_some_and(|origin| !origin.is_empty())
+}
+
 fn filter_api_measurements(metadata: &Value) -> Value {
     let mut out = Map::new();
     let Some(speakers) = metadata.as_object() else {
         return Value::Object(out);
     };
     for (name, record) in speakers {
+        if record.get("skip").and_then(Value::as_bool) == Some(true) {
+            continue;
+        }
         let Some(measurements) = record.get("measurements").and_then(Value::as_object) else {
             continue;
         };
         let kept: Map<String, Value> = measurements
             .iter()
-            .filter(|(_, measurement)| {
-                measurement
-                    .get("origin")
-                    .and_then(Value::as_str)
-                    .is_none_or(|origin| origin.to_lowercase() != "erinsaudiocorner")
-            })
+            .filter(|(_, measurement)| can_distribute_measurement(measurement))
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
         if kept.is_empty() {
@@ -204,119 +388,12 @@ struct State {
     headphone_graph_files: PathBuf,
     headphone_files: PathBuf,
     origins: Vec<String>,
-    /// Public demo set: a fixed sample of ASR speakers (see
-    /// [`select_demo_speakers`]), served without an API key under
-    /// `/demo/v1/...`.
-    demo_speakers: Vec<String>,
     /// On-the-fly comparison pictures (`/compare.webp`): disk cache,
     /// render lock, and per-minute render budget.
     compare: compare::CompareState,
-}
-
-/// How many speakers the public demo exposes.
-const DEMO_COUNT: usize = 10;
-/// Seed of the demo selection: the 2024 ASR catalogue. The selection
-/// is a deterministic shuffle of the sorted candidate names, so every
-/// server (and every restart) serves the same 10 speakers.
-const DEMO_SEED: u64 = 2024;
-
-/// SplitMix64: tiny deterministic PRNG for the demo shuffle.
-struct DemoRng(u64);
-
-impl DemoRng {
-    fn next(&mut self) -> u64 {
-        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut z = self.0;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        z ^ (z >> 31)
-    }
-}
-
-/// Picks the demo speakers out of `candidates` (speaker names whose
-/// ASR measurement was published in 2024): a seeded Fisher–Yates
-/// shuffle of the sorted names, first [`DEMO_COUNT`], sorted again
-/// for stable listings. Always returns the same set for the same
-/// catalogue.
-fn select_demo_speakers(candidates: &[String]) -> Vec<String> {
-    let mut shuffled: Vec<String> = candidates.to_vec();
-    shuffled.sort();
-    let mut rng = DemoRng(DEMO_SEED);
-    for i in (1..shuffled.len()).rev() {
-        let j = usize::try_from(rng.next() % (i as u64 + 1)).unwrap_or(0);
-        shuffled.swap(i, j);
-    }
-    shuffled.truncate(DEMO_COUNT);
-    shuffled.sort();
-    shuffled
-}
-
-/// Names of speakers with an ASR measurement published in 2024.
-fn demo_candidates(speakers: &Store) -> Vec<String> {
-    let mut candidates = Vec::new();
-    for name in &speakers.names {
-        let Some(record) = speakers.parse_record(name) else {
-            continue;
-        };
-        let is_demo = record
-            .get("measurements")
-            .and_then(Value::as_object)
-            .is_some_and(|measurements| {
-                measurements.values().any(|measurement| {
-                    measurement
-                        .get("origin")
-                        .and_then(Value::as_str)
-                        .is_some_and(|origin| vendor_stripped(origin) == "ASR")
-                        && measurement
-                            .get("review_published")
-                            .and_then(Value::as_str)
-                            .is_some_and(|date| date.starts_with("2024"))
-                })
-            });
-        if is_demo {
-            candidates.push(name.clone());
-        }
-    }
-    candidates
-}
-
-/// The speaker record as the demo may see it: only ASR measurements,
-/// and only for speakers in the demo set.
-fn demo_record(state: &State, name: &str) -> Option<Value> {
-    if !state.demo_speakers.iter().any(|demo| demo == name) {
-        return None;
-    }
-    let mut record = state.speakers.parse_record(name)?;
-    let measurements = record.get("measurements").and_then(Value::as_object)?;
-    let kept: Map<String, Value> = measurements
-        .iter()
-        .filter(|(_, measurement)| {
-            measurement
-                .get("origin")
-                .and_then(Value::as_str)
-                .is_some_and(|origin| vendor_stripped(origin) == "ASR")
-        })
-        .map(|(k, v)| (k.clone(), v.clone()))
-        .collect();
-    if kept.is_empty() {
-        return None;
-    }
-    if let Some(obj) = record.as_object_mut() {
-        let default_missing = obj
-            .get("default_measurement")
-            .and_then(Value::as_str)
-            .is_none_or(|default| !kept.contains_key(default));
-        obj.insert("measurements".to_owned(), Value::Object(kept));
-        if default_missing
-            && let Some(first) = obj
-                .get("measurements")
-                .and_then(Value::as_object)
-                .and_then(|m| m.keys().next().cloned())
-        {
-            obj.insert("default_measurement".to_owned(), Value::from(first));
-        }
-    }
-    Some(record)
+    /// SHA-256 of the native-app bearer token (`SPINORAMA_APP_TOKEN_SHA256`,
+    /// hex). `None` disables the `/v1/app` routes entirely.
+    app_token_sha256: Option<[u8; 32]>,
 }
 
 fn env_path(name: &str, default: impl Fn() -> PathBuf) -> PathBuf {
@@ -364,7 +441,6 @@ fn load_state() -> Result<State> {
             }
         }
     }
-    let demo_speakers = select_demo_speakers(&demo_candidates(&speakers));
     Ok(State {
         speakers,
         headphones,
@@ -374,11 +450,50 @@ fn load_state() -> Result<State> {
         }),
         headphone_files: api_files.join("assets/headphones"),
         origins,
-        demo_speakers,
         compare: compare::CompareState::new(env_path("SPINORAMA_COMPARE_CACHE", || {
             PathBuf::from("dist/compare-cache")
         })),
+        app_token_sha256: app_token_from_env()?,
     })
+}
+
+/// Parses `SPINORAMA_APP_TOKEN_SHA256` (64 hex chars). Unset disables
+/// the native-app routes; a malformed value is a startup error.
+fn app_token_from_env() -> Result<Option<[u8; 32]>> {
+    let Some(hex) = std::env::var_os("SPINORAMA_APP_TOKEN_SHA256") else {
+        return Ok(None);
+    };
+    let hex = hex.to_string_lossy().into_owned();
+    let hex = hex.trim();
+    if hex.len() != 64 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        bail!("SPINORAMA_APP_TOKEN_SHA256 must be 64 hex characters");
+    }
+    let mut out = [0u8; 32];
+    for (index, byte) in out.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&hex[index * 2..index * 2 + 2], 16).expect("hex checked above");
+    }
+    Ok(Some(out))
+}
+
+/// Constant-time check of `Authorization: Bearer <token>` against the
+/// configured token hash.
+fn app_authorized(state: &State, request: &Request) -> bool {
+    let Some(expected) = &state.app_token_sha256 else {
+        return false;
+    };
+    let Some(presented) = request
+        .headers
+        .get("authorization")
+        .and_then(|value| value.strip_prefix("Bearer "))
+    else {
+        return false;
+    };
+    let digest = Sha256::digest(presented.trim().as_bytes());
+    digest
+        .iter()
+        .zip(expected.iter())
+        .fold(0u8, |acc, (a, b)| acc | (a ^ b))
+        == 0
 }
 
 fn percent_decode(input: &str, plus_as_space: bool) -> String {
@@ -427,6 +542,10 @@ fn safe_segment(value: &str) -> bool {
         && !value.contains("..")
 }
 
+fn graph_directory_name(name: &str) -> String {
+    name.replace(['|', ':', '<', '>', '"', '\\', '/', '?', '*'], "_")
+}
+
 fn safe_path(base: &Path, parts: &[&str]) -> Option<PathBuf> {
     for part in parts {
         if !safe_segment(part) {
@@ -453,7 +572,6 @@ struct Request {
     query: HashMap<String, String>,
     headers: HashMap<String, String>,
     body: Vec<u8>,
-    key_id: Option<String>,
 }
 
 struct Response {
@@ -485,33 +603,12 @@ impl Response {
     fn error(message: &str) -> Self {
         Self::json(200, &serde_json::json!({ "error": message }))
     }
-
-    fn unauthorized() -> Self {
-        let mut response = Self::json(
-            401,
-            &serde_json::json!({
-                "detail": "A valid API key is required. See /docs to request access."
-            }),
-        );
-        response
-            .extra_headers
-            .push(("WWW-Authenticate".to_owned(), "Bearer".to_owned()));
-        response
-    }
-
-    fn unavailable() -> Self {
-        Self::json(
-            503,
-            &serde_json::json!({ "detail": "API key service unavailable" }),
-        )
-    }
 }
 
 fn reason(status: u16) -> &'static str {
     match status {
         200 => "OK",
         400 => "Bad Request",
-        401 => "Unauthorized",
         404 => "Not Found",
         405 => "Method Not Allowed",
         500 => "Internal Server Error",
@@ -520,92 +617,27 @@ fn reason(status: u16) -> &'static str {
     }
 }
 
-fn authenticate(request: &Request) -> std::result::Result<(String, String), Response> {
-    let Some(header) = request.headers.get("authorization") else {
-        return Err(Response::unauthorized());
-    };
-    let mut parts = header.splitn(2, ' ');
-    let scheme = parts.next().unwrap_or("");
-    let token = parts.next().unwrap_or("").trim();
-    if !scheme.eq_ignore_ascii_case("bearer") || token.is_empty() || token.len() > 256 {
-        return Err(Response::unauthorized());
-    }
-    match keys::lookup(token) {
-        Ok(Some(account)) => Ok(account),
-        Ok(None) => Err(Response::unauthorized()),
-        Err(error) => {
-            log_line(format_args!("key lookup failed: {error:#}"));
-            Err(Response::unavailable())
-        }
-    }
-}
-
 fn query_value<'a>(request: &'a Request, key: &str) -> Option<&'a str> {
     request.query.get(key).map(String::as_str)
 }
 
-/// How long a released pack key may be cached by the app.
-const PACK_KEY_TTL_SECS: i64 = 30 * 86_400;
-
-/// Releases the measurement-pack key (`GET /v1/pack/key`, or the
-/// demo pack's key under `/demo/v1/pack/key`).
-///
-/// The pack file itself is ciphertext and can be distributed
-/// anywhere; this endpoint is the only place its key leaves the
-/// server, and only to an authenticated key holder (full pack) or
-/// to anyone for the demo pack (which contains only the demo
-/// speakers). Keys are configured with `SPINORAMA_PACK_KEY_B64` /
-/// `SPINORAMA_DEMO_PACK_KEY_B64`; unconfigured means 503, never a
-/// fallback key.
-fn pack_key_response(demo: bool) -> Response {
-    use base64::Engine as _;
-    let env_name = if demo {
-        "SPINORAMA_DEMO_PACK_KEY_B64"
-    } else {
-        "SPINORAMA_PACK_KEY_B64"
-    };
-    let configured = std::env::var(env_name).ok().and_then(|text| {
-        let trimmed = text.trim();
-        let bytes = base64::engine::general_purpose::STANDARD
-            .decode(trimmed)
-            .ok()?;
-        (bytes.len() == 32).then(|| trimmed.to_owned())
-    });
-    let Some(key) = configured else {
-        return Response::json(
-            503,
-            &serde_json::json!({ "detail": "measurement pack is not configured on this server" }),
-        );
-    };
-    let expires_at = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
-        + PACK_KEY_TTL_SECS;
-    Response::json(
-        200,
-        &serde_json::json!({ "key": key, "expires_at": expires_at, "demo": demo }),
-    )
-}
-
-fn speaker_measurements_list(state: &State, segments: &[String], demo: bool) -> Response {
+fn speaker_measurements_list(state: &State, segments: &[String], app: bool) -> Response {
     let (speaker_name, speaker_version) = (&segments[2], &segments[4]);
-    if !safe_segment(speaker_name) || !safe_segment(speaker_version) {
+    if !safe_segment(speaker_version) {
         return Response::error(&format!(
             "Invalid speaker_name {speaker_name} or speaker_version {speaker_version}!"
         ));
     }
-    if demo && !state.demo_speakers.iter().any(|name| name == speaker_name) {
-        return Response::error(&format!(
-            "Speaker {speaker_name} is not part of the demo set!"
-        ));
-    }
-    let Some(record) = state.speakers.parse_record(speaker_name) else {
+    let Some(record) = state.speakers.parse_record_for(speaker_name, app) else {
         return Response::error(&format!("Speaker {speaker_name} is not in our database!"));
     };
     let Some(measurements) = record.get("measurements").and_then(Value::as_object) else {
         return Response::error("No measurements");
     };
-    let Some(measurement) = measurements.get(speaker_version) else {
+    let base_version = speaker_version
+        .strip_suffix("_eq")
+        .unwrap_or(speaker_version);
+    let Some(measurement) = measurements.get(base_version) else {
         let valid = measurements.keys().cloned().collect::<Vec<_>>().join(", ");
         return Response::error(&format!(
             "Version {speaker_version} is not known for speaker {speaker_name}! Valid keys are ({valid})."
@@ -620,10 +652,8 @@ fn speaker_measurements_list(state: &State, segments: &[String], demo: bool) -> 
     if !safe_segment(origin) {
         return Response::error(&format!("Invalid origin {origin}!"));
     }
-    if demo && origin != "ASR" {
-        return Response::error("Demo access is limited to ASR measurements!");
-    }
-    let Some(upper_dir) = safe_path(&state.spin_files, &[speaker_name]) else {
+    let directory = graph_directory_name(speaker_name);
+    let Some(upper_dir) = safe_path(&state.spin_files, &[&directory]) else {
         return Response::error(&format!("Invalid path for speaker {speaker_name}!"));
     };
     let Some(dir_data) = safe_path(&upper_dir, &[origin, speaker_version]) else {
@@ -654,18 +684,19 @@ fn speaker_measurements_list(state: &State, segments: &[String], demo: bool) -> 
         }
     }
     stems.sort();
-    Response::json(
+    let mut response = Response::json(
         200,
         &Value::Array(stems.into_iter().map(Value::from).collect()),
-    )
+    );
+    license_header(&mut response, measurement);
+    response
 }
 
 fn speaker_measurement_data(
     state: &State,
     segments: &[String],
     request: &Request,
-    key_id: &str,
-    demo: bool,
+    app: bool,
 ) -> Response {
     let (speaker_name, speaker_version) = (&segments[2], &segments[4]);
     let mut measurement_name = segments[6].clone();
@@ -673,26 +704,21 @@ fn speaker_measurement_data(
         .or_else(|| query_value(request, "measurement_format"))
         .unwrap_or("json")
         .to_owned();
-    if !safe_segment(speaker_name)
-        || !safe_segment(speaker_version)
-        || !safe_segment(&measurement_name)
-    {
+    if !safe_segment(speaker_version) || !safe_segment(&measurement_name) {
         return Response::error(&format!(
             "Invalid speaker_name {speaker_name}, speaker_version {speaker_version} or measurement_name {measurement_name}!"
         ));
     }
-    if demo && !state.demo_speakers.iter().any(|name| name == speaker_name) {
-        return Response::error(&format!(
-            "Speaker {speaker_name} is not part of the demo set!"
-        ));
-    }
-    let Some(record) = state.speakers.parse_record(speaker_name) else {
+    let Some(record) = state.speakers.parse_record_for(speaker_name, app) else {
         return Response::error(&format!("Speaker {speaker_name} is not in our database!"));
     };
     let Some(measurements) = record.get("measurements").and_then(Value::as_object) else {
         return Response::error("No measurements");
     };
-    let Some(measurement) = measurements.get(speaker_version) else {
+    let base_version = speaker_version
+        .strip_suffix("_eq")
+        .unwrap_or(speaker_version);
+    let Some(measurement) = measurements.get(base_version) else {
         let valid = measurements.keys().cloned().collect::<Vec<_>>().join(", ");
         return Response::error(&format!(
             "Version {speaker_version} is not known for speaker {speaker_name}! Valid keys are ({valid})."
@@ -707,10 +733,8 @@ fn speaker_measurement_data(
     if !safe_segment(origin) {
         return Response::error(&format!("Invalid origin {origin}!"));
     }
-    if demo && origin != "ASR" {
-        return Response::error("Demo access is limited to ASR measurements!");
-    }
-    let Some(upper_dir) = safe_path(&state.spin_files, &[speaker_name]) else {
+    let directory = graph_directory_name(speaker_name);
+    let Some(upper_dir) = safe_path(&state.spin_files, &[&directory]) else {
         return Response::error(&format!("Invalid path for speaker {speaker_name}!"));
     };
     let Some(dir_data) = safe_path(&upper_dir, &[origin, speaker_version]) else {
@@ -753,38 +777,33 @@ fn speaker_measurement_data(
             "Speaker {speaker_name} does not have precomputed {measurement_name} in format {measurement_format} for origin {origin} and version {speaker_version}!"
         ));
     }
-    let resource = format!("{speaker_name}/{origin}/{speaker_version}/{measurement_name}");
-    let Ok(text) = std::fs::read_to_string(&measurement_file) else {
+    let Ok(bytes) = std::fs::read(&measurement_file) else {
         return Response::error("fetching measurements failed");
     };
-    let secret = fingerprint::secret_from_env();
-    if secret.is_empty() || demo {
-        return Response::json(200, &Value::Array(vec![Value::from(text)]));
+    let Ok(figure) = serde_json::from_slice(&bytes) else {
+        return Response::error("Invalid measurement JSON");
+    };
+    let mut response_metadata = measurement.clone();
+    if let Some(fields) = response_metadata.as_object_mut() {
+        fields.insert(
+            "data_version".into(),
+            format!("sha256:{:x}", Sha256::digest(&bytes)).into(),
+        );
     }
-    match serde_json::from_str::<Value>(&text) {
-        Ok(payload) if payload.is_object() => {
-            let fingerprinted = fingerprint::apply_to_figure(
-                &payload,
-                key_id,
-                &resource,
-                &secret,
-                fingerprint::amplitude_from_env(),
-            );
-            let inner = serde_json::to_string(&fingerprinted).unwrap_or(text);
-            Response::json(200, &Value::Array(vec![Value::from(inner)]))
-        }
-        _ => Response::json(200, &Value::Array(vec![Value::from(text)])),
+    if base_version != speaker_version {
+        response_metadata["modifications"] = serde_json::json!(["Equalization"]);
     }
+    measurement_response(&measurement_name, response_metadata, figure)
 }
 
 fn headphone_frequency_response(
     state: &State,
     segments: &[String],
     request: &Request,
-    key_id: &str,
+    app: bool,
 ) -> Response {
     let headphone_name = &segments[2];
-    let Some(record) = state.headphones.parse_record(headphone_name) else {
+    let Some(record) = state.headphones.parse_record_for(headphone_name, app) else {
         return Response::error(&format!(
             "Headphone {headphone_name} is not in our database!"
         ));
@@ -826,32 +845,165 @@ fn headphone_frequency_response(
             "No frequency response data for {headphone_name} ({meas_key})"
         ));
     }
-    let resource = format!("{headphone_name}/{meas_key}/frequency_response");
-    let secret = fingerprint::secret_from_env();
     let Ok(text) = std::fs::read_to_string(&csv_path) else {
         return Response::error("fetching frequency response failed");
     };
-    let body = if secret.is_empty() {
-        text
-    } else {
-        fingerprint::apply_to_csv_text(
-            &text,
-            key_id,
-            &resource,
-            &secret,
-            fingerprint::amplitude_from_env(),
-        )
-    };
-    Response {
+    let measurement = &measurements[&meas_key];
+    match query_value(request, "format") {
+        None | Some("json") => {
+            return measurement_response(
+                "Frequency Response",
+                measurement.clone(),
+                serde_json::json!({ "format": "csv", "data": text }),
+            );
+        }
+        Some("csv") => {}
+        Some(_) => {
+            return Response::json(
+                400,
+                &serde_json::json!({ "detail": "Unknown frequency response format" }),
+            );
+        }
+    }
+    let mut response = Response {
         status: 200,
         content_type: "text/csv; charset=utf-8".to_owned(),
-        body: body.into_bytes(),
+        body: text.into_bytes(),
         extra_headers: Vec::new(),
-    }
+    };
+    cache_measurement(&mut response);
+    license_header(&mut response, measurement);
+    response
 }
 
-fn route(state: &State, request: &mut Request) -> Response {
-    let segments: Vec<&str> = request.segments.iter().map(String::as_str).collect();
+fn headphone_measurement_data(
+    state: &State,
+    name: &str,
+    version: &str,
+    graph: &str,
+    request: &Request,
+    app: bool,
+) -> Response {
+    if request.method != "GET" {
+        return Response::json(405, &serde_json::json!({ "detail": "Method Not Allowed" }));
+    }
+    let graph_version = match query_value(request, "eq") {
+        None => version.to_owned(),
+        Some(eq @ ("autoeq_flat" | "autoeq_score")) => format!("{version}_eq_{eq}"),
+        Some(_) => {
+            return Response::json(
+                400,
+                &serde_json::json!({ "detail": "Unknown headphone EQ variant" }),
+            );
+        }
+    };
+    if !safe_segment(version) || !compare::HEADPHONE_MEASUREMENTS.contains(&graph) {
+        return Response::json(
+            400,
+            &serde_json::json!({ "detail": "Unknown headphone graph" }),
+        );
+    }
+    let not_found = || {
+        Response::json(
+            404,
+            &serde_json::json!({ "detail": "Headphone measurement unavailable" }),
+        )
+    };
+    let Some(record) = state.headphones.parse_record_for(name, app) else {
+        return not_found();
+    };
+    let Some(measurement) = record
+        .get("measurements")
+        .and_then(|measurements| measurements.get(version))
+    else {
+        return not_found();
+    };
+    let Some(origin) = measurement.get("origin").and_then(Value::as_str) else {
+        return not_found();
+    };
+    let filename = format!("{graph}.json");
+    let directory = graph_directory_name(name);
+    let Some(figure) = safe_path(
+        &state.headphone_graph_files,
+        &[&directory, origin, &graph_version, &filename],
+    )
+    .and_then(|path| std::fs::read(path).ok())
+    .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+    .or_else(|| {
+        let path = safe_path(
+            &state.headphone_graph_files,
+            &[&directory, origin, &graph_version, "traces", &filename],
+        )?;
+        compare::headphone_figure(&path).ok()
+    }) else {
+        return not_found();
+    };
+    let mut metadata = measurement.clone();
+    if let Some(eq) = query_value(request, "eq") {
+        metadata["modifications"] = serde_json::json!([eq]);
+    }
+    measurement_response(graph, metadata, figure)
+}
+
+/// Whether every measurement a picture request draws from is public.
+/// Restricted (`public_api = false`) measurements render monochrome.
+fn graph_request_is_public(
+    state: &State,
+    query: &std::collections::HashMap<String, String>,
+) -> bool {
+    let (Some(speaker), Some(version)) = (query.get("speaker"), query.get("version")) else {
+        return false;
+    };
+    let store = if query.get("kind").is_some_and(|kind| kind == "headphone") {
+        &state.headphones
+    } else {
+        &state.speakers
+    };
+    store.measurement_is_public(speaker, version)
+}
+
+fn compare_request_is_public(
+    state: &State,
+    query: &std::collections::HashMap<String, String>,
+) -> bool {
+    ["a", "b"].iter().all(|prefix| {
+        let (Some(speaker), Some(version)) = (
+            query.get(&format!("{prefix}_speaker")),
+            query.get(&format!("{prefix}_version")),
+        ) else {
+            return false;
+        };
+        state.speakers.measurement_is_public(speaker, version)
+    })
+}
+
+fn route(state: &State, request: &Request) -> Response {
+    // Native-app routes (`/v1/app/...`) mirror `/v1/...` over the
+    // unfiltered records, including `public_api = false` measurements.
+    // They exist only when a token is configured and require it.
+    let app =
+        request.segments.len() >= 2 && request.segments[0] == "v1" && request.segments[1] == "app";
+    if app {
+        if state.app_token_sha256.is_none() {
+            return Response::json(404, &serde_json::json!({ "detail": "Not Found" }));
+        }
+        if !app_authorized(state, request) {
+            let mut response =
+                Response::json(401, &serde_json::json!({ "detail": "Unauthorized" }));
+            response
+                .extra_headers
+                .push(("WWW-Authenticate".into(), "Bearer".into()));
+            return response;
+        }
+    }
+    let effective: Vec<String> = if app {
+        std::iter::once("v1".to_owned())
+            .chain(request.segments[2..].iter().cloned())
+            .collect()
+    } else {
+        request.segments.clone()
+    };
+    let segments: Vec<&str> = effective.iter().map(String::as_str).collect();
     // Public documentation, as with FastAPI.
     match segments.as_slice() {
         ["docs"] => return docs_response("swagger"),
@@ -862,7 +1014,7 @@ fn route(state: &State, request: &mut Request) -> Response {
         _ => {}
     }
     // Public comparison picture, rendered from the pristine bundles
-    // and hardened so the underlying data is never exposed. Query:
+    // and encoded as lossless WebP. Query:
     // `measurement`, `a_speaker/a_origin/a_version`,
     // `b_speaker/b_origin/b_version`, `w` (900 or 1400). The website
     // requests `/compare-render/compare.webp` (nginx snippet location),
@@ -874,8 +1026,10 @@ fn route(state: &State, request: &mut Request) -> Response {
     // `/graph-render/graph.webp?measurement&speaker&origin&version&w`.
     let is_graph = segments.as_slice() == ["graph.webp"]
         || segments.as_slice() == ["graph-render", "graph.webp"];
+    let is_pair = segments.as_slice() == ["compare-render", "paired-v1.zip"];
     if segments.as_slice() == ["compare.webp"]
         || segments.as_slice() == ["compare-render", "compare.webp"]
+        || is_pair
         || is_graph
     {
         let result = if is_graph {
@@ -888,19 +1042,42 @@ fn route(state: &State, request: &mut Request) -> Response {
             } else {
                 &state.spin_files
             };
-            compare::serve_graph(root, &state.compare, &request.query)
+            let monochrome = !graph_request_is_public(state, &request.query);
+            compare::serve_graph_with_access(root, &state.compare, &request.query, monochrome)
         } else {
-            compare::serve(&state.spin_files, &state.compare, &request.query)
+            let layout = if is_pair {
+                compare::ComparisonLayout::Paired
+            } else {
+                compare::ComparisonLayout::Overlay
+            };
+            let monochrome = !compare_request_is_public(state, &request.query);
+            compare::serve_with_access(
+                &state.spin_files,
+                &state.compare,
+                &request.query,
+                layout,
+                monochrome,
+            )
         };
         return match result {
             Ok(picture) => Response {
                 status: 200,
-                content_type: "image/webp".to_owned(),
+                content_type: if is_pair {
+                    "application/zip"
+                } else {
+                    "image/webp"
+                }
+                .to_owned(),
                 body: picture.body,
                 extra_headers: vec![
                     (
                         "Cache-Control".to_owned(),
-                        "public, max-age=31536000, immutable".to_owned(),
+                        if is_pair {
+                            "public, max-age=86400"
+                        } else {
+                            "public, max-age=31536000, immutable"
+                        }
+                        .to_owned(),
                     ),
                     (
                         "X-Compare-Cache".to_owned(),
@@ -924,121 +1101,20 @@ fn route(state: &State, request: &mut Request) -> Response {
             }
         };
     }
-    // `/demo/v1/...` mirrors the speaker routes without an API key,
-    // restricted to the demo set and its ASR measurements.
-    let demo = segments.first() == Some(&"demo");
-    let effective: Vec<String> = if demo {
-        request.segments.iter().skip(1).cloned().collect()
-    } else {
-        request.segments.clone()
-    };
-    let segments: Vec<&str> = effective.iter().map(String::as_str).collect();
-    let is_speaker_route = matches!(
-        segments.as_slice(),
-        ["v1", "brands"]
-            | ["v1", "speakers"]
-            | ["v1", "speaker", _, "metadata"]
-            | ["v1", "speaker", _, "versions"]
-            | ["v1", "speaker", _, "version", _, "measurements"]
-            | ["v1", "speaker", _, "version", _, "measurements", _]
-    );
-    let is_pack_key_route = segments.as_slice() == ["v1", "pack", "key"];
-    let is_api_route = is_speaker_route
-        || is_pack_key_route
-        || matches!(
-            segments.as_slice(),
-            ["v1", "headphones"]
-                | ["v1", "headphone", "brands"]
-                | ["v1", "headphone", "shapes"]
-                | ["v1", "headphone", _, "metadata"]
-                | ["v1", "headphone", _, "versions"]
-                | ["v1", "headphone", _, "frequency_response"]
-                | ["v1", "validate"]
-        );
-    if !is_api_route || (demo && !is_speaker_route && !is_pack_key_route) {
-        return Response::json(404, &serde_json::json!({ "detail": "Not Found" }));
+    if request.method != "GET" && segments.as_slice() != ["v1", "validate"] {
+        return Response::json(405, &serde_json::json!({ "detail": "Method Not Allowed" }));
     }
-    let (key_id, _email) = if demo {
-        ("demo".to_owned(), String::new())
-    } else {
-        match authenticate(request) {
-            Ok(account) => account,
-            Err(response) => return response,
-        }
-    };
-
-    request.key_id = Some(key_id.clone());
-
     match segments.as_slice() {
-        ["v1", "pack", "key"] => pack_key_response(demo),
-        ["v1", "brands"] => {
-            if demo {
-                let mut brands: Vec<String> = Vec::new();
-                for name in &state.demo_speakers {
-                    if let Some(brand) = state.speakers.parse_record(name).and_then(|record| {
-                        record
-                            .get("brand")
-                            .and_then(Value::as_str)
-                            .map(ToOwned::to_owned)
-                    }) && !brands.contains(&brand)
-                    {
-                        brands.push(brand);
-                    }
-                }
-                brands.sort();
-                Response::json(
-                    200,
-                    &Value::Array(brands.into_iter().map(Value::from).collect()),
-                )
-            } else {
-                Response::json(
-                    200,
-                    &Value::Array(
-                        state
-                            .speakers
-                            .brands
-                            .iter()
-                            .cloned()
-                            .map(Value::from)
-                            .collect(),
-                    ),
-                )
-            }
+        ["v1", "brands"] => Response::json(200, &serde_json::json!(state.speakers.brands)),
+        ["v1", "speakers"] => {
+            Response::json(200, &serde_json::json!(state.speakers.names_for(app)))
         }
-        ["v1", "speakers"] => Response::json(
-            200,
-            &Value::Array(
-                if demo {
-                    &state.demo_speakers
-                } else {
-                    &state.speakers.names
-                }
-                .iter()
-                .cloned()
-                .map(Value::from)
-                .collect(),
-            ),
-        ),
-        ["v1", "speaker", name, "metadata"] => {
-            if demo {
-                match demo_record(state, name) {
-                    Some(record) => Response::json(200, &record),
-                    None => Response::error("Speaker not found"),
-                }
-            } else {
-                match state.speakers.records.get(*name) {
-                    Some(raw) => Response::json_text(200, raw.clone()),
-                    None => Response::error("Speaker not found"),
-                }
-            }
-        }
+        ["v1", "speaker", name, "metadata"] => match state.speakers.raw_record_for(name, app) {
+            Some(raw) => Response::json_text(200, raw.clone()),
+            None => Response::error("Speaker not found"),
+        },
         ["v1", "speaker", name, "versions"] => {
-            let record = if demo {
-                demo_record(state, name)
-            } else {
-                state.speakers.parse_record(name)
-            };
-            let Some(record) = record else {
+            let Some(record) = state.speakers.parse_record_for(name, app) else {
                 return Response::error(&format!("Speaker {name} is not in our database!"));
             };
             let versions: Vec<Value> = record
@@ -1049,10 +1125,10 @@ fn route(state: &State, request: &mut Request) -> Response {
             Response::json(200, &Value::Array(versions))
         }
         ["v1", "speaker", _, "version", _, "measurements"] => {
-            speaker_measurements_list(state, &effective, demo)
+            speaker_measurements_list(state, &effective, app)
         }
         ["v1", "speaker", _, "version", _, "measurements", _] => {
-            speaker_measurement_data(state, &effective, request, &key_id, demo)
+            speaker_measurement_data(state, &effective, request, app)
         }
         ["v1", "headphones"] => {
             let brand = query_value(request, "brand").map(str::to_lowercase);
@@ -1128,12 +1204,12 @@ fn route(state: &State, request: &mut Request) -> Response {
                 &Value::Array(shapes.into_iter().map(Value::from).collect()),
             )
         }
-        ["v1", "headphone", name, "metadata"] => match state.headphones.records.get(*name) {
+        ["v1", "headphone", name, "metadata"] => match state.headphones.raw_record_for(name, app) {
             Some(raw) => Response::json_text(200, raw.clone()),
             None => Response::error("Headphone not found"),
         },
         ["v1", "headphone", name, "versions"] => {
-            let Some(record) = state.headphones.parse_record(name) else {
+            let Some(record) = state.headphones.parse_record_for(name, app) else {
                 return Response::error(&format!("Headphone {name} is not in our database!"));
             };
             let versions: Vec<Value> = record
@@ -1144,8 +1220,17 @@ fn route(state: &State, request: &mut Request) -> Response {
             Response::json(200, &Value::Array(versions))
         }
         ["v1", "headphone", _, "frequency_response"] => {
-            headphone_frequency_response(state, &request.segments, request, &key_id)
+            headphone_frequency_response(state, &effective, request, app)
         }
+        [
+            "v1",
+            "headphone",
+            name,
+            "version",
+            version,
+            "measurements",
+            graph,
+        ] => headphone_measurement_data(state, name, version, graph, request, app),
         ["v1", "validate"] => {
             if request.method != "POST" {
                 return Response::json(405, &serde_json::json!({ "detail": "Method Not Allowed" }));
@@ -1210,30 +1295,22 @@ fn docs_response(kind: &str) -> Response {
 }
 
 fn openapi_spec() -> String {
-    let description = "## Request an API key\n\nAPI access requires **manual approval** \
-        and a personal API key. There is no public registration or automatic approval.\n\n\
-        Email pierre@spinorama.org with the subject **[AUTH]: API access request — your name or project**.\n\n\
-        In your email, explain:\n\n- **Who you are:** your name and, if relevant, organization or project.\n\
-        - **Why you want access:** what you plan to build or research and how you will use the data.\n\
-        - Whether you intend to publish or redistribute data, and whether your use is commercial.\n\n\
-        Missing, invalid, expired or revoked keys return **401 Unauthorized**.\n\n\
-        ## Demo\n\nThe `/demo/v1/...` prefix mirrors the speaker routes without a key, \
-        for a fixed demo set of 10 speakers measured by ASR (Audio Science Review) \
-        and published in 2024. Only those speakers and their ASR measurements are \
-        available there, with pristine (unfingerprinted) data.\n\n\
-        One-dimensional scatter curves and headphone CSV responses carry a per-key variation (at most 0.05 dB) \
-        used only to identify the source of leaked data. Contour, surface, and other non-scatter formats are not fingerprinted. ErinsAudioCorner measurements \
-        are not available through this API.\n\n## Measurement data license\n\n\
-        Unless otherwise stated, measurement data is licensed under CC BY-NC-SA 4.0. \
-        Commercial use is not permitted under this license.";
+    let description = "The API serves published measurements without an account. \
+        Licence-restricted measurements (`public_api = false` in the source metadata, \
+        which currently covers Erin's Audio Corner data) are excluded from numerical \
+        downloads; their graphs are available on the website as black-and-white \
+        pictures only.\n\n\
+        ## Measurement data and licensing\n\n\
+        Measurement-specific terms take precedence. ASR measurements are marked CC BY-NC-SA 4.0; \
+        other measurements may have different or unknown terms. Commercial use is not permitted \
+        under CC BY-NC-SA 4.0. Speaker and headphone figure responses include the graph name in \
+        `measurement` and the measurement record in `metadata`, alongside the Plotly `data` and \
+        `layout` fields. The headphone frequency-response export supports `?format=json` to return \
+        the same metadata envelope with the CSV text in `data`. Responses include an HTTP Link \
+        header with `rel=license` when the license URL is known. Metadata includes attribution, \
+        source_url, license, and review publication dates when known. `data_version` is a SHA-256 \
+        digest of the stored speaker figure. `/v1` identifies the API version.";
     let operation = |summary: &str| {
-        serde_json::json!({
-            "summary": summary,
-            "security": [{ "APIKey": [] }],
-            "responses": { "200": { "description": "OK" } }
-        })
-    };
-    let demo_operation = |summary: &str| {
         serde_json::json!({
             "summary": summary,
             "responses": { "200": { "description": "OK" } }
@@ -1246,7 +1323,7 @@ fn openapi_spec() -> String {
             "description": description,
             "version": SOFTWARE_VERSION,
             "license": {
-                "name": "Measurement data: CC BY-NC-SA 4.0 (unless otherwise stated)",
+                "name": "Measurement data: CC BY-NC-SA 4.0 where indicated; source-specific terms apply",
                 "url": "https://creativecommons.org/licenses/by-nc-sa/4.0/"
             }
         },
@@ -1255,15 +1332,6 @@ fn openapi_spec() -> String {
             { "name": "headphone", "description": "Headphone measurements and metadata" },
             { "name": "validation", "description": "Data validation endpoints" }
         ],
-        "components": {
-            "securitySchemes": {
-                "APIKey": {
-                    "type": "http",
-                    "scheme": "bearer",
-                    "description": "Request a key from pierre@spinorama.org (subject: [AUTH]: API access request). Paste only your key here, without the Bearer prefix."
-                }
-            }
-        },
         "paths": {
             "/v1/brands": { "get": operation("List brands") },
             "/v1/speakers": { "get": operation("List speakers") },
@@ -1271,23 +1339,25 @@ fn openapi_spec() -> String {
             "/v1/speaker/{speaker_name}/versions": { "get": operation("Speaker versions") },
             "/v1/speaker/{speaker_name}/version/{speaker_version}/measurements": { "get": operation("Measurement names") },
             "/v1/speaker/{speaker_name}/version/{speaker_version}/measurements/{measurement_name}": { "get": operation("Measurement data") },
-            "/v1/pack/key": { "get": operation("Release the native-app measurement-pack key (30-day cache)") },
+
             "/v1/headphones": { "get": operation("List headphones") },
             "/v1/headphone/brands": { "get": operation("Headphone brands") },
             "/v1/headphone/shapes": { "get": operation("Headphone shapes") },
             "/v1/headphone/{headphone_name}/metadata": { "get": operation("Headphone metadata") },
             "/v1/headphone/{headphone_name}/versions": { "get": operation("Headphone versions") },
-            "/v1/headphone/{headphone_name}/frequency_response": { "get": operation("Headphone frequency response (CSV)") },
-            "/demo/v1/brands": { "get": demo_operation("List brands (demo set, no key required)") },
-            "/demo/v1/pack/key": { "get": demo_operation("Release the demo measurement-pack key (no key required)") },
-            "/demo/v1/speakers": { "get": demo_operation("List the 10 demo speakers (no key required)") },
-            "/demo/v1/speaker/{speaker_name}/metadata": { "get": demo_operation("Demo speaker metadata (ASR measurements only)") },
-            "/demo/v1/speaker/{speaker_name}/versions": { "get": demo_operation("Demo speaker versions (ASR only)") },
-            "/demo/v1/speaker/{speaker_name}/version/{speaker_version}/measurements": { "get": demo_operation("Demo measurement names") },
-            "/demo/v1/speaker/{speaker_name}/version/{speaker_version}/measurements/{measurement_name}": { "get": demo_operation("Demo measurement data (pristine)") },
+            "/v1/headphone/{headphone_name}/frequency_response": { "get": operation("Headphone frequency response with metadata and CSV text. Use format=csv for CSV.") },
+            "/v1/headphone/{headphone_name}/version/{version}/measurements/{graph}": { "get": operation("Headphone figure including target and EQ curves (JSON). Optional eq query parameter: autoeq_flat or autoeq_score.") },
+
+
+
+
+
+
+
             "/v1/validate": { "post": operation("Validate speaker metadata") },
-            "/graph.webp": { "get": { "summary": "Single-speaker graph picture rendered on the fly with display options; query: measurement, speaker/origin/version, w (900|1400), trend, zones, annotations, grid, legend (0/1), smooth (octaves 0..1), splrange (dB). Cached by content hash; no key required.", "responses": { "200": { "description": "image/webp" }, "400": { "description": "Invalid parameters" }, "404": { "description": "Graph data not available" }, "503": { "description": "Render budget exhausted (Retry-After)" } } } },
-            "/compare.webp": { "get": { "summary": "Two-speaker overlay picture (one colour per speaker, A solid / B dashed, one marker shape per measurement), rendered from private bundles and cached by content hash; query: measurement, a_speaker/a_origin/a_version, b_speaker/b_origin/b_version, w (900|1400). No key required; the hardened WebP never exposes the underlying data.", "responses": { "200": { "description": "image/webp" }, "400": { "description": "Invalid parameters" }, "404": { "description": "Comparison data not available" }, "503": { "description": "Render budget exhausted (Retry-After)" } } } }
+            "/graph.webp": { "get": { "summary": "Single-speaker graph picture rendered on the fly with display options; query: measurement, speaker/origin/version, w (900|1400), trend, zones, annotations, grid, legend (0/1), smooth (octaves 0..1), splrange (dB). Cached by content hash.", "responses": { "200": { "description": "image/webp" }, "400": { "description": "Invalid parameters" }, "404": { "description": "Graph data not available" }, "503": { "description": "Render budget exhausted (Retry-After)" } } } },
+            "/compare.webp": { "get": { "summary": "Two-speaker overlay picture (one colour per speaker, A solid / B dashed, one marker shape per measurement), rendered from private bundles and cached by content hash; query: measurement, a_speaker/a_origin/a_version, b_speaker/b_origin/b_version, w (900|1400).", "responses": { "200": { "description": "image/webp" }, "400": { "description": "Invalid parameters" }, "404": { "description": "Comparison data not available" }, "503": { "description": "Render budget exhausted (Retry-After)" } } } },
+            "/compare-render/paired-v1.zip": { "get": { "summary": "Two lossless WebP images with source captions with shared axes and identical dimensions. Takes the overlay query parameters.", "responses": { "200": { "description": "ZIP containing a.webp and b.webp in comparison order" }, "400": { "description": "Invalid parameters" }, "404": { "description": "Comparison data not available" }, "503": { "description": "Render budget exhausted (Retry-After)" } } } }
         }
     });
     serde_json::to_string(&spec).unwrap_or_default()
@@ -1375,18 +1445,24 @@ fn read_request(reader: &mut BufReader<impl Read>) -> Result<Option<Request>> {
         query,
         headers,
         body,
-        key_id: None,
     }))
 }
 
 fn write_response(writer: &mut impl Write, response: &Response) -> Result<()> {
     let mut head = format!(
-        "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: private, no-store\r\nConnection: close\r\n",
+        "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Expose-Headers: Link\r\n",
         response.status,
         reason(response.status),
         response.content_type,
         response.body.len()
     );
+    if !response
+        .extra_headers
+        .iter()
+        .any(|(name, _)| name.eq_ignore_ascii_case("Cache-Control"))
+    {
+        head.push_str("Cache-Control: no-store\r\n");
+    }
     for (name, value) in &response.extra_headers {
         head.push_str(&format!("{name}: {value}\r\n"));
     }
@@ -1413,14 +1489,26 @@ fn handle_stream<S: Read + Write + TryCloneStream>(state: &State, stream: S) {
         deadline: Instant::now() + REQUEST_DEADLINE,
     });
     match read_request(&mut reader) {
-        Ok(Some(mut request)) => {
+        Ok(Some(request)) => {
             let request_id = request
                 .headers
                 .get("x-request-id")
                 .filter(|id| id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()))
                 .cloned()
                 .unwrap_or(local_id);
-            let mut response = route(state, &mut request);
+            let mut response = route(state, &request);
+            // Authenticated app payloads must never land in shared caches.
+            if request.segments.len() >= 2
+                && request.segments[0] == "v1"
+                && request.segments[1] == "app"
+            {
+                response
+                    .extra_headers
+                    .retain(|(name, _)| !name.eq_ignore_ascii_case("Cache-Control"));
+                response
+                    .extra_headers
+                    .push(("Cache-Control".to_owned(), "private, no-store".to_owned()));
+            }
             response
                 .extra_headers
                 .push(("X-Request-ID".to_owned(), request_id.clone()));
@@ -1449,8 +1537,7 @@ fn handle_stream<S: Read + Write + TryCloneStream>(state: &State, stream: S) {
                     "request_id": request_id, "method": request.method,
                     "resource": request.segments.join("/").chars().take(512).collect::<String>(),
                     "status": response.status, "duration_ms": started.elapsed().as_millis(),
-                    "key_id": request.key_id, "render_outcome": render_outcome,
-                    "authentication_failed": response.status == 401, "response_written": written,
+                    "render_outcome": render_outcome, "response_written": written,
                 })
             );
         }
@@ -1463,7 +1550,7 @@ fn handle_stream<S: Read + Write + TryCloneStream>(state: &State, stream: S) {
                     "event": "http.request.rejected", "status": 400,
                     "timestamp_unix_ms": timestamp.as_millis(), "timestamp_utc": utc_timestamp(UNIX_EPOCH + timestamp), "request_id": local_id,
                     "duration_ms": started.elapsed().as_millis(), "resource": null,
-                    "key_id": null, "render_outcome": null,
+                    "render_outcome": null,
                 })
             );
             let _ = write_response(
@@ -1630,25 +1717,23 @@ fn main() -> std::process::ExitCode {
             }
         };
     }
-    if args.first().map(String::as_str) == Some("keys") {
-        return match keys::cli(&args[1..]) {
-            Ok(output) => {
-                println!("{output}");
-                std::process::ExitCode::SUCCESS
-            }
-            Err(error) => {
-                eprintln!("{error:#}");
-                std::process::ExitCode::FAILURE
-            }
-        };
+    match args.first().map(String::as_str) {
+        Some("--help" | "-h") => {
+            println!("Usage: spinorama-api [serve | graph-variants SPEAKER [OPTIONS]]");
+            return std::process::ExitCode::SUCCESS;
+        }
+        None | Some("serve") => {}
+        Some(command) => {
+            eprintln!("Unknown command: {command}");
+            return std::process::ExitCode::FAILURE;
+        }
     }
     let run = || -> Result<()> {
         let state = Arc::new(load_state()?);
         log_line(format_args!(
-            "{} speakers, {} headphones, {} demo speakers",
+            "{} speakers, {} headphones",
             state.speakers.names.len(),
             state.headphones.names.len(),
-            state.demo_speakers.len()
         ));
         serve(state)
     };
@@ -1666,34 +1751,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn demo_selection_is_deterministic_and_fixed_size() {
-        let candidates: Vec<String> = (0..25).map(|i| format!("Speaker {i:02}")).collect();
-        let first = select_demo_speakers(&candidates);
-        let second = select_demo_speakers(&candidates);
-        assert_eq!(first, second, "same catalogue must give the same demo set");
-        assert_eq!(first.len(), DEMO_COUNT);
-        assert!(
-            first.iter().all(|name| candidates.contains(name)),
-            "demo set must be a subset of the candidates"
-        );
-        let mut sorted = first.clone();
-        sorted.sort();
-        assert_eq!(first, sorted, "demo listing is sorted");
-    }
-
-    #[test]
     fn default_api_files_stay_outside_nginx_roots() {
         assert_eq!(DEFAULT_API_FILES, "/home/spin/spinorama-data/api");
         assert!(
             !Path::new(DEFAULT_API_FILES).starts_with("/var/www"),
             "private measurement data must not live in a web root"
         );
-    }
-
-    #[test]
-    fn demo_selection_takes_all_when_fewer_candidates() {
-        let candidates = vec!["A Speaker".to_owned(), "B Speaker".to_owned()];
-        assert_eq!(select_demo_speakers(&candidates), candidates);
-        assert!(select_demo_speakers(&[]).is_empty());
     }
 }

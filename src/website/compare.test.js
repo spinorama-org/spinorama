@@ -15,6 +15,7 @@ const flush = async () => { for (let i = 0; i < 30; i++) await Promise.resolve()
 const picture = () => ({ ok: true, status: 200, blob: async () => new Blob(['image']) });
 
 beforeEach(() => {
+    vi.resetModules();
     localStorage.clear();
     document.body.innerHTML = `
       <div data-num="0">
@@ -26,6 +27,10 @@ beforeEach(() => {
           <fieldset id="compare-fieldset-version0"><select id="compare-select-version0"></select></fieldset>
           <fieldset id="compare-fieldset-version1"><select id="compare-select-version1"></select></fieldset>
           <select id="compare-select-graph"></select>
+          <select id="compare-select-layout">
+            <option value="overlay">Overlay</option>
+            <option value="paired">Paired</option>
+          </select>
         </form>
         <form id="compare-graph-options">
           <input type="checkbox" name="trend" checked>
@@ -47,6 +52,46 @@ beforeEach(() => {
         this.setAttribute('src', value);
         queueMicrotask(() => this.dispatchEvent(new Event('load')));
     });
+});
+
+it('opens a paired link with two individual images and restores it on Back', async () => {
+    const shared = '/compare.html?speaker0=Alpha%20One&origin0=ASR&version0=asr'
+        + '&speaker1=Beta%20Two&origin1=ASR&version1=asr_eq&measurement=On%20Axis&layout=paired';
+    window.history.replaceState(null, '', shared);
+    await import('./compare.js');
+    await flush();
+
+    const layout = document.querySelector('#compare-select-layout');
+    const images = () => [...document.querySelectorAll('#plotZone img')];
+    expect(layout.value).toBe('paired');
+    expect(images().map(image => image.alt)).toEqual(['On Axis for Alpha One', 'On Axis for Beta Two']);
+    expect(images().map(image => new URL(image.src).pathname)).toEqual([
+        expect.stringMatching(/\/speakers\/Alpha%20One\/ASR\/asr\/On%20Axis\.webp$/),
+        expect.stringMatching(/\/speakers\/Beta%20Two\/ASR\/asr_eq\/On%20Axis\.webp$/),
+    ]);
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual([
+        '/v1/speaker/Alpha%20One/version/asr/measurements/On%20Axis',
+        '/v1/speaker/Beta%20Two/version/asr_eq/measurements/On%20Axis',
+    ]);
+
+    layout.value = 'overlay';
+    layout.dispatchEvent(new Event('change', { bubbles: true }));
+    await flush();
+    expect(images()).toHaveLength(1);
+    expect(fetch.mock.calls.at(-1)[0]).toMatch(/^\/compare-render\//);
+    const params = new URLSearchParams(location.search);
+    expect(params.has('layout')).toBe(false);
+    expect(params.get('origin0')).toBe('ASR');
+    expect(params.get('version1')).toBe('asr_eq');
+
+    await new Promise(resolve => {
+        window.addEventListener('popstate', resolve, { once: true });
+        window.history.back();
+    });
+    await flush();
+    expect(new URLSearchParams(location.search).get('layout')).toBe('paired');
+    expect(layout.value).toBe('paired');
+    expect(images()).toHaveLength(2);
 });
 
 afterEach(() => {

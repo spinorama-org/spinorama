@@ -2,51 +2,108 @@
 //! the desktop binaries (`spinorama`, macOS/Linux/Windows), the
 //! wasm build, and the mobile host crates (`ios/`, `android/`).
 //!
-//! Measurement data comes from the encrypted `.spack` bundle when
-//! one is installed (see `api::pack` and the `spinorama-pack`
-//! crate), and otherwise from the live spinorama-api (demo or
-//! bearer-key) exactly as before.
+//! Measurements are fetched from the public Spinorama API. Saved graph
+//! images can also be viewed offline.
 
 // Rust guideline compliant 2026-02-21
 
 use gpui::*;
 use gpui_miniapp::{MiniApp, MiniAppConfig};
 
+mod analytics;
 pub mod api;
 mod app;
-pub mod auth;
 #[cfg(all(target_os = "macos", feature = "capture-bench"))]
 mod capture_bench;
+mod catalog;
+mod catalog_search;
+mod comparison;
+mod eq;
+mod eq_export;
 #[cfg(all(target_os = "macos", feature = "capture-bench"))]
 mod headless;
-pub mod pack;
+mod headphones;
+mod links;
+#[cfg(target_os = "macos")]
+mod macos_urls;
+#[cfg(not(target_family = "wasm"))]
+mod open_urls;
+mod preferences;
+mod public_assets;
+mod public_http;
+mod published_catalog;
 mod render;
 #[cfg(all(target_os = "macos", feature = "capture-bench"))]
 mod render_images;
+mod secure_window;
+mod speaker_search;
 mod spinorama_section;
+mod strings;
 pub mod types;
+#[cfg(all(target_os = "macos", feature = "capture-bench"))]
+mod ui_bench;
 mod utils;
+#[cfg(all(target_os = "macos", feature = "capture-bench"))]
+mod visual_capture;
+#[cfg(not(target_family = "wasm"))]
+mod visual_matrix;
 
+#[cfg(any(target_os = "android", target_os = "ios"))]
+#[doc(inline)]
+pub use app::ActivitySession;
 pub use app::SpinoramaApp;
+#[cfg(any(target_os = "android", target_os = "ios"))]
+#[doc(inline)]
+pub use app::{MobileStartupFrame, MobileStartupTarget};
+#[cfg(any(target_os = "android", target_os = "ios"))]
+#[doc(inline)]
+pub use eq_export::set_eq_file_exporter;
+#[cfg(any(target_os = "android", target_os = "ios"))]
+#[doc(inline)]
+pub use links::set_link_sharer;
+#[cfg(target_os = "android")]
+#[doc(inline)]
+pub use links::set_website_browser;
+#[cfg(any(target_os = "android", target_os = "ios"))]
+#[doc(inline)]
+pub use open_urls::deliver_activity_session;
+#[cfg(not(target_family = "wasm"))]
+#[doc(inline)]
+pub use open_urls::deliver_website_url;
 
 /// Opens the viewer in a desktop/wasm window (MiniApp shell).
 pub fn run_app() {
+    #[cfg(target_os = "macos")]
+    let _url_handler = macos_urls::register();
+
+    let preferences = preferences::LocalState::open(None);
+    let saved = preferences.values();
     let config = MiniAppConfig::new("Spinorama")
         .size(1200.0, 800.0)
         .with_theme(true)
+        .with_i18n(true)
         .scrollable(false);
+    let config = match saved
+        .language
+        .as_deref()
+        .and_then(gpui_miniapp::language_from_code)
+    {
+        Some(language) => config.initial_language(language),
+        None => config,
+    };
+    let config = match saved
+        .theme
+        .as_deref()
+        .and_then(gpui_miniapp::theme_from_name)
+    {
+        Some(variant) => config.initial_theme(variant),
+        None => config,
+    };
     #[cfg(target_family = "wasm")]
     let config = config.initial_theme(gpui_miniapp::web_initial_theme());
     #[cfg(target_family = "wasm")]
     let config = config.initial_design(gpui_miniapp::web_initial_design_style());
     MiniApp::run(config, |cx| cx.new(SpinoramaApp::new));
-}
-
-#[cfg(target_family = "wasm")]
-#[wasm_bindgen::prelude::wasm_bindgen(start)]
-pub fn start() {
-    gpui_miniapp::web_init();
-    run_app();
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -84,7 +141,7 @@ pub fn main_entry() {
         return;
     }
     let mut args = std::env::args().skip(1);
-    if let Some(arg) = args.next() {
+    while let Some(arg) = args.next() {
         match arg.as_str() {
             "--visual-manifest" => {
                 if args.any(|arg| arg == "--json") {
@@ -113,18 +170,68 @@ pub fn main_entry() {
                     std::process::exit(1)
                 }
             }
+            "--capture-visuals" => {
+                #[cfg(all(target_os = "macos", feature = "capture-bench"))]
+                {
+                    let rest: Vec<String> = args.collect();
+                    if let Err(error) = visual_capture::run(&rest) {
+                        eprintln!("capture-visuals failed: {error}");
+                        std::process::exit(1);
+                    }
+                    return;
+                }
+                #[cfg(not(all(target_os = "macos", feature = "capture-bench")))]
+                {
+                    eprintln!("--capture-visuals requires macOS and `--features capture-bench`");
+                    std::process::exit(1);
+                }
+            }
+            "--benchmark-ui" => {
+                #[cfg(all(target_os = "macos", feature = "capture-bench"))]
+                {
+                    let rest: Vec<String> = args.collect();
+                    if let Err(error) = ui_bench::run(&rest) {
+                        eprintln!("benchmark-ui failed: {error}");
+                        std::process::exit(1);
+                    }
+                    return;
+                }
+                #[cfg(not(all(target_os = "macos", feature = "capture-bench")))]
+                {
+                    eprintln!("--benchmark-ui requires macOS and `--features capture-bench`");
+                    std::process::exit(1);
+                }
+            }
             "--render-images" => {
                 let rest: Vec<String> = args.collect();
                 run_render_images(&rest);
                 return;
             }
+            "--dev" => {
+                let Some(url) = args.next() else {
+                    eprintln!("--dev requires an API base URL");
+                    std::process::exit(2);
+                };
+                if let Err(error) = api::set_dev_api_base(&url) {
+                    eprintln!("--dev: {error}");
+                    std::process::exit(2);
+                }
+            }
+            "--open" => {
+                if let Some(url) = args.next() {
+                    deliver_website_url(url);
+                }
+            }
+            url if url.starts_with("https://") || url.starts_with("spinorama://") => {
+                deliver_website_url(url.to_owned());
+            }
             "--help" | "-h" => {
                 println!(
-                    "Usage: spinorama [--visual-manifest [--json]] [--capture-bench <cea2034|contour> <fixture.json> <out.png> [iterations]] [--render-images <private_root> <out_root> [--limit N] [--filter SUBSTR]]"
+                    "Usage: spinorama [--dev <url_api>] [--open <url>] [--visual-manifest [--json]] [--capture-visuals <out_dir> [--filter SUBSTR]] [--capture-bench <cea2034|contour> <fixture.json> <out.png> [iterations]] [--benchmark-ui <browse|compare|contour|statistics> <out_dir> [interactions] [metadata.json]] [--benchmark-ui speaker <out_dir> <speaker> <version> [--offline]] [--render-images <private_root> <out_root> [--limit N] [--filter SUBSTR]]"
                 );
                 return;
             }
-            _ => {}
+            _ => break,
         }
     }
     run_app();

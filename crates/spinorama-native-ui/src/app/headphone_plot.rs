@@ -1,0 +1,208 @@
+use super::{
+    SpinoramaApp, frequency_interaction::FrequencyField, frequency_panel::MIN_FIELD_HEIGHT,
+};
+use crate::headphones::HeadphoneGraph;
+use crate::preferences::PlotFamily;
+use crate::render::{
+    FrequencyCursor, frequency_domains, interactive_frequency_axis_height, legend::LegendLayout,
+    render_frequency_chart,
+};
+use crate::types::{GraphDef, GraphDisplayOptions, GraphRenderer, PlotData, apply_display_options};
+use gpui::prelude::*;
+use gpui::{Context, Div, div, px};
+use gpui_design::DesignExt;
+use gpui_ui_kit::theme::ThemeExt;
+use gpui_ui_kit::{Button, ButtonSize, ButtonVariant};
+
+pub(super) const HEADPHONE_PLOT_HEADER_HEIGHT: f32 = 40.0;
+const CONTROL_ROW_HEIGHT: f32 = 40.0;
+
+impl SpinoramaApp {
+    pub(super) fn headphone_display(&self) -> GraphDisplayOptions {
+        self.headphones
+            .display
+            .apply(self.plot_defaults(PlotFamily::Headphone))
+    }
+
+    pub(super) fn render_interactive_headphone_plot(
+        &self,
+        plot: &PlotData,
+        graph: &HeadphoneGraph,
+        full: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let theme = cx.theme();
+        let options = self.headphone_display();
+        let plot = apply_display_options(plot, &options);
+        let name = graph.view.graph_name(graph.deviation);
+        let definition = GraphDef {
+            measurement: name,
+            label: name,
+            renderer: GraphRenderer::FrequencyChart,
+            y_title: if graph.deviation {
+                "Deviation (dB)"
+            } else {
+                "SPL (dB)"
+            },
+            y_step: 0.0,
+        };
+        let domains = frequency_domains(&plot, &definition, &options);
+        let inspection = &self.headphones.inspection;
+        let hidden = &self.headphones.hidden_traces;
+        let range = inspection.generic_frequency_range(domains);
+        let frequency = self.active_frequency_cursor();
+        let design = cx.design();
+        let gap = design.spacing.control_gap;
+        let traces = || {
+            plot.traces
+                .iter()
+                .enumerate()
+                .filter(|(_, trace)| trace.visible && trace.show_legend)
+        };
+        let position = options
+            .visible_legend()
+            .filter(|_| traces().next().is_some());
+        let layout = LegendLayout::new(self.content_width, gap, position);
+        let width = layout.plot_width;
+        let legend_strip = full && position.is_some() && !layout.is_side();
+        let full_body_height = self.content_height
+            - design.spacing.card_padding * 2.0
+            - HEADPHONE_PLOT_HEADER_HEIGHT
+            - CONTROL_ROW_HEIGHT
+            - gap * 2.0;
+        let height = if full {
+            let axis = interactive_frequency_axis_height(width, options.text_size.scale());
+            let legend = if legend_strip {
+                CONTROL_ROW_HEIGHT + gap
+            } else {
+                0.0
+            };
+            (full_body_height - axis - legend).clamp(MIN_FIELD_HEIGHT, 560.0)
+        } else {
+            (width * 0.56).clamp(200.0, 440.0)
+        };
+
+        let compact = full && super::use_phone_display(self.content_width);
+        let zoom_button = |id, label, short| {
+            if compact {
+                Button::new(id, short).size(ButtonSize::Sm)
+            } else {
+                Button::new(id, label)
+            }
+        };
+        let controls = div()
+            .id("headphone-plot-controls")
+            .debug_selector(|| "headphone-plot-controls".into())
+            .flex()
+            .items_center()
+            .gap(px(if compact { gap * 0.5 } else { gap }))
+            .when(full, |el| {
+                el.h(px(CONTROL_ROW_HEIGHT))
+                    .flex_shrink_0()
+                    .overflow_x_scroll()
+                    .whitespace_nowrap()
+            })
+            .when(!full, |el| el.flex_wrap())
+            .children(self.frequency_inspect_actions(cx))
+            .child(Self::plot_control(
+                "headphone-zoom-in",
+                zoom_button("headphone-zoom-in", "Zoom in", "+"),
+                "Zoom in on frequencies",
+                cx,
+                |app| app.zoom_frequency(0.5, 2.0),
+            ))
+            .child(Self::plot_control(
+                "headphone-zoom-out",
+                zoom_button("headphone-zoom-out", "Zoom out", "−")
+                    .disabled(range.is_none_or(|range| range == domains.x)),
+                "Zoom out on frequencies",
+                cx,
+                |app| app.zoom_frequency(0.5, 0.5),
+            ))
+            .child(Self::plot_control(
+                "headphone-reset-view",
+                zoom_button("headphone-reset-view", "Reset view", "Reset"),
+                "Reset headphone plot view",
+                cx,
+                Self::reset_active_frequency_view,
+            ));
+        let body = div().flex().flex_col().gap(px(gap)).child(controls);
+        if self.frequency_values_open() {
+            return body.when(full, |el| el.flex_1().min_h_0().gap_1()).child(
+                self.render_generic_frequency_values(
+                    &plot,
+                    &definition,
+                    hidden,
+                    (!full).then_some(height),
+                    options.text_size.scale(),
+                    cx,
+                ),
+            );
+        }
+
+        let legend = position.map(|_| {
+            let legend = div()
+                .flex()
+                .gap_2()
+                .children(traces().map(|(index, trace)| {
+                    let name = trace.name.clone();
+                    let visible = !hidden.contains(&name);
+
+                    Self::plot_toggle(
+                        format!("headphone-trace-{index}"),
+                        name.clone(),
+                        visible,
+                        cx,
+                        move |app, value, _cx| {
+                            let hidden = &mut app.headphones.hidden_traces;
+                            if value {
+                                hidden.remove(&name);
+                            } else {
+                                hidden.insert(name.clone());
+                            }
+                        },
+                    )
+                }));
+            if legend_strip {
+                div().child(
+                    div()
+                        .id("headphone-legend-strip")
+                        .h(px(CONTROL_ROW_HEIGHT))
+                        .w_full()
+                        .overflow_x_scroll()
+                        .child(legend.items_center().whitespace_nowrap()),
+                )
+            } else {
+                legend.flex_wrap()
+            }
+        });
+        let cursor = range.map(|range| FrequencyCursor {
+            frequency,
+            range: Some(range),
+            domains: Some(domains),
+            bounds: inspection.bounds.clone(),
+        });
+        let chart = render_frequency_chart(
+            &plot,
+            &definition,
+            hidden,
+            (width, height),
+            &theme,
+            &options,
+            cursor,
+        );
+        let chart = self.bind_frequency_chart(
+            div()
+                .id("headphone-frequency-chart")
+                .debug_selector(|| "headphone-frequency-chart".into())
+                .child(chart),
+            FrequencyField::Primary,
+            cx,
+        );
+        body.child(layout.arrange(
+            div().flex().flex_col().gap(px(gap)),
+            div().child(chart),
+            legend,
+        ))
+    }
+}

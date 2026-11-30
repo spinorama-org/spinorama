@@ -1,4 +1,12 @@
 import UIKit
+import UniformTypeIdentifiers
+import os
+
+enum StartupTarget: Int32 {
+    case none = 0
+    case browse = 1
+    case cea2034 = 2
+}
 
 @main
 class AppDelegate: UIResponder, UIApplicationDelegate {
@@ -6,34 +14,13 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
     var window: UIWindow?
     private var displayLink: CADisplayLink?
 
-    func application(
-        _ application: UIApplication,
-        didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
-    ) -> Bool {
-        // Point the Rust pack loader at the app-private Documents
-        // directory, seeding it from a bundled demo pack if present.
-        // The pack is ciphertext; its key comes from the API at
-        // runtime and is cached in the Keychain by the Rust code.
-        if let documents = FileManager.default.urls(
-            for: .documentDirectory, in: .userDomainMask
-        ).first {
-            let pack = documents.appendingPathComponent("measurements.spack")
-            if !FileManager.default.fileExists(atPath: pack.path),
-               let bundled = Bundle.main.url(forResource: "measurements", withExtension: "spack") {
-                try? FileManager.default.copyItem(at: bundled, to: pack)
-            }
-            setenv("SPINORAMA_PACK_PATH", pack.path, 1)
-        }
-
-        // Launch the GPUI app. On iOS the run loop is managed by
-        // UIApplicationMain, so this returns after registering GPUI's app
-        // callback and opening the Spinorama window.
-        spinorama_ios_start()
+    func startGPUI(startupTarget: StartupTarget) {
+        guard displayLink == nil else { return }
+        spinorama_ios_start(exportEqFile, shareLink,
+                            startupTarget.rawValue, reportStartupFrame)
 
         displayLink = CADisplayLink(target: self, selector: #selector(renderFrame))
         displayLink?.add(to: .main, forMode: .common)
-
-        return true
     }
 
     @objc private func renderFrame() {
@@ -61,4 +48,47 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
     func applicationWillTerminate(_ application: UIApplication) {
         gpui_ios_will_terminate(nil)
     }
+}
+
+private let startupSignposter = OSSignposter(subsystem: "org.spinorama.app", category: .pointsOfInterest)
+
+private func reportStartupFrame(_ content: UnsafePointer<CChar>) {
+    startupSignposter.emitEvent("Startup content ready", "\(String(cString: content), privacy: .public)")
+}
+
+func activeModalPresenter() -> UIViewController? {
+    guard Thread.isMainThread,
+        let presenter = UIApplication.shared.connectedScenes
+            .compactMap({ $0 as? UIWindowScene })
+            .filter({ $0.activationState == .foregroundActive })
+            .flatMap(\.windows)
+            .first(where: \.isKeyWindow)?.rootViewController,
+        presenter.presentedViewController == nil else {
+        return nil
+    }
+    return presenter
+}
+
+private func shareLink(_ address: UnsafePointer<CChar>) -> Bool {
+    guard let presenter = activeModalPresenter(),
+          let url = URL(string: String(cString: address)) else {
+        return false
+    }
+    let sheet = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+    sheet.completionWithItemsHandler = { activity, completed, _, _ in
+        if completed && activity == .copyToPasteboard {
+            UIPasteboard.general.items = [[
+                UTType.url.identifier: url,
+                UTType.utf8PlainText.identifier: url.absoluteString,
+            ]]
+        }
+    }
+    if let popover = sheet.popoverPresentationController {
+        guard let view = presenter.viewIfLoaded else { return false }
+        popover.sourceView = view
+        popover.sourceRect = CGRect(x: view.bounds.midX, y: view.bounds.midY, width: 1, height: 1)
+        popover.permittedArrowDirections = []
+    }
+    presenter.present(sheet, animated: true)
+    return true
 }

@@ -30,6 +30,22 @@ def test_current_catalogue_contains_existing_measurements():
     assert headphones_info["AKG K240"]["measurements"]["asr"]["sensitivity_mV_94dB"] == 230.0
 
 
+@pytest.mark.parametrize(
+    ("name", "connectivity"),
+    [
+        ("Bowers & Wilkins P7", "wired"),
+        ("HyperX Cloud Orbit S", "wired"),
+        ("Edifier W830NB", "hybrid"),
+        ("UGreen Max5c", "hybrid"),
+        ("Soundpeats H3", "wireless"),
+    ],
+)
+def test_catalogue_connectivity_matches_reviewed_models(name, connectivity):
+    headphone = headphones_info[name]
+    assert headphone["type"] == connectivity
+    assert headphone["connectivity_source"].startswith("https://")
+
+
 def test_failed_catalogue_replacement_preserves_existing_file(tmp_path):
     original = tmp_path / "headphones.toml"
     original.write_text("existing catalog")
@@ -56,6 +72,8 @@ def test_refresh_preserves_curated_entries_and_other_measurements(tmp_path, monk
             "brand": "Acme",
             "model": "Existing",
             "shape": "in-ear",
+            "type": "hybrid",
+            "connectivity_source": "https://example.com/manual",
             "default_measurement": "other",
             "notes": "curated",
             "measurements": {
@@ -64,6 +82,7 @@ def test_refresh_preserves_curated_entries_and_other_measurements(tmp_path, monk
                     "format": "csv_freq_spl",
                     "review": "old",
                     "notes": "keep",
+                    "specifications": {"driver_size": 10.0, "noise_cancelling": False},
                 },
                 "other": {"origin": "Other", "format": "csv_freq_spl"},
             },
@@ -100,12 +119,18 @@ def test_refresh_preserves_curated_entries_and_other_measurements(tmp_path, monk
     assert result["Old Brand IEM"] == original["Old Brand IEM"]
     assert result["Acme Existing"]["default_measurement"] == "other"
     assert result["Acme Existing"]["notes"] == "curated"
+    assert result["Acme Existing"]["type"] == "hybrid"
+    assert result["Acme Existing"]["connectivity_source"] == "https://example.com/manual"
     assert (
         result["Acme Existing"]["measurements"]["other"]
         == original["Acme Existing"]["measurements"]["other"]
     )
     assert result["Acme Existing"]["measurements"]["asr"]["review"] == "new"
     assert result["Acme Existing"]["measurements"]["asr"]["notes"] == "keep"
+    assert result["Acme Existing"]["measurements"]["asr"]["specifications"] == {
+        "driver_size": 10.0,
+        "noise_cancelling": False,
+    }
     assert result["New Brand Model"]["measurements"]["asr"]["review"] == "new review"
     first_write = (datas / "headphones.toml").read_bytes()
     catalogue.main()

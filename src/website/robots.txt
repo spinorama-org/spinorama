@@ -1,7 +1,8 @@
 % if isProd:
-# Declared automation and AI crawlers: no access. Measurement pictures are
-# CC BY-NC-SA 4.0 (noncommercial); bulk harvesting is not permitted and is
-# blocked/rate-limited regardless of this file.
+# Declared automation and AI crawlers are disallowed.
+# Automated bulk retrieval from this server is restricted as an operational
+# policy. These access restrictions do not modify the licences applicable to
+# material already lawfully obtained.
 User-agent: GPTBot
 Disallow: /
 
@@ -32,8 +33,7 @@ Disallow: /
 User-agent: DotBot
 Disallow: /
 
-# Everyone else: pages only. Graph assets, metadata bulk endpoints,
-# comparison rendering, and honeypots are not for crawlers.
+# Crawlers can index pages without fetching every graph or API resource.
 User-agent: *
 Disallow: /speakers/*/*.webp
 Disallow: /speakers/*/*.json
@@ -41,8 +41,7 @@ Disallow: /headphones/*/*.webp
 Disallow: /headphones/*/*.json
 Disallow: /json/
 Disallow: /compare-render/
-Disallow: /trap-7f3a.html
-Disallow: /speakers/__honeypot__/
+Disallow: /v1/
 Crawl-delay: 2
 Sitemap: https://www.spinorama.org/sitemap.xml
 % else:

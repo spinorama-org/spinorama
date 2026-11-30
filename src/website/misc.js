@@ -113,6 +113,30 @@ export function getPeq(peq) {
     return peqPrint;
 }
 
+export function getEqPresetOptions({ eqs, default_eq }) {
+    const keys = Object.keys(eqs).sort();
+    const primaryKey = [default_eq, 'autoeq'].find((key) => keys.includes(key)) ?? keys[0];
+    const preset = (key) => ({
+        key,
+        name: eqs[key].display_name,
+        url: 'https://raw.githubusercontent.com/spinorama-org/spinorama/develop/' + encodeURI(eqs[key].filename),
+        preamp_gain: eqs[key].preamp_gain,
+        peq: getPeq(eqs[key].peq),
+    });
+    return {
+        primary: preset(primaryKey),
+        alternatives: keys.filter((key) => key !== primaryKey).map(preset),
+    };
+}
+
+export function bindEqPresetSelector(card) {
+    card.querySelector('select')?.addEventListener('change', (event) => {
+        for (const row of card.querySelectorAll('[data-eq-preset]')) {
+            row.classList.toggle('hidden', row.dataset.eqPreset !== event.target.value);
+        }
+    });
+}
+
 export function getPicture(brand, model, suffix) {
     return encodeURI('pictures/' + sanitizeFilename(brand) + ' ' + sanitizeFilename(model) + '.' + suffix);
 }
@@ -123,6 +147,20 @@ export function removeVendors(str) {
 
 export function getID(brand, model) {
     return (brand + ' ' + model).replace(/['.+& |]/g, '-');
+}
+
+export function getHeadphoneUrl(value) {
+    const measurements = value.measurements ?? {};
+    const hasGraphs = (measurement) => Object.values(measurement?.public_graphs ?? {}).some((graphs) => graphs.length);
+    let version = value.default_measurement ?? 'asr';
+    if (measurements[version]?.public_graphs && !hasGraphs(measurements[version])) {
+        version = Object.keys(measurements).sort().find((key) => hasGraphs(measurements[key]));
+        if (version === undefined) return '#';
+    }
+    const origin = measurements[version]?.origin;
+    if (!origin) return '#';
+    const name = encodeURIComponent(value.brand + ' ' + value.model);
+    return `headphones/${name}/${encodeURIComponent(origin)}/index_${encodeURIComponent(version)}.html`;
 }
 
 export function getPrice(price, amount) {

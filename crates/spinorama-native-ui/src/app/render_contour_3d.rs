@@ -1,10 +1,26 @@
+fn watch_surface(element: Surface3DElement, cx: &mut Context<SpinoramaApp>) -> Surface3DElement {
+    let app = cx.weak_entity();
+    let foreground = cx.to_async();
+    element.with_failure_handler(move || {
+        foreground
+            .spawn(async move |cx| {
+                let _ = app.update(cx, |_, cx| cx.notify());
+            })
+            .detach();
+    })
+}
+
 impl SpinoramaApp {
     /// Render 3D surface plot - SPL as a function of frequency and angle
-    fn render_surface_3d_plot(&mut self, cx: &mut Context<Self>) -> Div {
+    fn render_surface_3d_plot(
+        &mut self,
+        show_camera_controls: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let theme = cx.theme();
         let ds = cx.design();
         let s = self.font_scale();
-        let Some(ref contour_data) = self.contour_data else {
+        let Some(contour_data) = self.active_contour_data() else {
             return div().flex().items_center().justify_center().h_full().child(
                 div()
                     .text_size(px(ds.typography.base_size * s))
@@ -13,56 +29,43 @@ impl SpinoramaApp {
             );
         };
 
-        // Build surface data from contour data
-        let freq_values = contour_data.freq.clone();
-        let angle_values = contour_data.angles.clone();
-        let spl_values = contour_data.spl.clone();
-        let freq_count = contour_data.freq_count;
-        let angle_count = contour_data.angle_count;
-
-        // Reshape SPL values into 2D grid [angle][freq]
-        let mut z_values = Vec::with_capacity(angle_count);
-        for i in 0..angle_count {
-            let start = i * freq_count;
-            let end = start + freq_count;
-            if end <= spl_values.len() {
-                z_values.push(
-                    spl_values[start..end]
-                        .iter()
-                        .map(|value| value.clamp(CONTOUR_SPL_RANGE.0, CONTOUR_SPL_RANGE.1))
-                        .collect(),
-                );
-            } else {
-                // Should not happen if data is consistent, but handle gracefully
-                z_values.push(vec![0.0; freq_count]);
-            }
-        }
-
-        let surface_data = Surface3DData::from_grid(freq_values, angle_values, z_values)
-            .with_log_x(true)
-            .with_x_label("Frequency (Hz)")
-            .with_x_range(100.0, 20000.0)
-            .with_x_ticks(vec![
-                100.0, 200.0, 500.0, 1000.0, 2000.0, 5000.0, 10000.0, 20000.0,
-            ])
-            .with_y_label("Angle (deg)")
-            .with_y_ticks(vec![
-                -180.0, -120.0, -60.0, 0.0, 60.0, 120.0, 180.0,
-            ])
-            .with_z_label("SPL (dB)")
-            .with_z_range(CONTOUR_SPL_RANGE.0, CONTOUR_SPL_RANGE.1)
-            .with_z_ticks(vec![-30.0, -20.0, -10.0, 0.0, 3.0]);
-
-        let colormap = self.contour_colormap.surface_colormap();
+        let interactive_contour = self.contour_view().is_some();
+        let axes = if self.chart_only {
+            None
+        } else {
+            self.contour_axes()
+        };
+        let frame = axes.filter(|_| interactive_contour).map(|axes| {
+            let (lo, hi) = axes.log_frequency;
+            let first = contour_data.freq[0];
+            let last = contour_data.freq[contour_data.freq_count - 1];
+            let world_x = |frequency: f64| (2.0 * (frequency.ln() - lo) / (hi - lo) - 1.0) as f32;
+            [world_x(first.min(last)), world_x(first.max(last))]
+        });
+        let probe = self.contour_surface_marker();
+        let surface_data = (self.surface_element.is_none()
+            || self.surface_data_revision != self.contour_data_revision)
+            .then(|| contour_surface_data(contour_data, axes));
+        let display = self.speaker_display();
+        let colormap = display.contour_palette.surface_colormap();
+        let text_scale = display.text_size.scale();
 
         let bg = theme.surface;
         let config = Surface3DConfig::new()
             .colormap(colormap)
+            .color_bands(if display.contour_bands {
+                contour_views::CONTOUR_BAND_COUNT
+            } else {
+                0
+            })
             .wireframe(self.surface_wireframe)
             .background_color(bg.r, bg.g, bg.b)
             .opacity(self.surface_opacity)
             .isolines(self.surface_isolines)
             .show_grid(self.surface_show_grid)
+            .axis_text_scale(text_scale)
+            .show_colorbar(!interactive_contour && (self.chart_only || display.colorbar))
+            .billboard_labels(interactive_contour && cfg!(target_os = "android"))
             .plot_type(SurfacePlotType::Cartesian) // Set plot type
             .camera_position(
                 // Published pictures sit further back so the whole
@@ -85,14 +88,20 @@ impl SpinoramaApp {
         // Create element with shared state
         // Retain the registration across GPUI frame submission and interaction.
         let surface_element = if let Some(element) = self.surface_element.as_mut() {
-            if self.surface_data_revision != self.contour_data_revision {
-                element.set_data(surface_data);
+            if let Some(data) = surface_data {
+                element.set_data(data);
             }
             element.set_config(config);
             element.clone()
         } else {
-            let element = Surface3DElement::new(surface_data, config)
-                .with_state(self.surface_state.clone());
+            let Some(data) = surface_data else {
+                return div();
+            };
+            let mut element =
+                Surface3DElement::new(data, config).with_state(self.surface_state.clone());
+            if interactive_contour {
+                element = watch_surface(element, cx);
+            }
             self.surface_element = Some(element.clone());
             element
         };
@@ -103,14 +112,59 @@ impl SpinoramaApp {
 
         // Interactive container for the 3D view — fills remaining space
         let surface_view = div()
+            .when_some(frame, |el, mesh_x| {
+                let state = self.surface_state.clone();
+                let fit = self.surface_fit.clone();
+                el.on_children_prepainted(move |bounds, _, _| {
+                    if let Some(bounds) = bounds.first() {
+                        fit_surface(
+                            &fit,
+                            &mut state.borrow_mut(),
+                            bounds.size,
+                            mesh_x,
+                            text_scale,
+                        );
+                    }
+                })
+            })
             .id("surface-3d-view")
+            .debug_selector(|| "surface-3d-view".into())
+            .relative()
+            .when(!self.chart_only, |el| {
+                let plot = directivity_controls::OrbitPlot::Surface;
+                let el = self.bind_orbit_keyboard(plot, el, cx);
+                self.bind_orbit_touches(plot, el, cx)
+            })
             .flex_1()
             .w_full()
             .bg(theme.surface)
+            .when(interactive_contour, |el| {
+                el.overflow_hidden()
+                    .capture_pinch(cx.listener(|app, event: &PinchEvent, _, cx| {
+                        let factor = 1.0 + event.delta;
+                        if event.phase == TouchPhase::Moved && !app.orbit_touches.is_active() {
+                            let mut state = app.surface_state.borrow_mut();
+                            state.dragging = false;
+                            state.last_mouse = None;
+                            directivity_controls::zoom_orbit(&mut state, factor);
+                            cx.stop_propagation();
+                            cx.notify();
+                        }
+                    }))
+            })
             .child(surface_element)
+            .when_some(probe, |el, position| {
+                el.child(self.render_surface_probe(position))
+            })
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                    if this.orbit_touches.is_active() {
+                        return;
+                    }
+                    if !this.chart_only {
+                        window.focus(&this.directivity_focus, cx);
+                    }
                     let mut state = this.surface_state.borrow_mut();
                     state.dragging = true;
                     state.last_mouse = Some(event.position);
@@ -122,30 +176,24 @@ impl SpinoramaApp {
                 cx.listener(|this, _: &MouseUpEvent, _, cx| {
                     let mut state = this.surface_state.borrow_mut();
                     state.dragging = false;
+                    state.last_mouse = None;
                     cx.notify();
                 }),
             )
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
                 let mut state = this.surface_state.borrow_mut();
-                if let Some(last) = state.last_mouse {
-                    let delta_x: f32 = event.position.x.into();
-                    let delta_y: f32 = event.position.y.into();
-                    let last_x: f32 = last.x.into();
-                    let last_y: f32 = last.y.into();
-                    let dx = delta_x - last_x;
-                    let dy = delta_y - last_y;
-
-                    if state.dragging {
-                        state.controls.rotate(dx, dy);
-                        state.update_camera();
-                        cx.notify();
-                    }
-                }
-                if state.dragging {
-                    state.last_mouse = Some(event.position);
+                if state.dragging
+                    && let Some(from) = state.last_mouse.replace(event.position)
+                {
+                    directivity_controls::rotate_orbit(&mut state, from, event.position);
+                    cx.notify();
                 }
             }))
             .on_scroll_wheel(cx.listener(|this, event: &ScrollWheelEvent, _, cx| {
+                if this.orbit_touches.is_active() {
+                    cx.stop_propagation();
+                    return;
+                }
                 let mut state = this.surface_state.borrow_mut();
                 let delta = match event.delta {
                     ScrollDelta::Lines(lines) => lines.y * 0.5,
@@ -182,17 +230,164 @@ impl SpinoramaApp {
             .flex()
             .flex_col()
             .gap(px(ds.spacing.control_gap))
-            .child(
-                div()
-                    .text_size(px(ds.typography.large_size * s))
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(theme.text_primary)
-                    .child(format!(
-                        "3D Surface - {}",
-                        self.selected_speaker.as_deref().unwrap_or("Unknown")
-                    )),
-            )
+            .when(!interactive_contour, |el| {
+                el.child(
+                    div()
+                        .text_size(px(ds.typography.large_size * s))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(theme.text_primary)
+                        .child(format!(
+                            "3D Surface - {}",
+                            self.selected_speaker.as_deref().unwrap_or("Unknown")
+                        )),
+                )
+            })
+            .when(show_camera_controls, |el| {
+                el.child(self.render_camera_controls(directivity_controls::OrbitPlot::Surface, cx))
+            })
             .child(surface_view)
+    }
+}
 
+fn surface_frame_points(mesh_x: [f32; 2]) -> impl Iterator<Item = [f32; 3]> {
+    // The Cartesian renderer uses x/z in [-1, 1] and y in [-0.5, 0.5].
+    // Ticks extend 0.15 units past the grid. Titles project a little farther out.
+    const TICK_EDGE: f32 = 1.15;
+    const TITLE_EDGE: f32 = 1.4;
+    const ANGLE_TITLE_EDGE: f32 = 1.3;
+    let left = mesh_x[0].min(-TICK_EDGE);
+    let right = mesh_x[1].max(TICK_EDGE);
+    let corners = [left, right].into_iter().flat_map(|x| {
+        [-0.5, 0.5]
+            .into_iter()
+            .flat_map(move |y| [-TICK_EDGE, TICK_EDGE].into_iter().map(move |z| [x, y, z]))
+    });
+    let titles = [-1.0, 1.0].into_iter().flat_map(|side| {
+        [
+            [0.0, -0.5, side * TITLE_EDGE],
+            [side * ANGLE_TITLE_EDGE, -0.5, 0.0],
+            [side * TITLE_EDGE, 0.0, -TITLE_EDGE],
+            [side * TITLE_EDGE, 0.0, TITLE_EDGE],
+        ]
+    });
+    corners.chain(titles)
+}
+
+fn fit_surface(
+    fit: &directivity_controls::OrbitFit,
+    state: &mut Surface3DState,
+    viewport: Size<Pixels>,
+    mesh_x: [f32; 2],
+    text_scale: f32,
+) {
+    let width = f32::from(viewport.width);
+    let height = f32::from(viewport.height);
+    if width <= 0.0 || height <= 0.0 {
+        return;
+    }
+
+    // Fit the reset pose. When the viewport changes, OrbitFit preserves the
+    // user's current orientation and zoom relative to this baseline.
+    let mut default_controls = state.controls.clone();
+    default_controls.reset();
+    let mut camera = state.camera.clone();
+    default_controls.update_camera(&mut camera);
+    let (right, up) = camera.billboard_axes();
+    let toward_camera = -camera.forward();
+    let [target_x, target_y, target_z] = camera.target.to_array();
+
+    // A centered axis title needs about half its width beyond its anchor.
+    const LABEL_GUTTER: f32 = 20.0;
+    let gutter = (LABEL_GUTTER * text_scale).min(width.min(height) * 0.2);
+    let slope_per_pixel = (camera.fov / 2.0).tan() / height;
+    let horizontal = slope_per_pixel * (width - 2.0 * gutter);
+    let vertical = slope_per_pixel * (height - 2.0 * gutter);
+    // Perspective divides each coordinate by its depth. Solve that bound
+    // for camera distance at each point and keep the largest requirement.
+    let distance = surface_frame_points(mesh_x)
+        .map(|[x, y, z]| {
+            let offset = [x - target_x, y - target_y, z - target_z].into();
+            let depth = (right.dot(offset).abs() / horizontal)
+                .max(up.dot(offset).abs() / vertical)
+                .max(camera.near);
+            toward_camera.dot(offset) + depth
+        })
+        .fold(state.controls.min_distance, f32::max)
+        .min(state.controls.max_distance);
+    fit.fit(state, distance);
+}
+
+fn contour_surface_data(
+    contour_data: &ContourPlotData,
+    axes: Option<contour_views::ContourAxes>,
+) -> Surface3DData {
+    let freq_values = contour_data.freq.clone();
+    let angle_values = contour_data.angles.clone();
+    let spl_values = &contour_data.spl;
+    let freq_count = contour_data.freq_count;
+    let angle_count = contour_data.angle_count;
+
+    // Reshape SPL values into 2D grid [angle][freq]
+    let mut z_values = Vec::with_capacity(angle_count);
+    for i in 0..angle_count {
+        let start = i * freq_count;
+        let end = start + freq_count;
+        if end <= spl_values.len() {
+            z_values.push(
+                spl_values[start..end]
+                    .iter()
+                    .map(|&value| {
+                        if value.is_finite() {
+                            value.clamp(CONTOUR_SPL_RANGE.0, CONTOUR_SPL_RANGE.1)
+                        } else {
+                            f64::NAN
+                        }
+                    })
+                    .collect(),
+            );
+        } else {
+            z_values.push(vec![f64::NAN; freq_count]);
+        }
+    }
+
+    let data = Surface3DData::from_grid(freq_values, angle_values, z_values)
+        .with_log_x(true)
+        .with_x_label("Frequency (Hz)")
+        .with_y_label("Angle (deg)")
+        .with_z_label("SPL (dB)")
+        .with_z_range(CONTOUR_SPL_RANGE.0, CONTOUR_SPL_RANGE.1);
+    if let Some(axes) = axes {
+        let (lo, hi) = axes.log_frequency;
+        let angles = if axes.angle.0 >= 0.0 && axes.angle.1 > 180.0 {
+            [0.0, 90.0, 270.0, 360.0]
+        } else {
+            [-180.0, -90.0, 90.0, 180.0]
+        };
+        // Keep projected tick labels clear of the axis titles on short screens.
+        data.with_x_range(lo.exp(), hi.exp())
+            .with_y_range(axes.angle.0, axes.angle.1)
+            .with_x_label("Hz")
+            .with_y_label("Angle")
+            .with_z_label("dB SPL")
+            .with_x_ticks(
+                [100.0_f64, 1000.0, 10_000.0]
+                    .into_iter()
+                    .filter(|frequency| (lo..=hi).contains(&frequency.ln()))
+                    .collect(),
+            )
+            .with_y_ticks(
+                angles
+                    .into_iter()
+                    .filter(|angle| (axes.angle.0..=axes.angle.1).contains(angle))
+                    .collect(),
+            )
+            .with_z_ticks(vec![-27.0, 0.0])
+    } else {
+        data.with_x_range(100.0, 20000.0)
+            .with_x_ticks(vec![
+                100.0, 200.0, 500.0, 1000.0, 2000.0, 5000.0, 10_000.0, 20_000.0,
+            ])
+            .with_y_ticks(vec![-180.0, -120.0, -60.0, 0.0, 60.0, 120.0, 180.0])
+            .with_z_ticks(vec![-30.0, -20.0, -10.0, 0.0, 3.0])
     }
 }

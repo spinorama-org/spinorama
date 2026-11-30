@@ -19,7 +19,7 @@
 /*eslint no-undef: "error"*/
 
 import { urlSite } from './meta.js';
-import { getPrice, getID, getPicture, getLoading, getDecoding } from './misc.js';
+import { getPrice, getID, getHeadphoneUrl, getPicture, getLoading, getDecoding } from './misc.js';
 import { process, urlParameters2Sort, setupEventListener } from './search.js';
 import { pagination } from './pagination.js';
 
@@ -58,24 +58,6 @@ function getTypeLabel(type) {
     return labels[type] || type;
 }
 
-function getReviewUrl(value) {
-    const defaultMeasurement = value.default_measurement;
-    const measurement = value.measurements[defaultMeasurement];
-    if (measurement && measurement.origin) {
-        const origin = measurement.origin.replace('Vendors-', '');
-        return (
-            'headphones/' +
-            encodeURI(value.brand + ' ' + value.model) +
-            '/' +
-            encodeURI(origin) +
-            '/index_' +
-            defaultMeasurement +
-            '.html'
-        );
-    }
-    return '#';
-}
-
 function printHeadphone(key, index, value) {
     const id = getID(value.brand, value.model);
     const price = getPrice(value.price, 'each');
@@ -85,7 +67,7 @@ function printHeadphone(key, index, value) {
         loading: getLoading(index),
         decoding: getDecoding(index),
     };
-    const reviewUrl = getReviewUrl(value);
+    const reviewUrl = getHeadphoneUrl(value);
 
     const card = document.createElement('div');
     card.className = 'cell';

@@ -1,4 +1,4 @@
-//! Private contour data rendered as hardened public images.
+//! Private contour data rendered as lossless public images.
 
 use super::*;
 use anyhow::{bail, ensure};
@@ -16,6 +16,8 @@ pub(super) enum ColorScale {
     Plasma,
     Cool,
     Hot,
+    /// Greyscale, forced for licence-restricted measurements.
+    Gray,
 }
 
 impl ColorScale {
@@ -25,6 +27,7 @@ impl ColorScale {
             Some("plasma") => Self::Plasma,
             Some("cool") => Self::Cool,
             Some("hot") => Self::Hot,
+            Some("gray" | "grey") => Self::Gray,
             _ => Self::Default,
         }
     }
@@ -79,6 +82,7 @@ impl ColorScale {
                 [255, 255, 0],
                 [255, 255, 255],
             ],
+            Self::Gray => &[[0, 0, 0], [255, 255, 255]],
         };
         let position = value.clamp(0.0, 1.0) * (stops.len() - 1) as f64;
         let index = (position.floor() as usize).min(stops.len() - 2);
@@ -335,12 +339,7 @@ pub(super) fn render(
             );
         }
     }
-    harden(
-        &image,
-        &format!("graph/{graph}/{name}"),
-        &watermark_text(source),
-        font.as_ref(),
-    )
+    attributed_webp(&image, &attribution_text(source), font.as_ref())
 }
 
 #[cfg(test)]
@@ -348,7 +347,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn contour_settings_change_hardened_images() {
+    fn contour_settings_change_images() {
         let input = r#"{"data":[{"type":"contour","x":[100,20000],"y":[-180,180],"z":[[-30,0],[0,-30]],"zmin":-30,"zmax":3}]}"#;
         let default = RenderOptions::default();
         let alternate = RenderOptions::parse(

@@ -17,19 +17,32 @@ targets:
     platform: iOS
     sources:
       - SpinoramaApp
+    entitlements:
+      path: SpinoramaApp/Spinorama.entitlements
+      properties:
+        com.apple.developer.associated-domains:
+          - applinks:www.spinorama.org
+    preBuildScripts:
+      - name: Build Rust library
+        script: /bin/bash "$SRCROOT/build-rust.sh" "$SCRIPT_OUTPUT_FILE_0"
+        outputFiles:
+          - "$(SPINORAMA_RUST_LIBRARY)"
+        basedOnDependencyAnalysis: false
+        showEnvVars: false
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: org.spinorama.app
+        MARKETING_VERSION: "0.2.1"
+        CURRENT_PROJECT_VERSION: "2"
         INFOPLIST_FILE: SpinoramaApp/Info.plist
-        SWIFT_VERSION: "5.10"
-        LIBRARY_SEARCH_PATHS:
-          - "$(PROJECT_DIR)/lib"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        SWIFT_VERSION: "5.0"
+        SPINORAMA_RUST_LIBRARY: "$(DERIVED_FILE_DIR)/libspinorama_ios.a"
         ENABLE_USER_SCRIPT_SANDBOXING: false
         DEAD_CODE_STRIPPING: false
         OTHER_LDFLAGS:
-          - "-L$(PROJECT_DIR)/lib"
           - "-force_load"
-          - "$(PROJECT_DIR)/lib/libspinorama_ios.a"
+          - '"$(SPINORAMA_RUST_LIBRARY)"'
           - "-framework Metal"
           - "-framework MetalKit"
           - "-framework QuartzCore"
@@ -39,3 +52,7 @@ targets:
           - "-framework UIKit"
           - "-framework Foundation"
           - "-lc++"
+      configs:
+        Release:
+          # Omit unused required-reason APIs from the Rust static library.
+          DEAD_CODE_STRIPPING: true

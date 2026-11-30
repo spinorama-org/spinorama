@@ -4,13 +4,18 @@
     <title>Graphs and Measurements for ${speaker}</title>
     <%include file="head.html"/>
   </head>
-  <body>
+  <body data-product-name="${speaker | h}">
     <%include file="nav_simple.html"/>
     <%! def space2url(text): return text.replace(' ', '%20') %>
 
+    % if context.get('measurement_link'):
+    <% href, origin, version = measurement_link %>
+    <p class="px-3 pt-2"><a href="${href | h}">${origin | h} · ${version | h}</a></p>
+    % endif
     <div class="graph">
       <img src="${graph | space2url}.webp" alt="${graph} graph for ${speaker}"
            ${'data-phase-available' if graph == 'On Axis' and context.get('has_group_delay', False) else ''}
+           ${'' if context.get('public_api', True) is not False else 'data-public-api="false"'}
            width="1200" height="800" style="max-width:100%;height:auto" decoding="async">
     </div>
     <form id="graph-options" class="box" aria-label="Graph display options">
@@ -64,11 +69,6 @@
       <a href="https://doi.org/10.1109/TASLP.2021.3087969">Liski et al. (2021), Table III</a>
     </p>
     % endif
-    <p class="has-text-grey is-size-7">
-      Graph image from spinorama.org. Measurement data is available to
-      approved noncommercial users through the API; see the documentation.
-    </p>
-
     <%include file="footer.html"/>
   </body>
 </html>

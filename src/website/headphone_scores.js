@@ -19,7 +19,7 @@
 /*eslint no-undef: "error"*/
 
 import { urlSite } from './meta.js';
-import { getID } from './misc.js';
+import { getID, getHeadphoneUrl } from './misc.js';
 import { process, urlParameters2Sort, setupEventListener } from './search.js';
 import { pagination } from './pagination.js';
 
@@ -48,24 +48,6 @@ function getHeadphoneMetadata() {
             if (!data) return new Map();
             return new Map(Object.values(data).map((hp) => [getID(hp.brand, hp.model), hp]));
         });
-}
-
-function getReviewUrl(value) {
-    const defaultMeasurement = value.default_measurement;
-    const measurement = value.measurements[defaultMeasurement];
-    if (measurement && measurement.origin) {
-        const origin = measurement.origin.replace('Vendors-', '');
-        return (
-            'headphones/' +
-            encodeURI(value.brand + ' ' + value.model) +
-            '/' +
-            encodeURI(origin) +
-            '/index_' +
-            defaultMeasurement +
-            '.html'
-        );
-    }
-    return '#';
 }
 
 function triggerSort(sortKey) {
@@ -165,7 +147,7 @@ function printRow(key, index, value) {
         fragment.appendChild(buildHeader());
     }
 
-    const reviewUrl = getReviewUrl(value);
+    const reviewUrl = getHeadphoneUrl(value);
     const row = document.createElement('div');
     row.className = 'cell is-col-span-11';
     row.id = getID(value.brand, value.model);

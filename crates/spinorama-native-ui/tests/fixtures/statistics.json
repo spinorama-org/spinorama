@@ -1,0 +1,57 @@
+{
+  "Test Pair": {
+    "brand": "Test", "model": "Pair", "price": "20", "amount": "pair",
+    "default_measurement": "asr",
+    "measurements": {"asr": {"origin": "ASR", "pref_rating": {"pref_score": 2}}}
+  },
+  "Test Hundred": {
+    "brand": "Test", "model": "Hundred", "price": "100", "amount": "each",
+    "default_measurement": "asr",
+    "measurements": {"asr": {"origin": "ASR", "pref_rating": {"pref_score": 4}}}
+  },
+  "Test Thousand": {
+    "brand": "Test", "model": "Thousand", "price": "1000", "amount": "each",
+    "default_measurement": "asr",
+    "measurements": {"asr": {"origin": "ASR", "pref_rating": {"pref_score": 8}}}
+  },
+  "Test Free": {
+    "brand": "Test", "model": "Free", "price": "0", "amount": "each",
+    "default_measurement": "asr",
+    "measurements": {"asr": {"origin": "ASR", "pref_rating": {"pref_score": 9}}}
+  },
+  "Test Zero Score": {
+    "brand": "Test", "model": "Zero Score", "price": "50", "amount": "each",
+    "default_measurement": "asr",
+    "measurements": {"asr": {"origin": "ASR", "pref_rating": {"pref_score": 0}}}
+  },
+  "Tie A Lower": {
+    "brand": "Tie", "model": "A Lower", "shape": "bookshelves", "type": "passive", "price": "200", "amount": "pair",
+    "default_measurement": "asr",
+    "measurements": {"asr": {"origin": "ASR", "quality": "high", "pref_rating": {"pref_score": 3}}}
+  },
+  "Tie B High": {
+    "brand": "Tie", "model": "B High", "shape": "floorstanders", "price": "100", "amount": "each",
+    "default_measurement": "asr",
+    "measurements": {"asr": {"origin": "ASR", "pref_rating": {"pref_score": 7}}}
+  },
+  "Tie C Equal": {
+    "brand": "Tie", "model": "C Equal", "shape": "bookshelves", "type": "passive", "price": "100", "amount": "each",
+    "default_measurement": "asr",
+    "measurements": {"asr": {"origin": "ASR", "quality": "medium", "pref_rating": {"pref_score": 7}}}
+  },
+  "Tie D Higher Price": {
+    "brand": "Tie", "model": "D Higher Price", "shape": "floorstanders", "price": "150", "amount": "each",
+    "default_measurement": "asr",
+    "measurements": {"asr": {"origin": "ASR", "pref_rating": {"pref_score": 7}}}
+  },
+  "Tie E Top": {
+    "brand": "Tie", "model": "E Top", "shape": "floorstanders", "price": "200", "amount": "each",
+    "default_measurement": "asr",
+    "measurements": {"asr": {"origin": "ASR", "pref_rating": {"pref_score": 8}}}
+  },
+  "Tie F Lowest": {
+    "brand": "Tie", "model": "F Lowest", "shape": "bookshelves", "price": "100", "amount": "each",
+    "default_measurement": "asr",
+    "measurements": {"asr": {"origin": "ASR", "pref_rating": {"pref_score": 2}}}
+  }
+}

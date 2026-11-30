@@ -4,7 +4,7 @@
     <title>Measurements for speaker ${speaker}</title>
     <%include file="head.html"/>
   </head>
-  <body>
+  <body data-product-name="${speaker | h}">
     <%include file="nav_simple.html"/>
     <%namespace name="util" module="website.utils" import="*"/>
 
@@ -20,6 +20,7 @@
   _meas = _versions.get(_source_key, {})
   _source = util.measurement_source(_meas, _source_key, origin)
   _source_license = context.get('measurement_license')
+  _public_api_attr = '' if _meas.get('public_api', True) is not False else 'data-public-api="false"'
   _specs = _meas.get('specifications', {}) or {}
   _size = _specs.get('size', {}) or {}
   _weight = _specs.get('weight')
@@ -154,21 +155,21 @@
         % for freq in g_freq:
         <div class="graph-cell" ${'data-group-delay' if freq == 'Group Delay' else ''}>
           <a href="${g_key}/${freq | space2url}.html">
-            <img src="./${g_key}/${freq | space2url}.webp" alt="${freq} graph for ${speaker}" ${'data-phase-available' if freq == 'On Axis' and 'Group Delay' in g_freq else ''} loading="lazy" decoding="async" width="1200" height="800">
+            <img src="./${g_key}/${freq | space2url}.webp" alt="${freq} graph for ${speaker}" ${'data-phase-available' if freq == 'On Axis' and 'Group Delay' in g_freq else ''} ${_public_api_attr} loading="lazy" decoding="async" width="1200" height="800">
           </a>
         </div>
         % endfor
         % for contour in g_contour:
         <div class="graph-cell">
           <a href="${g_key}/${contour | unmeltC, space2url}.html">
-            <img src="./${g_key}/${contour | space2url}.webp" alt="${contour} graph for ${speaker}" loading="lazy" decoding="async" width="1200" height="800">
+            <img src="./${g_key}/${contour | space2url}.webp" alt="${contour} graph for ${speaker}" ${_public_api_attr} loading="lazy" decoding="async" width="1200" height="800">
           </a>
         </div>
         % endfor
         % for radar in g_radar:
         <div class="graph-cell">
           <a href="${g_key}/${radar | unmeltR, space2url}.html">
-            <img src="./${g_key}/${radar | space2url}.webp" alt="${radar} graph for ${speaker}" loading="lazy" decoding="async" width="1200" height="800">
+            <img src="./${g_key}/${radar | space2url}.webp" alt="${radar} graph for ${speaker}" ${_public_api_attr} loading="lazy" decoding="async" width="1200" height="800">
           </a>
         </div>
         % endfor
@@ -185,21 +186,21 @@
         % for freq in g_freq:
         <div class="graph-cell" ${'data-group-delay' if freq == 'Group Delay' else ''}>
           <a href="${g_key_eq}/${freq | space2url}.html">
-            <img src="./${g_key_eq}/${freq | space2url}.webp" alt="${freq} graph with EQ for ${speaker}" ${'data-phase-available' if freq == 'On Axis' and 'Group Delay' in g_freq else ''} loading="lazy" decoding="async" width="1200" height="800">
+            <img src="./${g_key_eq}/${freq | space2url}.webp" alt="${freq} graph with EQ for ${speaker}" ${'data-phase-available' if freq == 'On Axis' and 'Group Delay' in g_freq else ''} ${_public_api_attr} loading="lazy" decoding="async" width="1200" height="800">
           </a>
         </div>
         % endfor
         % for contour in g_contour:
         <div class="graph-cell">
           <a href="${g_key_eq}/${contour | unmeltC, space2url}.html">
-            <img src="./${g_key_eq}/${contour | space2url}.webp" alt="${contour} graph with EQ for ${speaker}" loading="lazy" decoding="async" width="1200" height="800">
+            <img src="./${g_key_eq}/${contour | space2url}.webp" alt="${contour} graph with EQ for ${speaker}" ${_public_api_attr} loading="lazy" decoding="async" width="1200" height="800">
           </a>
         </div>
         % endfor
         % for radar in g_radar:
         <div class="graph-cell">
           <a href="${g_key_eq}/${radar | unmeltR, space2url}.html">
-            <img src="./${g_key_eq}/${radar | space2url}.webp" alt="${radar} graph with EQ for ${speaker}" loading="lazy" decoding="async" width="1200" height="800">
+            <img src="./${g_key_eq}/${radar | space2url}.webp" alt="${radar} graph with EQ for ${speaker}" ${_public_api_attr} loading="lazy" decoding="async" width="1200" height="800">
           </a>
         </div>
         % endfor
@@ -216,8 +217,8 @@
 %>
         % for freq in g_freq:
         <div class="graph-pair" ${'data-group-delay' if freq == 'Group Delay' else ''}>
-          <div class="graph-cell"><img src="./${g_key}/${freq | space2url}.webp" alt="${freq} reference graph for ${speaker}" ${'data-phase-available' if freq == 'On Axis' and 'Group Delay' in g_freq else ''} loading="lazy" decoding="async" width="1200" height="800"></div>
-          <div class="graph-cell"><img src="./${g_key_eq}/${freq | space2url}.webp" alt="${freq} graph with EQ for ${speaker}" ${'data-phase-available' if freq == 'On Axis' and 'Group Delay' in g_freq else ''} loading="lazy" decoding="async" width="1200" height="800"></div>
+          <div class="graph-cell"><img src="./${g_key}/${freq | space2url}.webp" alt="${freq} reference graph for ${speaker}" ${'data-phase-available' if freq == 'On Axis' and 'Group Delay' in g_freq else ''} ${_public_api_attr} loading="lazy" decoding="async" width="1200" height="800"></div>
+          <div class="graph-cell"><img src="./${g_key_eq}/${freq | space2url}.webp" alt="${freq} graph with EQ for ${speaker}" ${'data-phase-available' if freq == 'On Axis' and 'Group Delay' in g_freq else ''} ${_public_api_attr} loading="lazy" decoding="async" width="1200" height="800"></div>
         </div>
         % endfor
       </div>

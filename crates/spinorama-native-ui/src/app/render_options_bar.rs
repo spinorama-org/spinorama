@@ -3,10 +3,18 @@
 // options and compact dropdowns for the multi-choice ones, with
 // the contents depending on the graph type on screen.
 
+use crate::preferences::{PlotFamily, PlotOverrides};
+use crate::types::trace::PhaseControls;
 use crate::types::{
-    GraphDisplayOptions, GraphPalette, GraphRenderer, OptionMenu, OptionMenuKind, SmoothOption,
-    SplRangeOption, load_graph_options, menus_for, save_graph_options,
+    ContourScaleLength, ContourScaleThickness, GraphDisplayOptions, GraphPalette, GraphRenderer,
+    LegendLabels, LegendPosition, OptionMenu, OptionMenuKind, PairedArrangement, PlotLineWidth,
+    PlotTextSize, SmoothOption, SplRangeOption, menus_for,
 };
+use gpui_ui_kit::{Button, ButtonSize, ButtonVariant, Checkbox, CheckboxSize, Select, SelectSize};
+
+pub(super) fn use_phone_display(width: f32) -> bool {
+    width < 500.0 && !cfg!(target_family = "wasm")
+}
 
 /// Standard frequency bands offered by the polar/sphere menus
 /// (the in-view polar chips used the same list).
@@ -25,16 +33,47 @@ const COLORMAPS: [Colormap; 7] = [
     Colormap::Coolwarm,
 ];
 
+// Keep the controls within reach when the plot fills a desktop window.
+const DISPLAY_PANEL_WIDTH: f32 = 520.0;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DisplayTarget {
+    Speaker,
+    Compare,
+    Headphone,
+    Statistics,
+}
+
+impl DisplayTarget {
+    fn panel(self) -> Option<(&'static str, &'static str)> {
+        match self {
+            Self::Speaker => None,
+            Self::Compare => Some(("compare", "Comparison plot display")),
+            Self::Headphone => Some(("headphone", "Headphone plot display")),
+            Self::Statistics => Some(("statistics", "Statistics plot display")),
+        }
+    }
+}
+
 impl SpinoramaApp {
     /// Graph family currently on screen, for per-type menus.
     pub(super) fn option_menu_kind(&self) -> OptionMenuKind {
+        if let Some(view) = self.contour_view() {
+            return match view {
+                contour_views::ContourView::Map => OptionMenuKind::Contour,
+                contour_views::ContourView::Polar => OptionMenuKind::ContourCut,
+                contour_views::ContourView::Surface => OptionMenuKind::Surface,
+                contour_views::ContourView::Globe => OptionMenuKind::Globe,
+                contour_views::ContourView::Radiation => OptionMenuKind::Sphere,
+            };
+        }
         if self.is_generic_section() {
             return match self.current_graph().renderer {
                 GraphRenderer::PolarChart => OptionMenuKind::GenericPolar,
                 GraphRenderer::BarChart => OptionMenuKind::GenericBar,
                 GraphRenderer::Contour => OptionMenuKind::Contour,
                 GraphRenderer::Surface3d => OptionMenuKind::Surface,
-                GraphRenderer::Sphere => OptionMenuKind::Sphere,
+                GraphRenderer::Sphere => OptionMenuKind::Globe,
                 GraphRenderer::Cea2034
                 | GraphRenderer::Directivity
                 | GraphRenderer::FrequencyChart
@@ -43,9 +82,7 @@ impl SpinoramaApp {
         }
         match self.current_section {
             PlotSection::CEA2034 => OptionMenuKind::Cea,
-            PlotSection::HorizontalSPL | PlotSection::VerticalSPL => {
-                OptionMenuKind::DirectivitySpl
-            }
+            PlotSection::HorizontalSPL | PlotSection::VerticalSPL => OptionMenuKind::DirectivitySpl,
             PlotSection::Contour => OptionMenuKind::Contour,
             PlotSection::PolarContour => OptionMenuKind::PolarContour,
             PlotSection::Surface3D => OptionMenuKind::Surface,
@@ -57,57 +94,100 @@ impl SpinoramaApp {
         }
     }
 
-    pub(super) fn has_phase_trace(&self) -> bool {
-        self.generic_plot.as_ref().is_some_and(|plot| {
-            plot.traces
-                .iter()
-                .any(|trace| trace.name.eq_ignore_ascii_case("Phase (deg)"))
-        })
-    }
-
     fn option_choices(&self, menu: OptionMenu) -> Vec<&'static str> {
         match menu {
             OptionMenu::Trend
             | OptionMenu::Zones
             | OptionMenu::Annotations
             | OptionMenu::Grid
-            | OptionMenu::Legend
             | OptionMenu::Phase
+            | OptionMenu::PhaseWrap
+            | OptionMenu::PhaseDelay
+            | OptionMenu::GroupDelay
             | OptionMenu::Markers
             | OptionMenu::Colorbar
+            | OptionMenu::ContourBands
             | OptionMenu::Wireframe
             | OptionMenu::Isolines
             | OptionMenu::SurfaceGrid => vec!["On", "Off"],
+            OptionMenu::Legend => LegendPosition::ALL
+                .map(LegendPosition::label)
+                .into_iter()
+                .chain(["Off"])
+                .collect(),
+            OptionMenu::LegendLabels => LegendLabels::ALL.map(LegendLabels::label).to_vec(),
+            OptionMenu::ContourScaleLength => ContourScaleLength::ALL
+                .map(ContourScaleLength::label)
+                .to_vec(),
+            OptionMenu::ContourScaleThickness => ContourScaleThickness::ALL
+                .map(ContourScaleThickness::label)
+                .to_vec(),
+            OptionMenu::PairedArrangement => PairedArrangement::ALL
+                .map(PairedArrangement::label)
+                .to_vec(),
             OptionMenu::RenderMode => ContourRenderMode::ALL
                 .iter()
                 .map(ContourRenderMode::label)
                 .collect(),
             OptionMenu::Plane => vec!["Horizontal", "Vertical"],
-            OptionMenu::Frequencies | OptionMenu::Frequency => {
-                STANDARD_FREQ_LABELS.to_vec()
-            }
-            OptionMenu::Opacity => vec!["10%", "20%", "30%", "40%", "50%", "60%", "70%", "80%", "90%", "100%"],
+            OptionMenu::Frequencies | OptionMenu::Frequency => STANDARD_FREQ_LABELS.to_vec(),
+            OptionMenu::Opacity => vec![
+                "10%", "20%", "30%", "40%", "50%", "60%", "70%", "80%", "90%", "100%",
+            ],
             OptionMenu::Smooth => SmoothOption::ALL.iter().map(SmoothOption::label).collect(),
-            OptionMenu::SplRange => {
-                SplRangeOption::ALL.iter().map(SplRangeOption::label).collect()
-            }
+            OptionMenu::SplRange => SplRangeOption::ALL
+                .iter()
+                .map(SplRangeOption::label)
+                .collect(),
             OptionMenu::Palette => GraphPalette::ALL.iter().map(GraphPalette::label).collect(),
+            OptionMenu::TextSize => vec!["Standard", "Large"],
+            OptionMenu::LineWidth => PlotLineWidth::ALL
+                .into_iter()
+                .map(PlotLineWidth::label)
+                .collect(),
             OptionMenu::Colorscale => COLORMAPS.iter().map(Colormap::label).collect(),
         }
     }
 
     fn option_current_index(&self, menu: OptionMenu) -> usize {
-        let options = &self.graph_options;
+        let options = self.editable_display();
         let on = |flag: bool| usize::from(!flag);
         match menu {
             OptionMenu::Trend => on(options.trend),
             OptionMenu::Zones => on(options.zones),
             OptionMenu::Annotations => on(options.annotations),
             OptionMenu::Grid => on(options.grid),
-            OptionMenu::Legend => on(options.legend),
+            OptionMenu::Legend => options
+                .visible_legend()
+                .and_then(|position| {
+                    LegendPosition::ALL
+                        .iter()
+                        .position(|known| *known == position)
+                })
+                .unwrap_or(LegendPosition::ALL.len()),
+            OptionMenu::LegendLabels => LegendLabels::ALL
+                .iter()
+                .position(|choice| *choice == options.legend_labels)
+                .expect("legend labels are one of ALL"),
+            OptionMenu::PairedArrangement => PairedArrangement::ALL
+                .iter()
+                .position(|choice| *choice == options.paired_arrangement)
+                .expect("paired arrangement is one of ALL"),
             OptionMenu::Phase => on(options.phase),
+            OptionMenu::PhaseWrap => on(options.phase_wrap),
+            OptionMenu::PhaseDelay => on(options.phase_remove_delay),
+            OptionMenu::GroupDelay => on(options.group_delay),
             OptionMenu::Markers => on(options.markers),
             OptionMenu::Colorbar => on(options.colorbar),
+            OptionMenu::ContourScaleLength => ContourScaleLength::ALL
+                .iter()
+                .position(|&choice| choice == options.contour_scale_length)
+                .unwrap_or(0),
+            OptionMenu::ContourScaleThickness => ContourScaleThickness::ALL
+                .iter()
+                .position(|&choice| choice == options.contour_scale_thickness)
+                .unwrap_or(0),
+            OptionMenu::ContourBands => on(options.contour_bands),
             OptionMenu::Smooth => SmoothOption::ALL
                 .iter()
                 .position(|choice| *choice == options.smooth)
@@ -120,9 +200,14 @@ impl SpinoramaApp {
                 .iter()
                 .position(|choice| *choice == options.palette)
                 .expect("palette choice is one of ALL"),
+            OptionMenu::TextSize => usize::from(options.text_size == PlotTextSize::Large),
+            OptionMenu::LineWidth => PlotLineWidth::ALL
+                .iter()
+                .position(|choice| *choice == options.line_width)
+                .expect("line width is one of ALL"),
             OptionMenu::Colorscale => COLORMAPS
                 .iter()
-                .position(|choice| *choice == self.contour_colormap)
+                .position(|choice| *choice == options.contour_palette)
                 .expect("colormap is one of COLORMAPS"),
             OptionMenu::RenderMode => ContourRenderMode::ALL
                 .iter()
@@ -155,30 +240,15 @@ impl SpinoramaApp {
     }
 
     fn sphere_current_freq(&self) -> Option<f64> {
+        if let Some(frequency) = self.globe_inspection_frequency() {
+            return Some(frequency);
+        }
         let directivity = self.directivity_data.as_ref()?;
         let curve = directivity.horizontal.first()?;
         let freqs = curve.freq.as_slice()?;
-        freqs.get(self.sphere_freq_idx.min(freqs.len().saturating_sub(1))).copied()
-    }
-
-    fn option_current_label(&self, menu: OptionMenu) -> String {
-        match menu {
-            OptionMenu::Frequencies => format!("{}", self.polar_selected_frequencies.len()),
-            OptionMenu::Frequency => self
-                .sphere_current_freq()
-                .map(format_frequency)
-                .unwrap_or_else(|| "-".to_string()),
-            _ => self.option_choices(menu)[self.option_current_index(menu)].to_string(),
-        }
-    }
-
-    fn option_item_selected(&self, menu: OptionMenu, index: usize) -> bool {
-        if menu == OptionMenu::Frequencies {
-            return STANDARD_FREQS
-                .get(index)
-                .is_some_and(|freq| self.polar_selected_frequencies.contains(freq));
-        }
-        index == self.option_current_index(menu)
+        freqs
+            .get(self.sphere_freq_idx.min(freqs.len().saturating_sub(1)))
+            .copied()
     }
 
     pub(super) fn apply_option_choice(
@@ -188,32 +258,73 @@ impl SpinoramaApp {
         cx: &mut Context<Self>,
     ) {
         let flag = index == 0;
+        let mut options = self.editable_display();
         match menu {
-            OptionMenu::Trend => self.graph_options.trend = flag,
-            OptionMenu::Zones => self.graph_options.zones = flag,
-            OptionMenu::Annotations => self.graph_options.annotations = flag,
-            OptionMenu::Grid => self.graph_options.grid = flag,
-            OptionMenu::Legend => self.graph_options.legend = flag,
-            OptionMenu::Phase => self.graph_options.phase = flag,
-            OptionMenu::Markers => self.graph_options.markers = flag,
-            OptionMenu::Colorbar => self.graph_options.colorbar = flag,
+            OptionMenu::Trend => options.trend = flag,
+            OptionMenu::Zones => options.zones = flag,
+            OptionMenu::Annotations => {
+                options.annotations = flag;
+                if !flag {
+                    self.frequency_inspection.set_notes_open(false);
+                }
+            }
+            OptionMenu::Grid => options.grid = flag,
+            OptionMenu::Legend => {
+                let position = LegendPosition::ALL.get(index);
+                options.legend = position.is_some();
+                if let Some(&position) = position {
+                    options.legend_position = position;
+                }
+            }
+            OptionMenu::Phase => options.phase = flag,
+            OptionMenu::PhaseWrap => options.phase_wrap = flag,
+            OptionMenu::PhaseDelay => options.phase_remove_delay = flag,
+            OptionMenu::GroupDelay => {
+                options.group_delay = flag;
+                if self.display_target() == DisplayTarget::Speaker {
+                    self.frequency_inspection.set_notes_open(false);
+                }
+            }
+            OptionMenu::Markers => options.markers = flag,
+            OptionMenu::LegendLabels => options.legend_labels = LegendLabels::ALL[index],
+            OptionMenu::PairedArrangement => {
+                options.paired_arrangement = PairedArrangement::ALL[index];
+            }
+            OptionMenu::Colorbar => options.colorbar = flag,
+            OptionMenu::ContourScaleLength => {
+                options.contour_scale_length = ContourScaleLength::ALL[index]
+            }
+            OptionMenu::ContourScaleThickness => {
+                options.contour_scale_thickness = ContourScaleThickness::ALL[index]
+            }
+            OptionMenu::ContourBands => options.contour_bands = flag,
             OptionMenu::Smooth => {
-                self.graph_options.smooth = *SmoothOption::ALL
+                options.smooth = *SmoothOption::ALL
                     .get(index)
                     .expect("smooth index from rendered choices");
             }
             OptionMenu::SplRange => {
-                self.graph_options.spl_range = *SplRangeOption::ALL
+                options.spl_range = *SplRangeOption::ALL
                     .get(index)
                     .expect("spl range index from rendered choices");
             }
             OptionMenu::Palette => {
-                self.graph_options.palette = *GraphPalette::ALL
+                options.palette = *GraphPalette::ALL
                     .get(index)
                     .expect("palette index from rendered choices");
             }
+            OptionMenu::TextSize => {
+                options.text_size = if index == 0 {
+                    PlotTextSize::Standard
+                } else {
+                    PlotTextSize::Large
+                };
+            }
+            OptionMenu::LineWidth => {
+                options.line_width = PlotLineWidth::ALL[index];
+            }
             OptionMenu::Colorscale => {
-                self.contour_colormap = *COLORMAPS
+                options.contour_palette = *COLORMAPS
                     .get(index)
                     .expect("colormap index from rendered choices");
             }
@@ -230,6 +341,7 @@ impl SpinoramaApp {
                 } else {
                     DirectivityPlane::Horizontal
                 };
+                self.load_speaker_data(cx);
             }
             OptionMenu::Frequencies => {
                 let freq = *STANDARD_FREQS
@@ -253,11 +365,12 @@ impl SpinoramaApp {
                 let target = *STANDARD_FREQS
                     .get(index)
                     .expect("frequency index from rendered choices");
-                if let Some(freqs) = self
-                    .directivity_data
-                    .as_ref()
-                    .and_then(|d| d.horizontal.first())
-                    .and_then(|curve| curve.freq.as_slice())
+                if !self.set_globe_inspection_frequency(target)
+                    && let Some(freqs) = self
+                        .directivity_data
+                        .as_ref()
+                        .and_then(|d| d.horizontal.first())
+                        .and_then(|curve| curve.freq.as_slice())
                 {
                     self.sphere_freq_idx = freqs
                         .iter()
@@ -271,15 +384,80 @@ impl SpinoramaApp {
                 }
             }
         }
-        save_graph_options(&self.graph_options);
+        let target = self.display_target();
+        if target == DisplayTarget::Speaker {
+            self.set_view_display(options);
+        } else {
+            let (family, _) = self.display_preferences(target);
+            let overrides = PlotOverrides::between(self.plot_defaults(family), options);
+            self.set_display_overrides(target, overrides, cx);
+        }
         cx.notify();
     }
 
+    fn display_target(&self) -> DisplayTarget {
+        match self.page {
+            navigation::Page::Compare if self.comparison_display_available() => {
+                DisplayTarget::Compare
+            }
+            navigation::Page::Statistics if self.analysis.display_chart().is_some() => {
+                DisplayTarget::Statistics
+            }
+            _ if self.headphone_frequency_active() => DisplayTarget::Headphone,
+            _ => DisplayTarget::Speaker,
+        }
+    }
+
+    fn editable_display(&self) -> GraphDisplayOptions {
+        match self.display_target() {
+            DisplayTarget::Compare => self.comparison_options(),
+            DisplayTarget::Headphone => self.headphone_display(),
+            DisplayTarget::Statistics => self.statistics_display(),
+            DisplayTarget::Speaker => self.speaker_display(),
+        }
+    }
+
+    fn display_preferences(&self, target: DisplayTarget) -> (PlotFamily, PlotOverrides) {
+        match target {
+            DisplayTarget::Compare => (
+                Self::graph_plot_family(self.compare.graph),
+                self.compare.display,
+            ),
+            DisplayTarget::Headphone => (PlotFamily::Headphone, self.headphones.display),
+            DisplayTarget::Statistics => (PlotFamily::Summary, self.analysis.display),
+            DisplayTarget::Speaker => (self.speaker_plot_family(), self.view_display),
+        }
+    }
+
+    fn set_display_overrides(
+        &mut self,
+        target: DisplayTarget,
+        overrides: PlotOverrides,
+        cx: &mut Context<Self>,
+    ) {
+        match target {
+            DisplayTarget::Compare => self.set_comparison_display(overrides, cx),
+            DisplayTarget::Headphone => self.headphones.display = overrides,
+            DisplayTarget::Statistics => self.analysis.display = overrides,
+            DisplayTarget::Speaker => self.view_display = overrides,
+        }
+    }
+
     pub(super) fn reset_graph_options(&mut self, cx: &mut Context<Self>) {
-        self.graph_options = GraphDisplayOptions::default();
+        let target = self.display_target();
+        self.set_display_overrides(target, PlotOverrides::default(), cx);
+        if target == DisplayTarget::Speaker {
+            self.reset_plot_controls();
+            if self.current_section == PlotSection::PolarDirectivity {
+                self.load_speaker_data(cx);
+            }
+        }
+        cx.notify();
+    }
+
+    pub(super) fn reset_plot_controls(&mut self) {
         self.contour_mode_spl = ContourRenderMode::default();
         self.contour_mode_directivity = ContourRenderMode::default();
-        self.contour_colormap = Colormap::default();
         self.polar_plane = DirectivityPlane::default();
         self.polar_selected_frequencies = vec![100.0, 1000.0, 10000.0];
         self.surface_wireframe = false;
@@ -287,241 +465,859 @@ impl SpinoramaApp {
         self.surface_show_grid = true;
         self.surface_opacity = 1.0;
         self.sphere_freq_idx = 0;
-        save_graph_options(&self.graph_options);
-        cx.notify();
     }
 
     fn display_options_modified(&self) -> bool {
-        self.graph_options != GraphDisplayOptions::default()
-            || self.contour_mode_spl != ContourRenderMode::default()
-            || self.contour_mode_directivity != ContourRenderMode::default()
-            || self.contour_colormap != Colormap::default()
-            || self.polar_plane != DirectivityPlane::default()
-            || self.polar_selected_frequencies != [100.0, 1000.0, 10000.0]
-            || self.surface_wireframe
-            || self.surface_isolines
-            || !self.surface_show_grid
-            || self.surface_opacity != 1.0
-            || self.sphere_freq_idx != 0
+        let target = self.display_target();
+        let (_, overrides) = self.display_preferences(target);
+        overrides != PlotOverrides::default()
+            || (target == DisplayTarget::Speaker
+                && (self.contour_mode_spl != ContourRenderMode::default()
+                    || self.contour_mode_directivity != ContourRenderMode::default()
+                    || self.polar_plane != DirectivityPlane::default()
+                    || self.polar_selected_frequencies != [100.0, 1000.0, 10000.0]
+                    || self.surface_wireframe
+                    || self.surface_isolines
+                    || !self.surface_show_grid
+                    || self.surface_opacity != 1.0
+                    || self.sphere_freq_idx != 0))
     }
 
-    /// Restores persisted options (called once at construction).
-    pub(super) fn initial_graph_options() -> GraphDisplayOptions {
-        load_graph_options()
+    fn save_display_button(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        let (family, view) = self.display_preferences(self.display_target());
+        (view != PlotOverrides::default()).then(|| {
+            Self::plot_control_action(
+                "save-family-display",
+                Button::new("save-family-display", "Save as family default"),
+                format!("Save defaults for {}", family.label()),
+                cx,
+                |app, _, cx| {
+                    let target = app.display_target();
+                    let (family, view) = app.display_preferences(target);
+                    app.edit_plot_defaults(Some(family), |options| *options = view.apply(*options));
+                    if app.settings.notice.is_none() {
+                        app.set_display_overrides(target, PlotOverrides::default(), cx);
+                        app.close_display_panel();
+                    }
+                },
+            )
+        })
     }
 
-    fn render_option_toggle(&mut self, menu: OptionMenu, cx: &mut Context<Self>) -> Stateful<Div> {
-        let theme = cx.theme();
-        let ds = cx.design();
+    fn reset_display_button(&self, size: ButtonSize, cx: &mut Context<Self>) -> Stateful<Div> {
+        Self::plot_control_action(
+            "opt-reset",
+            Button::new("reset-display", "Reset display")
+                .size(size)
+                .variant(ButtonVariant::Secondary)
+                .disabled(!self.display_options_modified()),
+            "Reset display",
+            cx,
+            |app, _, cx| {
+                if app.display_options_modified() {
+                    app.options_menu_open = None;
+                    app.reset_graph_options(cx);
+                }
+            },
+        )
+        .flex_none()
+    }
+
+    fn render_option_toggle(&self, menu: OptionMenu, cx: &mut Context<Self>) -> Stateful<Div> {
         let entity = cx.entity().clone();
+        let target = self.display_target();
         let active = self.option_current_index(menu) == 0;
         let id = menu.id();
 
+        // Toolkit checkbox, mirroring the website's graph-options
+        // form (was a hand-rolled toggle chip div). The outer wrapper
+        // keeps the historical `opt-*-toggle` id for tests/layout.
         div()
             .id(ElementId::Name(format!("opt-{id}-toggle").into()))
             .debug_selector(move || format!("opt-{id}-toggle"))
             .flex_none()
-            .px(px(ds.spacing.control_padding_x))
-            .py(px(ds.spacing.control_padding_y * 0.5))
-            .border_1()
-            .rounded(px(ds.corners.md))
-            .cursor_pointer()
-            .text_size(px(ds.typography.small_size))
-            .hover(|s| s.border_color(theme.accent))
-            .when(active, |el| {
-                el.bg(theme.accent)
-                    .border_color(theme.accent)
-                    .text_color(theme.text_on_accent)
-            })
-            .when(!active, |el| {
-                el.bg(theme.surface)
-                    .border_color(theme.border)
-                    .text_color(theme.text_secondary)
-            })
-            .child(menu.label())
-            .on_mouse_down(MouseButton::Left, move |_, _window, cx| {
-                entity.update(cx, |this, cx| {
-                    this.options_menu_open = None;
-                    this.apply_option_choice(menu, usize::from(active), cx);
-                });
-            })
-    }
-
-    fn render_option_dropdown(&mut self, menu: OptionMenu, cx: &mut Context<Self>) -> Stateful<Div> {
-        let theme = cx.theme();
-        let ds = cx.design();
-        let entity = cx.entity().clone();
-        let entity_for_toggle = cx.entity().clone();
-        let open = self.options_menu_open == Some(menu);
-        let choices = self.option_choices(menu);
-        let current = self.option_current_label(menu);
-        let selected: Vec<bool> = choices
-            .iter()
-            .enumerate()
-            .map(|(i, _)| self.option_item_selected(menu, i))
-            .collect();
-        let id = menu.id();
-
-        div()
-            .relative()
-            .flex_none()
-            .id(ElementId::Name(format!("opt-{id}-container").into()))
             .child(
-                div()
-                    .id(ElementId::Name(format!("opt-{id}-select").into()))
-                    .debug_selector(move || format!("opt-{id}-select"))
-                    .flex()
-                    .items_center()
-                    .gap(px(ds.spacing.control_gap))
-                    .px(px(ds.spacing.control_padding_x))
-                    .py(px(ds.spacing.control_padding_y * 0.5))
-                    .bg(theme.surface)
-                    .border_1()
-                    .border_color(theme.border)
-                    .rounded(px(ds.corners.md))
-                    .cursor_pointer()
-                    .text_size(px(ds.typography.small_size))
-                    .hover(|s| s.border_color(theme.accent))
-                    .child(
-                        div()
-                            .text_color(theme.text_secondary)
-                            .child(format!("{}:", menu.label())),
-                    )
-                    .child(div().text_color(theme.text_primary).child(current))
-                    .child(div().text_color(theme.text_secondary).child("▼"))
-                    .on_mouse_down(MouseButton::Left, move |_, _window, cx| {
-                        entity_for_toggle.update(cx, |this, cx| {
-                            this.options_menu_open =
-                                if this.options_menu_open == Some(menu) {
-                                    None
-                                } else {
-                                    Some(menu)
-                                };
-                            this.speaker_dropdown_open = false;
-                            this.version_dropdown_open = false;
-                            this.section_dropdown_open = false;
-                            this.graph_dropdown_open = false;
-                            cx.notify();
+                Checkbox::new(format!("opt-{id}-checkbox"))
+                    .checked(active)
+                    .label(menu.label())
+                    .size(CheckboxSize::Sm)
+                    .aria_label(format!(
+                        "{}, {}",
+                        menu.label(),
+                        if active { "on" } else { "off" }
+                    ))
+                    .on_change(move |checked, _, cx| {
+                        entity.update(cx, |app, cx| {
+                            if app.display_target() == target {
+                                app.options_menu_open = None;
+                                app.apply_option_choice(menu, usize::from(!checked), cx);
+                            }
                         });
                     }),
             )
-            .when(open, |el| {
-                el.child(
-                    deferred(
-                        div()
-                            .id(ElementId::Name(format!("opt-{id}-dropdown").into()))
-                            .absolute()
-                            .top_full()
-                            .left_0()
-                            .mt(px(ds.spacing.grid_unit))
-                            .min_w(px(120.0))
-                            .max_h(px(320.0))
-                            .overflow_y_scroll()
-                            .bg(theme.surface)
-                            .border_1()
-                            .border_color(theme.border)
-                            .rounded(px(ds.corners.md))
-                            .shadow_lg()
-                            .py(px(ds.spacing.control_padding_y * 0.5))
-                            .children(choices.into_iter().enumerate().map(|(i, label)| {
-                                let is_selected = selected[i];
-                                let entity = entity.clone();
-                                div()
-                                    .id(ElementId::NamedInteger(
-                                        format!("opt-{id}-item").into(),
-                                        i as u64,
-                                    ))
-                                    .debug_selector(move || format!("opt-{id}-item-{i}"))
-                                    .px(px(ds.spacing.control_padding_x))
-                                    .py(px(5.0))
-                                    .cursor_pointer()
-                                    .text_size(px(ds.typography.small_size))
-                                    .when(is_selected, |el| {
-                                        el.bg(theme.accent).text_color(theme.text_on_accent)
-                                    })
-                                    .when(!is_selected, |el| {
-                                        el.text_color(theme.text_secondary)
-                                            .hover(|s| s.bg(theme.surface_hover))
-                                    })
-                                    .child(label)
-                                    .on_mouse_down(MouseButton::Left, move |_, _window, cx| {
-                                        entity.update(cx, |this, cx| {
-                                            // Multi-toggle menus stay open.
-                                            if menu != OptionMenu::Frequencies {
-                                                this.options_menu_open = None;
-                                            }
-                                            this.apply_option_choice(menu, i, cx);
-                                        });
-                                    })
-                            })),
-                    )
-                    .with_priority(2),
+    }
+
+    /// Polar frequencies are a small multi-select; toolkit
+    /// checkboxes replace the old multi-select dropdown.
+    fn render_frequency_checkboxes(&mut self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let label = div().flex_none().text_sm().child("Frequencies:");
+        div()
+            .id(ElementId::Name("opt-frequencies-container".into()))
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(label)
+            .children(STANDARD_FREQS.iter().enumerate().map(|(index, &freq)| {
+                let checked = self.polar_selected_frequencies.contains(&freq);
+                Self::plot_toggle(
+                    format!("opt-frequencies-{index}"),
+                    format_frequency(freq),
+                    checked,
+                    cx,
+                    move |app, _value, cx| {
+                        app.apply_option_choice(OptionMenu::Frequencies, index, cx);
+                    },
                 )
+            }))
+    }
+
+    fn render_option_dropdown(
+        &mut self,
+        menu: OptionMenu,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        if menu == OptionMenu::Frequencies {
+            return self.render_frequency_checkboxes(cx);
+        }
+        let entity = cx.entity().downgrade();
+        let change = entity.clone();
+        let highlight = entity.clone();
+        let page = self.page;
+        let choices = self.option_choices(menu);
+        let count = choices.len();
+        let label = match menu {
+            OptionMenu::Smooth => "Smoothing",
+            OptionMenu::SplRange => "dB range",
+            OptionMenu::Colorscale => "Color scale",
+            OptionMenu::Frequency => "Frequency",
+            _ => menu.label(),
+        };
+        let current = self.option_current_index(menu);
+        let mut select = Select::new(format!("opt-{}", menu.id()))
+            .aria_label(label)
+            .options(
+                choices
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, label)| {
+                        let label = match menu {
+                            OptionMenu::Frequency => format_frequency(STANDARD_FREQS[index]),
+                            _ => label.to_owned(),
+                        };
+                        SelectOption::new(index.to_string(), label)
+                    })
+                    .collect(),
+            )
+            .selected(current.to_string())
+            .is_open(self.options_menu_open == Some(menu))
+            .highlighted_index(self.menu_highlight.or(Some(current)))
+            .size(SelectSize::Sm)
+            .width(96.0)
+            .on_highlight(move |index, _, cx| {
+                let _ = highlight.update(cx, |app, _| app.menu_highlight = index);
+            })
+            .on_toggle(move |open, _, cx| {
+                let _ = entity.update(cx, |app, cx| {
+                    if app.page != page || (!open && app.options_menu_open != Some(menu)) {
+                        return;
+                    }
+                    app.options_menu_open = open.then_some(menu);
+                    if open {
+                        app.menu_highlight = Some(app.option_current_index(menu));
+                        app.speaker_dropdown_open = false;
+                        app.version_dropdown_open = false;
+                        app.section_dropdown_open = false;
+                        app.graph_dropdown_open = false;
+                    }
+                    cx.notify();
+                });
+            })
+            .on_change(move |value, _, cx| {
+                let Ok(index) = value.parse::<usize>() else {
+                    return;
+                };
+                if index < count {
+                    let _ = change.update(cx, |app, cx| {
+                        if app.page == page && app.options_menu_open == Some(menu) {
+                            app.apply_option_choice(menu, index, cx);
+                        }
+                    });
+                }
+            });
+        if menu == OptionMenu::Frequency {
+            select = select.placeholder(
+                self.sphere_current_freq()
+                    .map(format_frequency)
+                    .unwrap_or_else(|| "—".into()),
+            );
+        }
+        div()
+            .id(ElementId::Name(
+                format!("opt-{}-container", menu.id()).into(),
+            ))
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap_1()
+            .child(
+                div()
+                    .flex_none()
+                    .text_sm()
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(format!("{}:", menu.label())),
+            )
+            .child(select)
+    }
+
+    pub(super) fn close_display_panel(&mut self) {
+        self.display_open = false;
+        self.display_curves_open = false;
+        self.curves_scroll.set_offset(Point::default());
+        self.options_menu_open = None;
+    }
+
+    fn toggle_display_panel(&mut self) {
+        if self.display_open {
+            self.close_display_panel();
+        } else {
+            self.display_open = true;
+            self.display_curves_open = false;
+            self.curves_scroll.set_offset(Point::default());
+            self.options_menu_open = None;
+            self.settings.notice = None;
+        }
+        self.graph_dropdown_open = false;
+    }
+
+    fn close_display_on_escape(
+        &mut self,
+        event: &KeyDownEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Android's input queue also maps Back to Escape. Its Back callback
+        // dismisses the panel once.
+        if !cfg!(target_os = "android") && event.keystroke.key == "escape" {
+            self.close_display_panel();
+            cx.stop_propagation();
+            cx.notify();
+        }
+    }
+
+    pub(super) fn display_panel_button(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        let (prefix, label) = self.display_target().panel()?;
+        let id = format!("{prefix}-display");
+        let mut button = Button::new(id.clone(), "Display").selected(self.display_open);
+        if self.compact_statistics_toolbar() {
+            button = button.size(ButtonSize::Sm);
+        }
+        Some(
+            Self::plot_control_action(id, button, label, cx, |app, _, _| {
+                app.toggle_display_panel()
+            })
+            .aria_expanded(self.display_open),
+        )
+    }
+
+    pub(super) fn render_compact_curve_screen(
+        &self,
+        width: f32,
+        height: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Stateful<Div>> {
+        if !self.display_open || !self.display_curves_open || self.chart_only {
+            return None;
+        }
+        let padding = cx.design().spacing.card_padding;
+        let compact = use_phone_display(width - padding * 2.0)
+            || (!cfg!(target_family = "wasm")
+                && height - navigation::TOOLBAR_HEIGHT < frequency_panel::COMPACT_HEIGHT);
+        if !compact {
+            return None;
+        }
+        let curves = match self.display_target() {
+            DisplayTarget::Compare => self.comparison_curve_list(cx),
+            DisplayTarget::Headphone => self.headphone_curve_list(cx),
+            DisplayTarget::Speaker if self.speaker_has_curves() => self.speaker_curve_list(cx),
+            _ => None,
+        }?;
+        if !self.curves_focus.contains_focused(window, cx) {
+            window.focus(&self.curves_focus, cx);
+        }
+        Some(
+            div()
+                .id("plot-curves-screen")
+                .debug_selector(|| "plot-curves-screen".into())
+                .role(Role::Dialog)
+                .aria_label("Curve visibility")
+                .track_focus(&self.curves_focus)
+                .focusable()
+                .on_key_down(cx.listener(Self::close_display_on_escape))
+                .size_full()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .p(px(padding))
+                .child(
+                    div()
+                        .flex()
+                        .flex_shrink_0()
+                        .items_center()
+                        .gap_2()
+                        .child(self.display_curves_button(cx))
+                        .child(
+                            div()
+                                .id("plot-curves-heading")
+                                .role(Role::Heading)
+                                .aria_label("Curves")
+                                .aria_level(1)
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .font_weight(FontWeight::BOLD)
+                                .child("Curves"),
+                        )
+                        .child(
+                            Self::plot_control(
+                                "close-plot-curves",
+                                Button::new("close-plot-curves", "Done"),
+                                "Close plot curves",
+                                cx,
+                                Self::close_display_panel,
+                            )
+                            .flex_none(),
+                        ),
+                )
+                .child(curves.flex_1()),
+        )
+    }
+
+    pub(super) fn render_display_panel(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        if !self.display_open {
+            return None;
+        }
+        let target = self.display_target();
+        let (prefix, _) = target.panel()?;
+        let paired_pictures =
+            target == DisplayTarget::Compare && self.comparison_has_paired_pictures();
+        let has_curves =
+            matches!(target, DisplayTarget::Compare | DisplayTarget::Headphone) && !paired_pictures;
+        let curves_open = has_curves && self.display_curves_open;
+        let curves = if curves_open {
+            match target {
+                DisplayTarget::Compare => self.comparison_curve_list(cx),
+                DisplayTarget::Headphone => self.headphone_curve_list(cx),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        let theme = cx.theme();
+        let design = cx.design();
+        let padding = design.spacing.card_padding;
+        let width = self.content_width.min(DISPLAY_PANEL_WIDTH);
+        // A short, wide window can fit the controls in two rows.
+        let columns = if self.content_height < 360.0 && width >= 480.0 {
+            3
+        } else {
+            2
+        };
+        let statistics = target == DisplayTarget::Statistics;
+        let phase = if target == DisplayTarget::Compare {
+            self.comparison_phase_controls()
+        } else {
+            PhaseControls::default()
+        };
+        let options = self.editable_display();
+        let group_delay = phase.group_delay && options.group_delay;
+        let phase_menus = [
+            (OptionMenu::GroupDelay, phase.group_delay),
+            (OptionMenu::Phase, phase.show && !group_delay),
+            (
+                OptionMenu::PhaseWrap,
+                phase.wrap && options.phase && !group_delay,
+            ),
+            (
+                OptionMenu::PhaseDelay,
+                phase.remove_delay && (options.phase || group_delay),
+            ),
+        ];
+        let has_strokes = !statistics
+            || self.analysis.display_chart().is_some_and(|chart| {
+                chart.series.iter().any(|series| {
+                    matches!(
+                        series.marks,
+                        crate::analytics::Marks::Line(_) | crate::analytics::Marks::Box { .. }
+                    )
+                })
+            });
+        let menus = [
+            OptionMenu::Legend,
+            OptionMenu::LegendLabels,
+            OptionMenu::PairedArrangement,
+            OptionMenu::TextSize,
+            OptionMenu::LineWidth,
+            OptionMenu::Palette,
+            OptionMenu::Smooth,
+            OptionMenu::SplRange,
+        ]
+        .into_iter()
+        .filter(|&menu| !paired_pictures || menu == OptionMenu::PairedArrangement)
+        .filter(|&menu| match menu {
+            OptionMenu::LegendLabels => {
+                target == DisplayTarget::Compare
+                    && options.legend
+                    && !group_delay
+                    && self.comparison_has_legend_aliases()
+            }
+            OptionMenu::PairedArrangement => {
+                target == DisplayTarget::Compare
+                    && (paired_pictures || self.compare.uses_paired_charts())
+            }
+            OptionMenu::LineWidth => has_strokes,
+            OptionMenu::Smooth => !statistics,
+            OptionMenu::SplRange => {
+                !statistics
+                    && (target != DisplayTarget::Compare
+                        || (!self.compare.difference_open && !group_delay))
+            }
+            _ => true,
+        })
+        .collect::<Vec<_>>();
+        let id = format!("{prefix}-display-panel");
+        let controls = div()
+            .id(format!("{prefix}-display-controls"))
+            .min_h_0()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .when(!paired_pictures, |el| {
+                el.child(
+                    div()
+                        .flex()
+                        .flex_shrink_0()
+                        .gap_2()
+                        .child(self.render_option_toggle(OptionMenu::Grid, cx))
+                        .when(!statistics, |el| {
+                            el.child(self.render_option_toggle(OptionMenu::Markers, cx))
+                        }),
+                )
+            })
+            .when(phase.show, |el| {
+                el.child(div().flex().flex_shrink_0().flex_wrap().gap_2().children(
+                    phase_menus.into_iter().filter_map(|(menu, visible)| {
+                        visible.then(|| self.render_option_toggle(menu, cx))
+                    }),
+                ))
+            })
+            .children(menus.chunks(columns).map(|row| {
+                div()
+                    .flex()
+                    .flex_shrink_0()
+                    .gap_2()
+                    .children(row.iter().map(|&menu| {
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(self.display_panel_option(target, prefix, menu, cx))
+                    }))
+            }));
+        let panel = div()
+            .id(id.clone())
+            .debug_selector(move || id.clone())
+            .absolute()
+            .top(px(navigation::TOOLBAR_HEIGHT))
+            .right(px(padding))
+            .w(px(width))
+            .max_h(px((self.content_height - padding).max(0.0)))
+            .occlude()
+            .p_3()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .rounded_md()
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.surface)
+            .shadow_lg()
+            .on_key_down(cx.listener(Self::close_display_on_escape))
+            .when(has_curves, |el| el.child(self.display_curves_button(cx)))
+            .children(curves)
+            .when(!curves_open, |el| {
+                el.child(controls).child(
+                    div()
+                        .flex()
+                        .flex_shrink_0()
+                        .flex_wrap()
+                        .gap_2()
+                        .child(self.reset_display_button(ButtonSize::Md, cx))
+                        .children(self.save_display_button(cx)),
+                )
+            })
+            .children(self.settings.notice.as_ref().map(|error| {
+                div()
+                    .text_sm()
+                    .text_color(theme.text_secondary)
+                    .child(error.clone())
+            }));
+        Some(panel)
+    }
+
+    fn display_curves_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let (text, label) = if self.display_curves_open {
+            ("Display options", "Back to display options")
+        } else {
+            ("Curves", "Show plot curves")
+        };
+        Self::plot_control(
+            "display-curves",
+            Button::new("display-curves", text).variant(ButtonVariant::Secondary),
+            label,
+            cx,
+            |app| {
+                app.display_curves_open = !app.display_curves_open;
+                app.curves_scroll.set_offset(Point::default());
+                app.options_menu_open = None;
+            },
+        )
+        .flex_shrink_0()
+        .aria_expanded(self.display_curves_open)
+    }
+
+    fn speaker_curves_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let open = self.display_open && self.display_curves_open;
+        Self::plot_control(
+            "speaker-curves",
+            Button::new("speaker-curves", "Curves")
+                .size(ButtonSize::Sm)
+                .variant(ButtonVariant::Secondary)
+                .selected(open),
+            if open {
+                "Close plot curves"
+            } else {
+                "Show plot curves"
+            },
+            cx,
+            |app| {
+                if app.display_open && app.display_curves_open {
+                    app.close_display_panel();
+                } else {
+                    app.display_open = true;
+                    app.display_curves_open = true;
+                    app.curves_scroll.set_offset(Point::default());
+                    app.options_menu_open = None;
+                    app.graph_dropdown_open = false;
+                }
+            },
+        )
+        .flex_none()
+        .aria_expanded(open)
+    }
+
+    fn speaker_display_popup(&self, content: Div, compact: bool, cx: &Context<Self>) -> Deferred {
+        let theme = cx.theme();
+        let ds = cx.design();
+        let padding = px(ds.spacing.card_padding);
+        let popup = div()
+            .id("phone-display-panel")
+            .debug_selector(|| "speaker-display-panel".into())
+            .occlude()
+            .absolute()
+            .top_full()
+            .when(compact, |el| el.left(padding).w(px(self.content_width)))
+            .when(!compact, |el| {
+                el.right(padding)
+                    .w(px(self.content_width.min(DISPLAY_PANEL_WIDTH)))
+            })
+            .max_h(px(self.content_height))
+            .p_2()
+            .flex()
+            .flex_col()
+            .bg(theme.surface)
+            .border_1()
+            .border_color(theme.border)
+            .rounded(px(ds.corners.md))
+            .shadow_lg()
+            .child(content);
+        deferred(popup).with_priority(1)
+    }
+
+    fn display_panel_option(
+        &self,
+        target: DisplayTarget,
+        prefix: &'static str,
+        menu: OptionMenu,
+        cx: &Context<Self>,
+    ) -> Select {
+        let entity = cx.entity().downgrade();
+        let change = entity.clone();
+        let highlight = entity.clone();
+        let page = self.page;
+        let choices = self.option_choices(menu);
+        let count = choices.len();
+        let label = match menu {
+            OptionMenu::Smooth => "Smoothing",
+            OptionMenu::SplRange => "dB range",
+            OptionMenu::LineWidth if target == DisplayTarget::Statistics => "Line width",
+            _ => menu.label(),
+        };
+        let current = self.option_current_index(menu);
+        Select::new(format!("{prefix}-{}", menu.id()))
+            .label(label)
+            .options(
+                choices
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, label)| SelectOption::new(index.to_string(), label))
+                    .collect(),
+            )
+            .selected(current.to_string())
+            .is_open(self.options_menu_open == Some(menu))
+            .highlighted_index(self.menu_highlight.or(Some(current)))
+            .on_highlight(move |index, _, cx| {
+                let _ = highlight.update(cx, |app, _| app.menu_highlight = index);
+            })
+            .on_toggle(move |open, _, cx| {
+                let _ = entity.update(cx, |app, cx| {
+                    if app.page == page
+                        && app.display_open
+                        && app.display_target() == target
+                        && (open || app.options_menu_open == Some(menu))
+                    {
+                        app.options_menu_open = open.then_some(menu);
+                        if open {
+                            app.menu_highlight = Some(app.option_current_index(menu));
+                        }
+                        cx.notify();
+                    }
+                });
+            })
+            .on_change(move |value, _, cx| {
+                let Ok(index) = value.parse::<usize>() else {
+                    return;
+                };
+                if index < count {
+                    let _ = change.update(cx, |app, cx| {
+                        if app.page == page && app.display_open && app.display_target() == target {
+                            app.apply_option_choice(menu, index, cx);
+                        }
+                    });
+                }
             })
     }
 
-    /// The one-line menu row between the header and the graph.
-    /// Horizontally scrollable so it never wraps to a second line.
-    pub fn render_options_bar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// Renders the full-screen graph picker and available display controls.
+    pub fn render_options_bar(
+        &mut self,
+        display_panel: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let has_curves = self.speaker_has_curves();
+        let panel_available = if self.display_curves_open {
+            has_curves
+        } else {
+            display_panel
+        };
+        if self.display_open && !panel_available {
+            self.close_display_panel();
+        }
+        let curves_open = self.display_open && self.display_curves_open;
         let theme = cx.theme();
         let ds = cx.design();
-        let mut menus = menus_for(self.option_menu_kind(), self.has_phase_trace());
-        if self.directivity_data.is_none() {
-            menus.retain(|menu| *menu != OptionMenu::Frequency);
-        }
-        let modified = self.display_options_modified();
-
-        div()
+        let picker = self.has_full_plot_picker().then(|| {
+            div()
+                .min_w_0()
+                .when(display_panel, |el| el.flex_1().max_w(px(320.0)))
+                .when(!display_panel, |el| {
+                    el.flex_none()
+                        .w(px((self.content_width * 0.25).clamp(180.0, 300.0)))
+                })
+                .child(self.render_graph_dropdown(cx))
+        });
+        let bar = div()
             .id("graph-options-bar")
             .debug_selector(|| "graph-options-bar".to_string())
+            .relative()
             .w_full()
+            .h_full()
             .flex()
             .items_center()
-            .flex_nowrap()
-            .overflow_x_scroll()
             .gap(px(ds.spacing.control_gap))
             .px(px(ds.spacing.card_padding))
             .py(px(ds.spacing.control_padding_y * 0.5))
             .bg(theme.surface)
             .border_b_1()
             .border_color(theme.border)
-            .child(
-                div()
-                    .flex_none()
-                    .text_size(px(ds.typography.small_size))
-                    .text_color(theme.text_secondary)
-                    .child("Display:"),
+            .when(self.display_open, |el| {
+                el.on_key_down(cx.listener(Self::close_display_on_escape))
+            });
+        if self.pictures_only() {
+            return bar.children(picker);
+        }
+
+        let kind = self.option_menu_kind();
+        let phase = PhaseControls::for_plots(self.generic_plot.iter());
+        let options = self.speaker_display();
+        let group_delay_available = kind == OptionMenuKind::GenericFreq && phase.group_delay;
+        let group_delay = group_delay_available && options.group_delay;
+        let mut menus = menus_for(kind, phase.show && !group_delay);
+        if options.legend
+            && !group_delay
+            && (kind == OptionMenuKind::Cea
+                || self.generic_plot.as_ref().is_some_and(|plot| {
+                    plot.traces.iter().any(|trace| {
+                        trace.visible && trace.show_legend && LegendLabels::has_alias(&trace.name)
+                    })
+                }))
+            && let Some(legend) = menus.iter().position(|&menu| menu == OptionMenu::Legend)
+        {
+            menus.insert(legend + 1, OptionMenu::LegendLabels);
+        }
+        if matches!(
+            self.contour_view(),
+            Some(
+                contour_views::ContourView::Map
+                    | contour_views::ContourView::Surface
+                    | contour_views::ContourView::Radiation
             )
-            .children(menus.into_iter().map(|menu| {
+        ) {
+            menus.insert(2, OptionMenu::ContourBands);
+        }
+        if kind == OptionMenuKind::GenericFreq {
+            if group_delay_available {
+                menus.insert(0, OptionMenu::GroupDelay);
+            }
+            if group_delay {
+                menus.retain(|menu| {
+                    !matches!(
+                        menu,
+                        OptionMenu::Trend
+                            | OptionMenu::Zones
+                            | OptionMenu::Annotations
+                            | OptionMenu::SplRange
+                    )
+                });
+            }
+            if !group_delay && options.phase && phase.wrap {
+                menus.push(OptionMenu::PhaseWrap);
+            }
+            if (group_delay || options.phase) && phase.remove_delay {
+                menus.push(OptionMenu::PhaseDelay);
+            }
+        }
+        if self.directivity_data.is_none() {
+            menus.retain(|menu| *menu != OptionMenu::Frequency);
+        }
+        if options.colorbar
+            && (matches!(
+                kind,
+                OptionMenuKind::Contour | OptionMenuKind::Globe | OptionMenuKind::Sphere
+            ) || (kind == OptionMenuKind::Surface && self.contour_view().is_some()))
+        {
+            menus.extend([
+                OptionMenu::ContourScaleLength,
+                OptionMenu::ContourScaleThickness,
+            ]);
+        }
+        menus.push(OptionMenu::TextSize);
+        let controls = menus
+            .into_iter()
+            .map(|menu| {
                 if menu.is_toggle() {
                     self.render_option_toggle(menu, cx)
                 } else {
                     self.render_option_dropdown(menu, cx)
                 }
-            }))
+            })
+            .collect::<Vec<_>>();
+        let save = self.save_display_button(cx);
+        let reset_size = if display_panel && picker.is_none() {
+            ButtonSize::Md
+        } else {
+            ButtonSize::Sm
+        };
+        let reset = self.reset_display_button(reset_size, cx);
+        if display_panel {
+            let (toolbar_reset, panel_reset) = if picker.is_some() {
+                (None, Some(reset))
+            } else {
+                (Some(reset), None)
+            };
+            return bar
+                .children(picker)
+                .child(
+                    Self::plot_control(
+                        "phone-display",
+                        Button::new("phone-display", "Display").selected(self.display_open),
+                        "Display",
+                        cx,
+                        Self::toggle_display_panel,
+                    )
+                    .flex_none()
+                    .aria_expanded(self.display_open),
+                )
+                .children(toolbar_reset)
+                .when(self.display_open, |el| {
+                    let content = div()
+                        .flex()
+                        .flex_col()
+                        .min_h_0()
+                        .gap_2()
+                        .when(has_curves, |el| el.child(self.display_curves_button(cx)))
+                        .when(curves_open, |el| el.children(self.speaker_curve_list(cx)))
+                        .when(!curves_open, |el| {
+                            el.child(
+                                div()
+                                    .id("speaker-display-controls")
+                                    .min_h_0()
+                                    .overflow_y_scroll()
+                                    .flex()
+                                    .flex_wrap()
+                                    .gap_2()
+                                    .children(controls)
+                                    .children(panel_reset)
+                                    .children(save),
+                            )
+                        });
+                    el.child(self.speaker_display_popup(content, true, cx))
+                });
+        }
+        bar.children(picker)
             .child(
                 div()
-                    .id("opt-reset")
-                    .debug_selector(|| "opt-reset".to_string())
-                    .flex_none()
-                    .px(px(ds.spacing.control_padding_x))
-                    .py(px(ds.spacing.control_padding_y * 0.5))
-                    .rounded(px(ds.corners.md))
-                    .border_1()
-                    .border_color(theme.border)
-                    .cursor_pointer()
-                    .text_size(px(ds.typography.small_size))
-                    .text_color(if modified {
-                        theme.text_primary
-                    } else {
-                        theme.text_muted
-                    })
-                    .hover(|s| s.border_color(theme.accent))
-                    .child("Reset")
-                    .on_click(cx.listener(|this, _, _w, cx| {
-                        this.options_menu_open = None;
-                        this.reset_graph_options(cx);
-                    })),
+                    .id("graph-display-controls")
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap(px(ds.spacing.control_gap))
+                    .overflow_x_scroll()
+                    .children(controls)
+                    .children(save),
             )
+            .when(has_curves, |el| el.child(self.speaker_curves_button(cx)))
+            .child(reset)
+            .when(curves_open, |el| {
+                let content = div()
+                    .flex()
+                    .flex_col()
+                    .min_h_0()
+                    .children(self.speaker_curve_list(cx));
+                el.child(self.speaker_display_popup(content, false, cx))
+            })
     }
 }

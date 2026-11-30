@@ -26,6 +26,12 @@ fn headphone_graph_writes_python_layout() {
         "frequency,raw\n20,80\n100,85\n1000,90\n10000,85\n20000,80\n",
     );
     write(
+        &root.join(format!(
+            "datas/headphones/{hp}/usb-c/frequency_response.csv"
+        )),
+        "frequency,raw\n20,90\n100,92\n1000,95\n10000,90\n20000,80\n",
+    );
+    write(
         &root.join("datas/headphone_targets/harman_overear_2019.csv"),
         "frequency,spl\n20,70\n1000,75\n20000,70\n",
     );
@@ -37,7 +43,11 @@ fn headphone_graph_writes_python_layout() {
         hp: {
             "brand": "Test", "model": "HP", "shape": "over-ear",
             "default_measurement": "asr",
-            "measurements": {"asr": {"origin": "ASR"}},
+            "measurements": {
+                "asr": {"origin": "ASR"},
+                "usb-c": {"origin": "Vendors-Lab #2"},
+                "absent": {"origin": "Vendors-Lab #2"},
+            },
         }
     });
     write(
@@ -79,6 +89,22 @@ fn headphone_graph_writes_python_layout() {
         );
         assert!(base.join("traces").join(format!("{name}.json")).is_file());
     }
+    let alternate = root.join(format!("dist-private/headphones/{hp}/Vendors-Lab #2/usb-c"));
+    let raw: Value = serde_json::from_slice(
+        &std::fs::read(alternate.join("Frequency Response.json")).expect("alternate response"),
+    )
+    .expect("alternate JSON");
+    assert_eq!(raw["data"][0]["y"][0].as_f64(), Some(90.0));
+    for graph in ["Frequency Response Compensated", "Target Deviation"] {
+        assert!(
+            alternate
+                .join("traces")
+                .join(format!("{graph}.json"))
+                .is_file()
+        );
+    }
+    assert!(!alternate.with_file_name("usb-c_eq_autoeq_score").exists());
+    assert!(!alternate.with_file_name("absent").exists());
     let eq = root.join(format!(
         "dist-private/headphones/{hp}/ASR/asr_eq_autoeq_score"
     ));

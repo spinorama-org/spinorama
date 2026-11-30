@@ -31,7 +31,7 @@ def input_key(command):
         paths.append(Path(font))
     for path in paths:
         digest.update(json.dumps([str(path), signature(path)]).encode())
-    digest.update(json.dumps([command, font, os.getenv("SPINORAMA_IMAGE_SALT")]).encode())
+    digest.update(json.dumps([command, font]).encode())
     return digest.hexdigest()
 
 

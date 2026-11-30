@@ -1,23 +1,29 @@
 package dev.gpui.mobile;
 
+import android.annotation.SuppressLint;
+import android.annotation.TargetApi;
 import android.app.NativeActivity;
 import android.content.ActivityNotFoundException;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.ComponentName;
 import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
+import android.graphics.Insets;
 import android.graphics.Rect;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
-import android.security.keystore.KeyGenParameterSpec;
-import android.security.keystore.KeyProperties;
 import android.text.Editable;
+import android.text.InputType;
 import android.text.Selection;
 import android.text.SpannableStringBuilder;
-import android.util.Base64;
+import android.util.Log;
 import android.view.Gravity;
 import android.view.View;
+import android.view.WindowInsets;
 import android.view.inputmethod.BaseInputConnection;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputConnection;
@@ -26,19 +32,19 @@ import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.accessibility.AccessibilityNodeProvider;
 import android.widget.FrameLayout;
+import android.widget.Toast;
+import android.window.OnBackInvokedCallback;
+import android.window.OnBackInvokedDispatcher;
 
 import java.io.File;
 import java.io.IOException;
-import java.security.KeyStore;
+import java.io.OutputStream;
+import java.nio.file.Files;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 
-import javax.crypto.Cipher;
-import javax.crypto.KeyGenerator;
-import javax.crypto.SecretKey;
-import javax.crypto.spec.GCMParameterSpec;
 
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -48,18 +54,30 @@ import org.json.JSONObject;
  * NativeActivity host used by GPUI Android applications.
  *
  * <p>The small editor view supplies the InputConnection that NativeActivity
- * itself lacks, enabling full commit/composition callbacks for software IMEs.
- * Credential helpers keep encrypted payloads in app-private preferences and
- * the encryption key in AndroidKeyStore.</p>
+ * itself lacks, enabling full commit/composition callbacks for software IMEs.</p>
  */
 public class GpuiActivity extends NativeActivity {
-    private static final String KEYSTORE = "AndroidKeyStore";
-    private static final String CREDENTIAL_PREFS = "gpui_secure_credentials";
+    private static final int EXPORT_EQ_FILE = 1;
+    private static final int SHARE_WEBSITE_LINK = 2;
+    private static final String EQ_EXPORT_PENDING = "spinorama.eqExportPending";
+    private static final String SESSION_STATE = "spinorama.session";
+    private static final String STARTUP_TARGET = "spinorama.startup";
+    private static final int STARTUP_BROWSE = 1;
+    private static final int STARTUP_CEA2034 = 2;
     private GpuiInputView inputView;
     private final AtomicBoolean accessibilityChangeScheduled = new AtomicBoolean();
+    private boolean eqExportPending;
+    private boolean shareLinkPending;
+    private boolean handlesSystemBack;
+    private BackCallback backCallback;
+    private volatile int startupTarget;
 
     private static native boolean nativeIsInitialized();
-    private static native void nativeOnDeepLink(String url);
+    private static native boolean nativeRestoreSpinoramaSession(String state);
+    private static native String nativeSaveSpinoramaSession();
+    private static native void nativeOnSpinoramaLink(String url);
+    private static native void nativeOnSystemBack();
+    private static native void nativeOnSpinoramaInsets(float top, float right, float bottom, float left);
     private static native void nativeCommitText(String text);
     private static native void nativeSetComposingText(String text);
     private static native void nativeFinishComposingText();
@@ -70,7 +88,23 @@ public class GpuiActivity extends NativeActivity {
     @Override
     protected void onCreate(Bundle state) {
         ensureNativeLibraryVisibleToJvm();
+        Intent launch = getIntent();
+        if (state == null && launch != null) {
+            if (Intent.ACTION_MAIN.equals(launch.getAction())) {
+                startupTarget = STARTUP_BROWSE;
+            } else if (Intent.ACTION_VIEW.equals(launch.getAction())
+                    && "cea2034".equals(launch.getStringExtra(STARTUP_TARGET))) {
+                startupTarget = STARTUP_CEA2034;
+            }
+        }
+        // singleTask delivers subsequent link intents to onNewIntent.
+        boolean restored = nativeRestoreSpinoramaSession(
+                state == null ? null : state.getString(SESSION_STATE));
+        if (!restored) {
+            dispatchDeepLink(getIntent());
+        }
         super.onCreate(state);
+        eqExportPending = state != null && state.getBoolean(EQ_EXPORT_PENDING);
         inputView = new GpuiInputView(this);
         inputView.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
         FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(
@@ -78,7 +112,120 @@ public class GpuiActivity extends NativeActivity {
                 FrameLayout.LayoutParams.MATCH_PARENT);
         params.gravity = Gravity.BOTTOM | Gravity.END;
         addContentView(inputView, params);
-        dispatchDeepLink(getIntent());
+        observeInsets();
+    }
+
+    /** Returns the target of the original launch, before any new intents. */
+    public int gpuiStartupTarget() {
+        return startupTarget;
+    }
+
+    /** Reports full display after GPUI has drawn the selected startup content. */
+    public void gpuiReportStartupFrame(String content) {
+        runOnUiThread(() -> {
+            boolean matchesLaunch = (startupTarget == STARTUP_BROWSE && content.startsWith("browse-"))
+                    || (startupTarget == STARTUP_CEA2034 && content.startsWith("cea2034-"));
+            if (matchesLaunch && !isFinishing() && !isDestroyed()) {
+                startupTarget = 0;
+                reportFullyDrawn();
+                Log.i("SpinoramaStartup", "content=" + content);
+            }
+        });
+    }
+
+    /** Enables the host callback while there is a view to close. */
+    public void gpuiSetSystemBackEnabled(boolean enabled) {
+        runOnUiThread(() -> {
+            if (!isDestroyed()) {
+                setSystemBackEnabled(enabled);
+            }
+        });
+    }
+
+    private void setSystemBackEnabled(boolean enabled) {
+        if (handlesSystemBack == enabled) {
+            return;
+        }
+        handlesSystemBack = enabled;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (enabled) {
+                backCallback = new BackCallback(
+                        getOnBackInvokedDispatcher(), this::dispatchSystemBack);
+            } else {
+                backCallback.unregister();
+                backCallback = null;
+            }
+        }
+    }
+
+    private void dispatchSystemBack() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            WindowInsets insets = getWindow().getDecorView().getRootWindowInsets();
+            if (insets != null && insets.isVisible(WindowInsets.Type.ime())) {
+                gpuiHideKeyboard();
+                return;
+            }
+        }
+        nativeOnSystemBack();
+    }
+
+    @TargetApi(Build.VERSION_CODES.TIRAMISU)
+    private static final class BackCallback {
+        private final OnBackInvokedDispatcher dispatcher;
+        private final OnBackInvokedCallback callback;
+
+        BackCallback(OnBackInvokedDispatcher dispatcher, OnBackInvokedCallback callback) {
+            this.dispatcher = dispatcher;
+            this.callback = callback;
+            dispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT,
+                    callback);
+        }
+
+        void unregister() {
+            dispatcher.unregisterOnBackInvokedCallback(callback);
+        }
+    }
+
+    // Android 13 and later use BackCallback. Keep this override for older devices.
+    @Override
+    @SuppressLint("GestureBackNavigation")
+    @SuppressWarnings("deprecation")
+    public void onBackPressed() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU && handlesSystemBack) {
+            dispatchSystemBack();
+        } else {
+            super.onBackPressed();
+        }
+    }
+
+    @Override
+    protected void onDestroy() {
+        setSystemBackEnabled(false);
+        super.onDestroy();
+    }
+
+    private void observeInsets() {
+        // Android 15 makes the native surface edge-to-edge for this app's target SDK.
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+            return;
+        }
+        View decor = getWindow().getDecorView();
+        decor.setOnApplyWindowInsetsListener((view, windowInsets) -> {
+            Insets bars = windowInsets.getInsets(
+                    WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+            float density = view.getResources().getDisplayMetrics().density;
+            nativeOnSpinoramaInsets(bars.top / density, bars.right / density,
+                    bars.bottom / density, bars.left / density);
+            return view.onApplyWindowInsets(windowInsets);
+        });
+        decor.requestApplyInsets();
+    }
+
+    @Override
+    protected void onSaveInstanceState(Bundle state) {
+        super.onSaveInstanceState(state);
+        state.putBoolean(EQ_EXPORT_PENDING, eqExportPending);
+        state.putString(SESSION_STATE, nativeSaveSpinoramaSession());
     }
 
     /**
@@ -88,7 +235,7 @@ public class GpuiActivity extends NativeActivity {
      * glue. That is enough for {@code ANativeActivity_onCreate}, but Android's
      * Java JNI resolver does not associate that dlopen handle with this class
      * loader. Explicitly loading the same library is idempotent and makes the
-     * input, accessibility, deep-link, and credential JNI entry points
+     * input, accessibility, and deep-link JNI entry points
      * resolvable before Android invokes them.</p>
      */
     private void ensureNativeLibraryVisibleToJvm() {
@@ -111,14 +258,136 @@ public class GpuiActivity extends NativeActivity {
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
+        startupTarget = 0;
         setIntent(intent);
         dispatchDeepLink(intent);
     }
 
     private void dispatchDeepLink(Intent intent) {
-        if (intent != null && intent.getDataString() != null) {
-            nativeOnDeepLink(intent.getDataString());
+        if (intent == null || !Intent.ACTION_VIEW.equals(intent.getAction())) {
+            return;
         }
+        Uri uri = intent.getData();
+        if (uri == null) {
+            return;
+        }
+        nativeOnSpinoramaLink(uri.toString());
+    }
+
+    /** Opens the website in a browser even when this app handles its HTTPS links. */
+    public void gpuiOpenWebsite(String address) {
+        Uri uri = Uri.parse(address);
+        String scheme = uri.getScheme();
+        if (!"https".equals(scheme) && !"http".equals(scheme)) {
+            return;
+        }
+        runOnUiThread(() -> {
+            Intent browser = new Intent(Intent.ACTION_VIEW, uri);
+            browser.setSelector(new Intent(Intent.ACTION_MAIN)
+                    .addCategory(Intent.CATEGORY_APP_BROWSER));
+            try {
+                startActivity(browser);
+            } catch (ActivityNotFoundException e) {
+                android.widget.Toast.makeText(this, "No browser is available.",
+                        android.widget.Toast.LENGTH_SHORT).show();
+            }
+        });
+    }
+
+    /** Presents the system Sharesheet with the selected website link. */
+    public boolean gpuiShareWebsiteLink(String url) {
+        if (isFinishing() || isDestroyed()) {
+            return false;
+        }
+        runOnUiThread(() -> {
+            if (isFinishing() || isDestroyed() || shareLinkPending) {
+                return;
+            }
+            Intent send = new Intent(Intent.ACTION_SEND)
+                    .setType("text/plain")
+                    .putExtra(Intent.EXTRA_TEXT, url);
+            shareLinkPending = true;
+            try {
+                startActivityForResult(Intent.createChooser(send, null), SHARE_WEBSITE_LINK);
+            } catch (ActivityNotFoundException | SecurityException error) {
+                shareLinkPending = false;
+                ClipboardManager clipboard = getSystemService(ClipboardManager.class);
+                if (clipboard != null) {
+                    clipboard.setPrimaryClip(ClipData.newPlainText("Spinorama link", url));
+                    Toast.makeText(this, "Link copied", Toast.LENGTH_SHORT).show();
+                }
+            }
+        });
+        return true;
+    }
+
+    private File stagedEqFile() {
+        return new File(getCacheDir(), "spinorama-pending-eq.txt");
+    }
+
+    /** Opens the system file picker for one published EQ preset. */
+    public void gpuiExportEqFile(String filename, byte[] bytes) {
+        runOnUiThread(() -> {
+            if (eqExportPending) {
+                return;
+            }
+            try {
+                Files.write(stagedEqFile().toPath(), bytes);
+                eqExportPending = true;
+                Intent picker = new Intent(Intent.ACTION_CREATE_DOCUMENT)
+                        .addCategory(Intent.CATEGORY_OPENABLE)
+                        .setType("text/plain")
+                        .putExtra(Intent.EXTRA_TITLE, filename);
+                startActivityForResult(picker, EXPORT_EQ_FILE);
+            } catch (ActivityNotFoundException | IOException | SecurityException error) {
+                eqExportPending = false;
+                stagedEqFile().delete();
+                Toast.makeText(this, "Could not open the EQ file picker.", Toast.LENGTH_SHORT)
+                        .show();
+            }
+        });
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == SHARE_WEBSITE_LINK) {
+            shareLinkPending = false;
+            return;
+        }
+        if (requestCode != EXPORT_EQ_FILE || !eqExportPending) {
+            return;
+        }
+        eqExportPending = false;
+        File staged = stagedEqFile();
+        try {
+            Uri destination = data == null ? null : data.getData();
+            if (resultCode == RESULT_OK && destination != null) {
+                byte[] bytes = Files.readAllBytes(staged.toPath());
+                new Thread(() -> saveEqFile(destination, bytes), "Spinorama EQ export").start();
+            }
+        } catch (IOException error) {
+            Toast.makeText(this, "Could not read the EQ file to export.", Toast.LENGTH_SHORT)
+                    .show();
+        } finally {
+            staged.delete();
+        }
+    }
+
+    private void saveEqFile(Uri destination, byte[] bytes) {
+        boolean success;
+        try (OutputStream output = getContentResolver().openOutputStream(destination)) {
+            if (output == null) {
+                throw new IOException("File provider did not open the destination");
+            }
+            output.write(bytes);
+            success = true;
+        } catch (IOException | SecurityException error) {
+            success = false;
+        }
+        String message = success ? "EQ file saved." : "Could not save the EQ file.";
+        runOnUiThread(() -> Toast.makeText(getApplicationContext(), message, Toast.LENGTH_SHORT)
+                .show());
     }
 
     /** Called by Rust; safely moves focus and IME operations to the UI thread. */
@@ -212,74 +481,6 @@ public class GpuiActivity extends NativeActivity {
                 android.util.Log.w("GpuiActivity", "Unable to open file with a system handler", e);
             }
         });
-    }
-
-    /** Encrypt and persist a credential using a non-exportable AES-GCM key. */
-    public void gpuiWriteCredential(String alias, byte[] secret) throws Exception {
-        SecretKey key = getOrCreateKey(alias);
-        Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
-        cipher.init(Cipher.ENCRYPT_MODE, key);
-        String encoded = Base64.encodeToString(cipher.getIV(), Base64.NO_WRAP)
-                + ":"
-                + Base64.encodeToString(cipher.doFinal(secret), Base64.NO_WRAP);
-        getSharedPreferences(CREDENTIAL_PREFS, MODE_PRIVATE)
-                .edit()
-                .putString(alias, encoded)
-                .apply();
-    }
-
-    /** Decrypt a credential, or return null when no value exists. */
-    public byte[] gpuiReadCredential(String alias) throws Exception {
-        String encoded = getSharedPreferences(CREDENTIAL_PREFS, MODE_PRIVATE)
-                .getString(alias, null);
-        if (encoded == null) {
-            return null;
-        }
-        String[] parts = encoded.split(":", 2);
-        if (parts.length != 2) {
-            throw new IllegalStateException("Malformed GPUI credential");
-        }
-        KeyStore store = KeyStore.getInstance(KEYSTORE);
-        store.load(null);
-        SecretKey key = (SecretKey) store.getKey(alias, null);
-        if (key == null) {
-            return null;
-        }
-        Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
-        cipher.init(
-                Cipher.DECRYPT_MODE,
-                key,
-                new GCMParameterSpec(128, Base64.decode(parts[0], Base64.NO_WRAP)));
-        return cipher.doFinal(Base64.decode(parts[1], Base64.NO_WRAP));
-    }
-
-    /** Delete both the encrypted payload and its AndroidKeyStore key. */
-    public void gpuiDeleteCredential(String alias) throws Exception {
-        getSharedPreferences(CREDENTIAL_PREFS, MODE_PRIVATE).edit().remove(alias).apply();
-        KeyStore store = KeyStore.getInstance(KEYSTORE);
-        store.load(null);
-        if (store.containsAlias(alias)) {
-            store.deleteEntry(alias);
-        }
-    }
-
-    private SecretKey getOrCreateKey(String alias) throws Exception {
-        KeyStore store = KeyStore.getInstance(KEYSTORE);
-        store.load(null);
-        SecretKey existing = (SecretKey) store.getKey(alias, null);
-        if (existing != null) {
-            return existing;
-        }
-        KeyGenerator generator =
-                KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE);
-        generator.init(new KeyGenParameterSpec.Builder(
-                        alias,
-                        KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
-                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-                .setRandomizedEncryptionRequired(true)
-                .build());
-        return generator.generateKey();
     }
 
     private static final class GpuiInputView extends View {
@@ -381,6 +582,7 @@ public class GpuiActivity extends NativeActivity {
         private JSONObject cachedSnapshot;
         private int nextVirtualId = 1;
         private int accessibilityFocusedId = HOST_ID;
+        private int pendingListScrollId = HOST_ID;
 
         GpuiAccessibilityProvider(View host) {
             this.host = host;
@@ -401,6 +603,11 @@ public class GpuiActivity extends NativeActivity {
             cachedSnapshot = null;
             nodesById.clear();
             parentIds.clear();
+            int scrolled = pendingListScrollId;
+            pendingListScrollId = HOST_ID;
+            if (scrolled != HOST_ID) {
+                sendScrollEvent(scrolled);
+            }
         }
 
         private void rebuildNodeIndex(JSONObject snapshot) throws JSONException {
@@ -462,6 +669,86 @@ public class GpuiActivity extends NativeActivity {
             return parentIds.get(nodeId);
         }
 
+        private static boolean isScrollList(JSONObject node) {
+            return node != null && "List".equals(node.optString("role"))
+                    && (node.optBoolean("increment") || node.optBoolean("decrement"));
+        }
+
+        private static Rect nodeBounds(JSONObject node) throws JSONException {
+            JSONArray bounds = node == null ? null : node.optJSONArray("bounds");
+            if (bounds == null || bounds.length() != 4) {
+                return new Rect();
+            }
+            // GPUI gives us physical pixels in the host view's coordinates.
+            return new Rect(
+                    (int) Math.floor(bounds.getDouble(0)),
+                    (int) Math.floor(bounds.getDouble(1)),
+                    (int) Math.ceil(bounds.getDouble(2)),
+                    (int) Math.ceil(bounds.getDouble(3)));
+        }
+
+        private static final class ListContents {
+            final Rect bounds = new Rect();
+            final int rowCount;
+            int firstRow;
+            int lastRow = -1;
+
+            ListContents(int rowCount) {
+                this.rowCount = rowCount;
+                firstRow = rowCount;
+            }
+
+            boolean canScroll(Rect viewport, boolean forward) {
+                // Virtual lists publish only rows near the viewport. Use their
+                // indices to detect additional rows even when the bounds align.
+                if (forward) {
+                    return bounds.bottom > viewport.bottom
+                            || (lastRow >= 0 && lastRow < rowCount - 1);
+                }
+                return bounds.top < viewport.top || (lastRow >= 0 && firstRow > 0);
+            }
+        }
+
+        private ListContents listContents(JSONObject list) throws JSONException {
+            ListContents content = new ListContents(list.optInt("row_count", 0));
+            JSONArray children = list.optJSONArray("children");
+            if (children != null) {
+                for (int index = 0; index < children.length(); index++) {
+                    long child = GpuiAccessibilityNodeId.fromJsonValue(children.get(index));
+                    JSONObject row = findNode(child);
+                    if (row == null) {
+                        continue;
+                    }
+                    content.bounds.union(nodeBounds(row));
+                    int rowIndex = row.optInt("row_index", -1);
+                    if (rowIndex >= 0 && rowIndex < content.rowCount) {
+                        content.firstRow = Math.min(content.firstRow, rowIndex);
+                        content.lastRow = Math.max(content.lastRow, rowIndex);
+                    }
+                }
+            }
+            return content;
+        }
+
+        private Rect visibleBounds(long nodeId, Rect bounds) throws JSONException {
+            Rect visible = new Rect(bounds);
+            Rect hostBounds = new Rect();
+            if (!host.getLocalVisibleRect(hostBounds) || !visible.intersect(hostBounds)) {
+                visible.setEmpty();
+                return visible;
+            }
+            // Rows that scroll outside a list remain in the snapshot with stable IDs.
+            // Clip them to the viewport so accessibility focus follows the visible rows.
+            for (Long parent = findParent(nodeId); parent != null; parent = findParent(parent)) {
+                JSONObject ancestor = findNode(parent);
+                if (isScrollList(ancestor) && !visible.intersect(nodeBounds(ancestor))) {
+                    visible.setEmpty();
+                    break;
+                }
+            }
+            return visible;
+        }
+
         @Override
         public AccessibilityNodeInfo createAccessibilityNodeInfo(int virtualViewId) {
             try {
@@ -511,32 +798,31 @@ public class GpuiActivity extends NativeActivity {
 
                 String role = node.optString("role", "Unknown");
                 info.setClassName(classNameForRole(role));
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && "Heading".equals(role)) {
+                    info.setHeading(true);
+                }
                 String label = node.isNull("label") ? "" : node.optString("label", "");
                 String value = node.isNull("value") ? "" : node.optString("value", "");
                 String description = node.isNull("description")
                         ? ""
                         : node.optString("description", "");
-                info.setContentDescription(label.isEmpty() ? description : label);
+                info.setContentDescription(label.isEmpty() || description.isEmpty()
+                        ? label + description
+                        : label + ". " + description);
                 if (!value.isEmpty()) {
                     info.setText(value);
                 }
                 info.setEnabled(!node.optBoolean("disabled", false));
-                info.setVisibleToUser(true);
-
-                JSONArray bounds = node.optJSONArray("bounds");
-                if (bounds != null && bounds.length() == 4) {
-                    // The Android renderer sends physical pixels, matching
-                    // View bounds and getLocationOnScreen coordinates.
-                    Rect parentBounds = new Rect(
-                            (int) Math.floor(bounds.getDouble(0)),
-                            (int) Math.floor(bounds.getDouble(1)),
-                            (int) Math.ceil(bounds.getDouble(2)),
-                            (int) Math.ceil(bounds.getDouble(3)));
-                    info.setBoundsInParent(parentBounds);
+                info.setSelected(node.optBoolean("selected", false));
+                Rect bounds = nodeBounds(node);
+                Rect visible = visibleBounds(nodeId, bounds);
+                info.setVisibleToUser(!visible.isEmpty());
+                info.setBoundsInParent(bounds);
+                if (!visible.isEmpty()) {
                     int[] location = new int[2];
                     host.getLocationOnScreen(location);
-                    parentBounds.offset(location[0], location[1]);
-                    info.setBoundsInScreen(parentBounds);
+                    visible.offset(location[0], location[1]);
+                    info.setBoundsInScreen(visible);
                 }
 
                 JSONArray children = node.optJSONArray("children");
@@ -561,11 +847,31 @@ public class GpuiActivity extends NativeActivity {
                         virtualViewId == accessibilityFocusedId
                                 ? AccessibilityNodeInfo.AccessibilityAction.ACTION_CLEAR_ACCESSIBILITY_FOCUS
                                 : AccessibilityNodeInfo.AccessibilityAction.ACTION_ACCESSIBILITY_FOCUS);
-                if (node.optBoolean("increment", false)) {
-                    info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_FORWARD);
+                boolean scrollList = isScrollList(node);
+                ListContents content = scrollList ? listContents(node) : null;
+                boolean scrollForward = node.optBoolean("increment")
+                        && (content == null || content.canScroll(bounds, true));
+                boolean scrollBackward = node.optBoolean("decrement")
+                        && (content == null || content.canScroll(bounds, false));
+                if (content != null) {
+                    info.setClassName(android.widget.ListView.class.getName());
+                    info.setScrollable(scrollForward || scrollBackward);
+                    if (content.rowCount > 0) {
+                        info.setCollectionInfo(AccessibilityNodeInfo.CollectionInfo.obtain(
+                                content.rowCount, 1, false));
+                    }
                 }
-                if (node.optBoolean("decrement", false)) {
+                if (scrollForward) {
+                    info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_FORWARD);
+                    if (scrollList) {
+                        info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_DOWN);
+                    }
+                }
+                if (scrollBackward) {
                     info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_BACKWARD);
+                    if (scrollList) {
+                        info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_UP);
+                    }
                 }
                 info.setAccessibilityFocused(virtualViewId == accessibilityFocusedId);
                 return info;
@@ -600,13 +906,65 @@ public class GpuiActivity extends NativeActivity {
             if (action == AccessibilityNodeInfo.ACTION_FOCUS) {
                 return nativeAccessibilityAction(nodeId, ACTION_FOCUS);
             }
-            if (action == AccessibilityNodeInfo.ACTION_SCROLL_FORWARD) {
-                return nativeAccessibilityAction(nodeId, ACTION_INCREMENT);
-            }
-            if (action == AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD) {
-                return nativeAccessibilityAction(nodeId, ACTION_DECREMENT);
+            boolean forward = action == AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
+                    || action == AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_DOWN.getId();
+            boolean backward = action == AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+                    || action == AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_UP.getId();
+            if (forward || backward) {
+                JSONObject node = findNode(nodeId);
+                if (node == null || !node.optBoolean(forward ? "increment" : "decrement")) {
+                    return false;
+                }
+                if (isScrollList(node)) {
+                    try {
+                        if (!listContents(node).canScroll(nodeBounds(node), forward)) {
+                            return false;
+                        }
+                    } catch (JSONException error) {
+                        return false;
+                    }
+                    pendingListScrollId = virtualViewId;
+                }
+                boolean handled = nativeAccessibilityAction(
+                        nodeId, forward ? ACTION_INCREMENT : ACTION_DECREMENT);
+                if (!handled && pendingListScrollId == virtualViewId) {
+                    pendingListScrollId = HOST_ID;
+                }
+                return handled;
             }
             return false;
+        }
+
+        private void sendScrollEvent(int virtualViewId) {
+            try {
+                snapshot();
+                Long nodeId = nodeIds.get(virtualViewId);
+                JSONObject list = nodeId == null ? null : findNode(nodeId);
+                if (!isScrollList(list)) {
+                    return;
+                }
+                Rect viewport = nodeBounds(list);
+                ListContents content = listContents(list);
+                AccessibilityEvent event = AccessibilityEvent.obtain(
+                        AccessibilityEvent.TYPE_VIEW_SCROLLED);
+                event.setPackageName(host.getContext().getPackageName());
+                event.setClassName(android.widget.ListView.class.getName());
+                event.setSource(host, virtualViewId);
+                event.setScrollable(true);
+                if (content.lastRow >= 0) {
+                    event.setItemCount(content.rowCount);
+                    event.setFromIndex(content.firstRow);
+                    event.setToIndex(content.lastRow);
+                } else {
+                    event.setScrollY(Math.max(0, viewport.top - content.bounds.top));
+                    event.setMaxScrollY(Math.max(0, content.bounds.height() - viewport.height()));
+                }
+                if (host.getParent() != null) {
+                    host.getParent().requestSendAccessibilityEvent(host, event);
+                }
+            } catch (JSONException error) {
+                return;
+            }
         }
 
         private void sendVirtualEvent(int virtualViewId, int eventType) {

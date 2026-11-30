@@ -3,7 +3,7 @@ impl SpinoramaApp {
         let theme = cx.theme();
         let ds = cx.design();
         let s = self.font_scale();
-        let has_contour_data = self.contour_data.is_some();
+        let has_contour_data = self.active_contour_data().is_some();
         let has_directivity_data = self
             .directivity_data
             .as_ref()
@@ -19,34 +19,42 @@ impl SpinoramaApp {
         }
 
         let speaker_name = self.selected_speaker.as_deref().unwrap_or("Unknown");
-        let spl_mode = self.contour_mode_spl;
         let directivity_mode = self.contour_mode_directivity;
 
         // Pre-render the contour plots (render mode and colormap
         // are chosen in the Display options bar)
-        let colormap = self.contour_colormap;
+        let colormap = self.speaker_display().contour_palette;
         let chart_only = self.chart_only;
+        let compact = self.compact_contour_plot();
         // Static images carry the full payload title as heading; the
         // inner subtitle would duplicate it.
         let spl_contour_title = if chart_only {
             String::new()
         } else {
-            format!("SPL {} Contour (Full 360°)", self.contour_plane_label)
+            self.picture_measurement().to_owned()
         };
         let spl_contour = self.render_contour_from_contour_data(
             &spl_contour_title,
-            spl_mode,
             colormap,
             &ds,
             &theme,
+            None,
         );
-        let directivity_contour = self.render_contour_from_directivity(
+        let directivity_contour = if self.is_generic_section() && !chart_only {
+            None
+        } else {
+            self.render_contour_from_directivity(
             "Directivity Contour (SPL Horizontal)",
             directivity_mode,
             colormap,
             &ds,
             &theme,
-        );
+            )
+        };
+
+        if compact && let Some(contour) = spl_contour {
+            return contour;
+        }
 
         div()
             .flex()

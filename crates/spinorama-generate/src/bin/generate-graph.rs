@@ -63,8 +63,6 @@ struct Args {
     render_png: bool,
     render_webp: bool,
     scan_hard: bool,
-    webp_quality: f32,
-    webp_lossless: bool,
     webp_dir: Option<PathBuf>,
     font: Option<PathBuf>,
     render_images_bin: PathBuf,
@@ -72,6 +70,9 @@ struct Args {
     force: bool,
     /// Batch worker threads (0 = one per CPU core).
     jobs: usize,
+    /// Set per measurement in batch mode from catalogue metadata;
+    /// restricted measurements export monochrome public WebP.
+    public_api: bool,
 }
 
 fn parse_args() -> Result<Args> {
@@ -100,8 +101,6 @@ fn parse_args() -> Result<Args> {
         render_png: false,
         render_webp: false,
         scan_hard: false,
-        webp_quality: webp::SPEAKER_QUALITY,
-        webp_lossless: false,
         webp_dir: None,
         font: None,
         render_images_bin: std::env::var_os("SPINORAMA_RENDER_IMAGES")
@@ -109,6 +108,7 @@ fn parse_args() -> Result<Args> {
         png_dir: None,
         force: false,
         jobs: 0,
+        public_api: true,
     };
     let mut it = std::env::args().skip(1);
     while let Some(flag) = it.next() {
@@ -155,12 +155,6 @@ fn parse_args() -> Result<Args> {
             "--render-png" => args.render_png = true,
             "--render-webp" => args.render_webp = true,
             "--scan-hard" => args.scan_hard = true,
-            "--webp-quality" => {
-                args.webp_quality = value(&mut it)?
-                    .parse()
-                    .context("--webp-quality needs a number in 0..=100")?;
-            }
-            "--webp-lossless" => args.webp_lossless = true,
             "--webp-dir" => args.webp_dir = Some(PathBuf::from(value(&mut it)?)),
             "--font" => args.font = Some(PathBuf::from(value(&mut it)?)),
             "--render-images-bin" => args.render_images_bin = PathBuf::from(value(&mut it)?),
@@ -248,12 +242,7 @@ fn write_styled(
     write_figure_with_bundle(dir, &styled, figure)
 }
 
-fn maybe_webp(
-    args: &Args,
-    png_dir: &Path,
-    webp_dir_override: Option<&Path>,
-    seed_prefix: &str,
-) -> Result<()> {
+fn maybe_webp(args: &Args, png_dir: &Path, webp_dir_override: Option<&Path>) -> Result<()> {
     if !args.render_webp {
         return Ok(());
     }
@@ -261,21 +250,16 @@ fn maybe_webp(
         .map(Path::to_path_buf)
         .or_else(|| args.webp_dir.clone())
         .unwrap_or_else(|| args.data_dir.join("dist/speakers"));
-    let watermark = webp::watermark_text(&source_label(&args.origin, &args.version));
-    let quality = if args.webp_lossless {
-        None
-    } else {
-        Some(args.webp_quality)
-    };
-    let written = webp::convert_png_tree(
+    let watermark = webp::attribution_text(&source_label(&args.origin, &args.version));
+
+    let written = webp::convert_png_tree_with_access(
         png_dir,
         &webp_dir,
-        seed_prefix,
         &watermark,
         args.font.as_deref(),
-        quality,
+        !args.public_api,
     )?;
-    println!("wrote {written} hardened WebP under {}", webp_dir.display());
+    println!("wrote {written} lossless WebP under {}", webp_dir.display());
     Ok(())
 }
 
@@ -433,14 +417,7 @@ fn run_headphone(args: &Args, freq: &[f64], spl: &[f64], started: Instant) -> Re
             .png_dir
             .clone()
             .unwrap_or_else(|| args.data_dir.join("dist-gpui/headphones"));
-        render_if_stale(
-            args,
-            &out_dir,
-            &png_dir,
-            None,
-            &format!("{}/{}/{}", args.speaker, args.origin, args.version),
-            wrote_any,
-        )?;
+        render_if_stale(args, &out_dir, &png_dir, None, wrote_any)?;
     }
     Ok(())
 }
@@ -460,6 +437,7 @@ fn outputs_complete(payload_dir: &Path, output_dir: &Path, extension: &str) -> b
             if !target
                 .metadata()
                 .is_ok_and(|meta| meta.is_file() && meta.len() > 0)
+                || extension == "webp" && !webp::is_lossless(&target)
             {
                 return false;
             }
@@ -480,7 +458,7 @@ fn render_if_stale(
     json_dir: &Path,
     png_dir: &Path,
     webp_dir_override: Option<&Path>,
-    seed_prefix: &str,
+
     wrote_any: bool,
 ) -> Result<()> {
     use spinorama_generate::render::{renderer_current, renderer_spec, write_renderer_stamp};
@@ -500,7 +478,7 @@ fn render_if_stale(
         println!("rendered PNGs under {}", png_dir.display());
     }
     if args.force || wrote_any || renderer_changed || !webps_exist {
-        maybe_webp(args, png_dir, webp_dir_override, seed_prefix)?;
+        maybe_webp(args, png_dir, webp_dir_override)?;
     }
     // Record the renderer that produced this directory's images.
     if args.force || wrote_any || renderer_changed || !pngs_exist {
@@ -713,7 +691,6 @@ fn run_one(args: &Args) -> Result<()> {
                         &origin_private,
                         &png_origin,
                         webp_origin.as_deref(),
-                        &format!("{}/{}/filters", args.speaker, args.origin),
                         wrote_filters,
                     )?;
                 }
@@ -742,14 +719,7 @@ fn run_one(args: &Args) -> Result<()> {
                             .unwrap_or_else(|| args.data_dir.join("dist-gpui/speakers")),
                     );
                     let webp_eq = args.webp_dir.clone().map(|dir| sibling_eq_dir(&dir));
-                    render_if_stale(
-                        args,
-                        &eq_dir,
-                        &png_dir,
-                        webp_eq.as_deref(),
-                        &format!("{}/{}/{}_eq", args.speaker, args.origin, args.version),
-                        wrote_eq,
-                    )?;
+                    render_if_stale(args, &eq_dir, &png_dir, webp_eq.as_deref(), wrote_eq)?;
                 }
             }
         }
@@ -765,14 +735,7 @@ fn run_one(args: &Args) -> Result<()> {
             .clone()
             .unwrap_or_else(|| args.data_dir.join("dist/speakers"));
         remove_stale_contours(&figures, &[&png_dir, &webp_dir]);
-        render_if_stale(
-            args,
-            &out_dir,
-            &png_dir,
-            None,
-            &format!("{}/{}/{}", args.speaker, args.origin, args.version),
-            wrote_any,
-        )?;
+        render_if_stale(args, &out_dir, &png_dir, None, wrote_any)?;
     }
     Ok(())
 }
@@ -826,6 +789,7 @@ fn catalogue_entries(args: &Args) -> Result<Vec<spinorama_generate::metadata::Ca
                 shape: speaker["shape"].as_str().map(str::to_owned),
                 min_valid_freq: measurement["data_acquisition"]["min_valid_freq"].as_f64(),
                 max_valid_freq: measurement["data_acquisition"]["max_valid_freq"].as_f64(),
+                public_api: measurement["public_api"].as_bool() != Some(false),
             });
         }
     }
@@ -889,6 +853,7 @@ fn run_batch(args: &Args) -> Result<()> {
             one.shape.clone_from(&entry.shape);
             one.min_valid_freq = entry.min_valid_freq;
             one.max_valid_freq = entry.max_valid_freq;
+            one.public_api = entry.public_api;
             one.measured_by = None;
             one.write_filter_figures = filter_owners
                 .get(&(speaker_name.clone(), origin_dir_name(&entry.origin)))

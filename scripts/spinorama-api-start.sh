@@ -15,7 +15,6 @@ DATA_DIR=${SPINORAMA_DATA_DIR:-$SERVICE_HOME/spinorama-data/api}
 
 export SPINORAMA_API_FILES="${SPINORAMA_API_FILES:-$DATA_DIR}"
 export SPINORAMA_SPINFILES="${SPINORAMA_SPINFILES:-$SPINORAMA_API_FILES/speakers}"
-export SPINORAMA_API_KEY_DB="${SPINORAMA_API_KEY_DB:-$DIR/accounts/keys.sqlite3}"
 export SPINORAMA_ORIGINS_TOML="${SPINORAMA_ORIGINS_TOML:-$DIR/datas/origins.toml}"
 # The setgid proxy directory gives the socket its nginx-accessible group.
 export SPINORAMA_API_BIND="${SPINORAMA_API_BIND:-unix:/home/spin/run/api-proxy/api.sock}"
@@ -23,8 +22,10 @@ export SPINORAMA_API_BIND="${SPINORAMA_API_BIND:-unix:/home/spin/run/api-proxy/a
 # the API renders at most SPINORAMA_COMPARE_MAX_RENDERS_PER_MIN per
 # minute (default 60) and answers 503 + Retry-After beyond that.
 export SPINORAMA_COMPARE_CACHE="${SPINORAMA_COMPARE_CACHE:-$DIR/cache/compare}"
-# SPINORAMA_FINGERPRINT_SECRET must be set in the service environment
-# (supervisor/systemd) to enable per-key fingerprinting.
+# Native-app API (/v1/app/*, colour traces for licence-restricted
+# `public_api = false` measurements): set to the hex SHA-256 of the
+# app bearer token to enable; unset disables the routes (404).
+# export SPINORAMA_APP_TOKEN_SHA256="$(printf %s "$TOKEN" | sha256sum | cut -d' ' -f1)"
 
 cd "$DIR"
 exec "$BIN" serve

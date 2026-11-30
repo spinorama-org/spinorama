@@ -2,7 +2,6 @@ impl SpinoramaApp {
 fn render_cea2034_plot(&mut self, cx: &mut Context<Self>) -> Div {
     let theme = cx.theme();
     let ds = cx.design();
-    let s = self.font_scale();
     let mut colors = cea2034_colors();
     // Static rendering: prefer the trace colors from the source payload
     // so generated images match the site palette (lines and legend).
@@ -13,7 +12,7 @@ fn render_cea2034_plot(&mut self, cx: &mut Context<Self>) -> Div {
     }
     // Options-bar palette overrides the view colours (DI curves keep
     // their parent curve's colour, as in `cea2034_colors`).
-    let display = self.graph_options;
+    let display = self.speaker_display();
     for (index, name) in [
         "On Axis",
         "Listening Window",
@@ -47,6 +46,12 @@ fn render_cea2034_plot(&mut self, cx: &mut Context<Self>) -> Div {
         .cea_plot
         .as_ref()
         .map(|plot| crate::types::apply_display_options(plot, &display));
+    let unmeasured: Vec<_> = display_plot
+        .iter()
+        .flat_map(|plot| &plot.traces)
+        .filter(|trace| trace.visible && !self.chart_only)
+        .filter_map(crate::types::GenericTrace::unmeasured_band)
+        .collect();
     let overlay_curves = display_plot.as_ref().map_or_else(Vec::new, |plot| {
         cea_overlay_curves(plot, &colors, &self.hidden_cea2034_curves)
     });
@@ -60,6 +65,9 @@ fn render_cea2034_plot(&mut self, cx: &mut Context<Self>) -> Div {
             &colors,
             &self.hidden_cea2034_curves,
         );
+        for curve in &mut trend_curves {
+            curve.stroke_width *= display.line_width.scale();
+        }
     }
     if zone_curves.is_empty() && display.zones {
         zone_curves = cea_derived_zones(&self.cea2034_curves, &colors, &self.hidden_cea2034_curves);
@@ -97,9 +105,17 @@ fn render_cea2034_plot(&mut self, cx: &mut Context<Self>) -> Div {
         }
     };
 
-    let chart_width = self.content_width;
-    let height_fraction = if self.chart_only { 0.78 } else { 0.6 };
-    let chart_height = (chart_width * 0.5).min(self.content_height * height_fraction);
+    let (aspect_height, height_fraction) = if self.chart_only {
+        (0.5, 0.78)
+    } else if self.page == navigation::Page::Plot {
+        // Use more vertical space in the full-screen portrait view.
+        (0.72, 0.72)
+    } else {
+        (0.5, 0.6)
+    };
+    let panel = self.frequency_panel(aspect_height, height_fraction, &ds);
+    let chart_width = panel.legend.plot_width;
+    let chart_height = panel.height;
 
     // Separate DI curves from SPL curves
     let spl_curve_names = [
@@ -135,6 +151,7 @@ fn render_cea2034_plot(&mut self, cx: &mut Context<Self>) -> Div {
                 return None;
             }
             let mut curve = PlotCurve::new(points, color).name(name);
+            curve.stroke_width *= display.line_width.scale();
             if let Some((symbol, size)) = marker_for(self, name, curve_name_index(name)) {
                 curve = curve.marker(symbol, size);
             }
@@ -165,6 +182,7 @@ fn render_cea2034_plot(&mut self, cx: &mut Context<Self>) -> Div {
                 return None;
             }
             let mut curve = PlotCurve::new(points, color).name(name).secondary_axis();
+            curve.stroke_width *= display.line_width.scale();
             if let Some((symbol, size)) = marker_for(self, name, curve_name_index(name)) {
                 curve = curve.marker(symbol, size);
             }
@@ -185,7 +203,7 @@ fn render_cea2034_plot(&mut self, cx: &mut Context<Self>) -> Div {
     // Create the chart. Website `splrange` forces the span
     // (top-anchored) unless the user brushed a zoom.
     let mut spl_domain = self.freq_spl_zoom.y_domain();
-    if !self.freq_spl_zoom.is_zoomed()
+    if spl_domain == self.freq_spl_zoom.original_y_domain()
         && let Some(span) = display.spl_range.span_db()
     {
         spl_domain = (spl_domain.1 - span, spl_domain.1);
@@ -234,9 +252,46 @@ fn render_cea2034_plot(&mut self, cx: &mut Context<Self>) -> Div {
             solved
         });
     }
+    let title = self.title_override.clone().unwrap_or_else(|| {
+        format!("CEA2034 - {}", self.selected_speaker.as_deref().unwrap_or("Unknown"))
+    });
+    let has_notes = !self.chart_only && frequency_interaction::has_chart_notes(&cea_annotations);
+    let showing_notes = has_notes && self.chart_notes_open();
+    let action = has_notes.then(|| {
+        Self::chart_notes_button("cea-notes-toggle", showing_notes, cx).into_any_element()
+    });
+    let header = self.frequency_header(&panel, title, action, showing_notes, cx);
+    if self.frequency_values_open() {
+        return self.render_frequency_values(
+            header,
+            plot_curves.iter().filter(|curve| CEA2034_CURVES.contains(&curve.name.as_str())),
+            cx,
+        );
+    }
+    if showing_notes {
+        let height = chart_height
+            + crate::render::freq_spl_bottom_axis_height(
+                chart_width,
+                self.freq_spl_text_scale(chart_width),
+            );
+        return div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(header)
+            .child(Self::render_chart_notes(
+                "cea-notes-list",
+                frequency_interaction::chart_notes(&cea_annotations, ["SPL (dB)", "DI (dB)"], None),
+                height,
+                display.text_size.scale(),
+                cx,
+            ));
+    }
     let chart = render_freq_spl_plot(
         plot_curves,
         &cea_annotations,
+        &unmeasured,
         self.freq_spl_zoom.x_domain(), // Frequency domain (zoomed)
         spl_domain,                    // SPL domain (zoomed / splrange)
         self.cea_grid_tickvals.as_ref(),
@@ -248,46 +303,19 @@ fn render_cea2034_plot(&mut self, cx: &mut Context<Self>) -> Div {
             .map(|sel| BrushOverlay { selection: sel }),
         &theme,
         display.grid,
+        self.freq_spl_text_scale(chart_width),
+        !self.chart_only,
+        self.compact_frequency_plot(),
+        self.speaker_frequency_cursor(),
     );
 
     // Wrap with interactive handlers
-    let interactive_chart = self.wrap_freq_spl_chart_interactive(
-        chart,
-        ChartId::FreqSpl,
-        chart_width,
-        chart_height,
-        cx,
-    );
+    let interactive_chart = self.wrap_frequency_chart(chart, cx);
 
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(ds.spacing.section_gap * 1.5))
-        .child(
-            div()
-                .text_size(px(ds.typography.large_size * s))
-                .font_weight(FontWeight::BOLD)
-                .text_color(theme.text_primary)
-                .child(self.title_override.clone().unwrap_or_else(|| {
-                    format!(
-                        "CEA2034 - {}",
-                        self.selected_speaker.as_deref().unwrap_or("Unknown")
-                    )
-                })),
-        )
-        .child(interactive_chart)
-    // Zoom status indicator
-        .when(self.freq_spl_zoom.is_zoomed(), |el| {
-            el.child(
-                div()
-                    .text_size(px(ds.typography.small_size * s))
-                    .text_color(theme.text_secondary)
-                    .child("Zoomed (double-click to reset)"),
-            )
-        })
-        .when(display.legend, |el| {
-            el.child(self.render_legend(&colors, &ds, &theme, cx))
-        })
+    let legend = display.legend.then(|| {
+        self.render_legend(&colors, panel.legend.is_side(), &ds, &theme, cx)
+    });
+    self.finish_frequency_panel(panel, header, interactive_chart, legend, &theme, &ds)
 }
 }
 
@@ -546,7 +574,7 @@ fn cea_derived_annotations(
         let peak = peak_band.and_then(|(lo, hi)| {
             freq.iter()
                 .zip(spl)
-                .filter(|(f, _)| **f >= lo && **f < hi)
+                .filter(|(f, y)| **f >= lo && **f < hi && y.is_finite())
                 .reduce(|a, b| if b.1 > a.1 { b } else { a })
         });
         let (anchor_freq, anchor_spl) = if let Some((&f, &y)) = peak {
@@ -557,6 +585,9 @@ fn cea_derived_annotations(
                 .min(spl.len().saturating_sub(1));
             (initial, spl[index])
         };
+        if !anchor_spl.is_finite() {
+            continue;
+        }
         requests.push((
             name.to_string(),
             anchor_freq.log10(),
@@ -655,6 +686,7 @@ fn cea_derived_annotations(
                     range.1 - center.1 / height * (range.1 - range.0),
                 )),
                 secondary_axis: secondary,
+                figure_relative: false,
                 color,
             }
         })
@@ -680,23 +712,25 @@ fn cea_segments(
         let x_pixel = |f: f64| (f.log10() - xr.0) / (xr.1 - xr.0) * width;
         // Subsampled collision geometry: every fourth sample keeps
         // the solver responsive on each repaint.
-        let points: Vec<(f64, f64)> = freq
-            .iter()
-            .zip(spl)
-            .filter(|(f, y)| **f > 0.0 && y.is_finite())
-            .step_by(4)
-            .map(|(&f, &y)| (x_pixel(f), y_pixel(y)))
-            .collect();
-        segments.extend(points.windows(2).map(|p| {
-            (
-                p[0].0,
-                p[0].1,
-                p[1].0,
-                p[1].1,
-                if secondary { "y2" } else { "y" }.to_string(),
-                Some(name.clone()),
-            )
-        }));
+        let samples: Vec<_> = freq.iter().zip(spl).collect();
+        for run in samples.split(|&(f, y)| *f <= 0.0 || !y.is_finite()) {
+            let points = run
+                .iter()
+                .step_by(4)
+                .map(|&(&f, &y)| (x_pixel(f), y_pixel(y)));
+            segments.extend(
+                points.clone().zip(points.skip(1)).map(|((x0, y0), (x1, y1))| {
+                    (
+                        x0,
+                        y0,
+                        x1,
+                        y1,
+                        if secondary { "y2" } else { "y" }.to_string(),
+                        Some(name.clone()),
+                    )
+                }),
+            );
+        }
     }
     segments
 }

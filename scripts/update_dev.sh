@@ -23,12 +23,18 @@
 # TARGET=pierre@es.spinorama.org:/var/www/html/spinorama-dev
 #TARGET=pierre@dev.spinorama.org:/var/www/html/spinorama-dev
 # TARGET=pierre@web:/var/www/html/spinorama-dev
-TARGET=web01.spin:/var/www/html/spinorama-dev
+HOST=web01.spin
+DESTINATION=/var/www/html/spinorama-dev
+TARGET=$HOST:$DESTINATION
+SCRIPT_DIR=$(dirname -- "$0")
+# shellcheck source=scripts/dev_deploy_common.sh
+. "$SCRIPT_DIR/dev_deploy_common.sh"
 # check
-command=$(grep www.spinorama.org dist/*.html | wc -l)
-if [ $command -ne 0 ]; then
+if grep -Fq 'www.spinorama.org' dist/*.html; then
     echo "KO found prod url in dev site"
-    exit 1;
+    exit 1
+elif [ "$?" -ne 1 ]; then
+    exit 1
 else
     echo "OK checking for prod site in dev"
 fi
@@ -43,22 +49,29 @@ if [ -n "$prod_bundles" ]; then
 else
     echo "OK checking for prod site in dev JS bundle"
 fi
-command=$(grep spinorama.internet-box.ch dist/*.html | wc -l)
-if [ $command -ne 0 ]; then
-    echo "KO found old dev url in prod site"
-    exit 1;
+if grep -Fq 'spinorama.internet-box.ch' dist/*.html; then
+    echo "KO found old dev url in dev site"
+    exit 1
+elif [ "$?" -ne 1 ]; then
+    exit 1
 else
-    echo "OK checking for dev site in prod"
+    echo "OK checking for old dev URL"
 fi
+echo "Validating the public build"
 python3 ./scripts/check_public_dist.py ./dist || exit 1
+echo "Checking available space on $HOST for $DESTINATION"
+check_dev_space "$HOST" "$DESTINATION" || exit 1
 # Refresh the private bundles used to render graph-option changes too.
-sh "$(dirname "$0")/update_graph_data_dev.sh" || exit 1
+echo "Syncing private dev graph inputs"
+sh "$SCRIPT_DIR/update_graph_data_dev.sh" || exit 1
 # Install and validate the dev cache policy before uploading site assets.
-sh "$(dirname "$0")/deploy_nginx_dev.sh" || exit 1
+echo "Validating and installing the dev nginx configuration"
+sh "$SCRIPT_DIR/deploy_nginx_dev.sh" || exit 1
 # copy
-echo "Sync"
-rsync -arvz --delete ./dist/ "$TARGET/" || exit 1
-changes=$(rsync -rcln --delete --itemize-changes ./dist/ "$TARGET/") || exit 1
+echo "Syncing public website files to $TARGET"
+dev_rsync -arvz --delete ./dist/ "$TARGET/" || exit 1
+echo "Verifying public files by checksum. This can take several minutes."
+changes=$(dev_rsync -rcln --delete --itemize-changes ./dist/ "$TARGET/") || exit 1
 if [ -n "$changes" ]; then
     echo "KO: destination differs from the checked public tree" >&2
     printf '%s\n' "$changes" >&2

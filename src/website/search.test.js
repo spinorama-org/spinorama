@@ -21,9 +21,11 @@
 import { readFileSync } from 'fs';
 import { beforeAll, describe, expect, it, beforeEach, afterEach, vi } from 'vitest'; // Added afterEach
 
-import { getID, getReviews } from './misc.js';
+import { getHeadphoneUrl, getID, getReviews } from './misc.js';
+import { getEQdata } from './download.js';
+import { eqdataFilename } from './meta.js';
 // Import 'process' and 'setupEventListener' and alias the original 'search' to avoid naming conflicts with the mock
-import { isFiltered, urlParameters2Sort, search as actualSearch } from './search.js';
+import { isFiltered, urlParameters2Sort, sortMetadata2, search as actualSearch } from './search.js';
 
 import { JSDOM } from 'jsdom'; // For DOM manipulation in tests
 
@@ -43,6 +45,75 @@ it('renders SpeakerLab review links from metadata', () => {
     expect(review.origin).toBe('SpeakerLab');
     expect(review.originLong).toBe('SpeakerLab');
     expect(review.url).toBe('speakers/Philips%20Fidelio%20SoundSphere%20DS9800W/SpeakerLab/index_speakerlab.html');
+});
+
+it('links to the exact published headphone measurement', () => {
+    const headphone = {
+        brand: 'Test & Co',
+        model: 'HP #1',
+        default_measurement: 'usb #1',
+        measurements: { 'usb #1': { origin: 'Vendors-Lab #2' } },
+    };
+    expect(getHeadphoneUrl(headphone)).toBe(
+        'headphones/Test%20%26%20Co%20HP%20%231/Vendors-Lab%20%232/index_usb%20%231.html'
+    );
+    expect(getHeadphoneUrl({ ...headphone, default_measurement: 'unknown' })).toBe('#');
+    const metadata = {
+        ...headphone,
+        default_measurement: 'asr',
+        measurements: {
+            asr: { origin: 'ASR', public_graphs: {} },
+            'usb #1': { origin: 'Vendors-Lab #2', public_graphs: { reference: ['Target Deviation'] } },
+        },
+    };
+    expect(getHeadphoneUrl(metadata)).toBe(getHeadphoneUrl(headphone));
+    metadata.measurements['usb #1'].public_graphs = {};
+    expect(getHeadphoneUrl(metadata)).toBe('#');
+});
+
+it('sorts brand and model in both directions independent of catalog order', () => {
+    const models = [
+        ['KEF', 'R3 Meta'],
+        ['JBL', '306P Mark ii'],
+        ['KEF', 'R3'],
+    ];
+    const data = new Map(models.map(([brand, model]) => [getID(brand, model), { brand, model }]));
+    const expected = ['JBL-306P-Mark-ii', 'KEF-R3', 'KEF-R3-Meta'];
+    expect(sortMetadata2(data, { by: 'brand', reverse: false })).toEqual(expected);
+    expect(sortMetadata2(data, { by: 'brand', reverse: true })).toEqual(expected.toReversed());
+});
+
+it('filters headphones by their displayed price and speakers by the price per unit', () => {
+    const price = { price: '220.00' };
+    const filter = { priceMin: '200', priceMax: '250' };
+    expect(isFiltered({ ...price, kind: 'headphone' }, filter)).toBe(true);
+    expect(isFiltered({ ...price, amount: 'pair' }, filter)).toBe(false);
+    expect(isFiltered({ ...price, amount: 'each' }, filter)).toBe(true);
+});
+
+it('treats a missing measurement quality as unknown', () => {
+    const model = { kind: 'headphone', measurements: { asr: { origin: 'ASR' } } };
+    expect(isFiltered(model, { quality: ['unknown'] })).toBe(true);
+    expect(isFiltered(model, { quality: ['high'] })).toBe(false);
+});
+
+it('includes only models with published EQ files in the Speaker EQ catalog', async () => {
+    const model = { brand: 'Test', model: 'One' };
+    const noEq = { brand: 'Test', model: 'Two' };
+    const eqs = { reviewer: { filename: 'datas/eq/test/reviewer.txt' } };
+    vi.stubGlobal('fetch', async (url) => ({
+        ok: true,
+        status: 200,
+        json: async () => String(url).endsWith(eqdataFilename)
+            ? { one: { ...model, eqs }, two: { ...noEq, eqs: {} } }
+            : { one: model, two: noEq },
+    }));
+    try {
+        const catalog = await getEQdata();
+        expect([...catalog.values()]).toEqual([{ ...model, eqs }]);
+    } finally {
+        vi.unstubAllGlobals();
+    }
 });
 
 describe('urlParameters2Sort', () => {

@@ -74,8 +74,8 @@ pub fn draw_capture(
         // element cache keeps serving the first (empty) frame until
         // the window is explicitly invalidated.
         window.refresh();
-        let _ = window.draw(app);
-        let _ = window.draw(app);
+        window.draw(app).clear(app);
+        window.draw(app).clear(app);
     })
     .map_err(|e| format!("draw: {e}"))?;
     cx.capture_screenshot(window)

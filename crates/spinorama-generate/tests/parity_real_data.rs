@@ -2,9 +2,8 @@
 //!
 //! The fixtures under `tests/fixtures/` are v2 trace bundles produced
 //! by the Python pipeline (`scripts/generate_graphs.py --speaker ...
-//! --force`, Nov 2026) for the same measurements. The Rust loader +
-//! CEA2034 computation must reproduce every golden trace within one
-//! quantization step (0.01 dB) plus interpolation slack.
+//! --force`, Nov 2026) for the same measurements. The Rust source samples are evaluated
+//! at the historical fixture frequencies for comparison.
 //!
 //! These tests read the real measurement data in `datas/measurements`
 //! (repository root, two levels above this crate). When the data tree
@@ -12,7 +11,6 @@
 
 // Rust guideline compliant 2026-02-21
 
-use std::collections::HashMap;
 use std::path::PathBuf;
 
 use base64::Engine;
@@ -36,60 +34,61 @@ fn measurements_dir() -> Option<PathBuf> {
     }
 }
 
-fn decode_bundle(text: &str) -> HashMap<String, Vec<f64>> {
-    let bundle: serde_json::Value = serde_json::from_str(text).expect("bundle is JSON");
-    let mut out = HashMap::new();
-    for trace in bundle["traces"].as_array().expect("traces array") {
-        let raw = base64::engine::general_purpose::STANDARD
-            .decode(trace["y_int16_b64"].as_str().expect("b64 field"))
-            .expect("valid base64");
-        let values: Vec<f64> = raw
-            .chunks(2)
-            .map(|c| f64::from(i16::from_le_bytes([c[0], c[1]])) / 100.0)
-            .collect();
-        out.insert(
-            trace["name"].as_str().expect("trace name").to_owned(),
-            values,
-        );
-    }
-    out
-}
-
 fn assert_bundle_parity(figure_name: &str, rust_text: &str, golden_text: &str) {
-    let rust_bundle: serde_json::Value =
-        serde_json::from_str(rust_text).expect("rust bundle is JSON");
-    eprintln!(
-        "{figure_name}: rust freq_min={} freq_max={} points={}",
-        rust_bundle["freq_min"], rust_bundle["freq_max"], rust_bundle["points"]
-    );
-    let rust = decode_bundle(rust_text);
-    let golden = decode_bundle(golden_text);
-    assert!(!golden.is_empty(), "golden bundle has no traces");
-    for (name, golden_values) in &golden {
-        let rust_values = rust
-            .get(name)
-            .unwrap_or_else(|| panic!("{figure_name}: trace {name} missing in Rust bundle"));
-        assert_eq!(
-            rust_values.len(),
-            golden_values.len(),
-            "{figure_name}/{name}: grid length differs"
-        );
-        let (max_diff, argmax) = rust_values
+    let rust: serde_json::Value = serde_json::from_str(rust_text).unwrap();
+    let golden: serde_json::Value = serde_json::from_str(golden_text).unwrap();
+    let count = golden["points"].as_u64().unwrap() as usize;
+    let lo = golden["freq_min"].as_f64().unwrap();
+    let hi = golden["freq_max"].as_f64().unwrap();
+    for trace in golden["traces"].as_array().unwrap() {
+        let name = trace["name"].as_str().unwrap();
+        let source = rust["traces"]
+            .as_array()
+            .unwrap()
             .iter()
-            .zip(golden_values)
-            .enumerate()
-            .map(|(i, (a, b))| ((a - b).abs(), i))
-            .fold(
-                (0.0_f64, 0usize),
-                |acc, x| if x.0 > acc.0 { x } else { acc },
+            .find(|value| value["name"] == name)
+            .unwrap_or_else(|| panic!("{figure_name}: missing trace {name}"));
+        let mut samples: Vec<_> = source["x_values"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .zip(source["y_values"].as_array().unwrap())
+            .filter_map(|(x, y)| Some((x.as_f64()?, y.as_f64()?)))
+            .collect();
+        samples.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)));
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(trace["y_int16_b64"].as_str().unwrap())
+            .unwrap();
+        assert_eq!(bytes.len(), 2 * count);
+        let mut checked = 0;
+        for (index, bytes) in bytes.as_chunks::<2>().0.iter().enumerate() {
+            let expected = i16::from_le_bytes(*bytes);
+            if expected == i16::MIN {
+                continue;
+            }
+            let frequency = lo * (hi / lo).powf(index as f64 / (count - 1) as f64);
+            let upper = samples.partition_point(|point| point.0 < frequency);
+            let actual = if upper == 0 {
+                assert!(frequency >= samples[0].0 * (1.0 - 1e-10));
+                samples[0].1
+            } else if upper == samples.len() {
+                let (last, value) = samples[upper - 1];
+                assert!(frequency <= last * (1.0 + 1e-10));
+                value
+            } else {
+                let (f0, y0) = samples[upper - 1];
+                let (f1, y1) = samples[upper];
+                let fraction = (frequency.ln() - f0.ln()) / (f1.ln() - f0.ln());
+                y0 + fraction * (y1 - y0)
+            };
+            let expected = f64::from(expected) / 100.0;
+            assert!(
+                (actual - expected).abs() <= 0.011,
+                "{figure_name}/{name} at {frequency} Hz: {actual} differs from {expected}"
             );
-        assert!(
-            max_diff <= 0.011,
-            "{figure_name}/{name}: max |dB| diff {max_diff:.4} at index {argmax} \
-             (rust {} vs golden {}) exceeds 0.011",
-            rust_values[argmax],
-            golden_values[argmax]
-        );
+            checked += 1;
+        }
+        assert!(checked > 0, "{figure_name}/{name}: golden trace is empty");
     }
 }
 

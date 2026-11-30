@@ -7,8 +7,10 @@
 
 // Rust guideline compliant 2026-02-21
 
+use serde::{Deserialize, Serialize};
+
 /// Renderer used for a catalog graph.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum GraphRenderer {
     /// Existing CEA2034 view (also receives the full generic payload).
     Cea2034,
@@ -44,6 +46,15 @@ pub struct GraphDef {
     pub y_step: f64,
 }
 
+impl GraphDef {
+    pub(crate) fn picture_measurement(&self) -> &'static str {
+        match self.renderer {
+            GraphRenderer::Surface3d => self.label,
+            _ => self.measurement,
+        }
+    }
+}
+
 const fn freq(measurement: &'static str, label: &'static str) -> GraphDef {
     GraphDef {
         measurement,
@@ -75,7 +86,7 @@ const fn freq_y(
 /// payload stems (`filters_eq`, `filters_auto_eq`, `filters_eq_full`,
 /// `filters_{spin,on,lw,pir}_{noeq,auto}`,
 /// `filters_{on,lw,pir}_hist_{fullrange,midrange}` — the same stems the
-/// Python `AutoEQ` export writes as hardened WebP files).
+/// Python `AutoEQ` export writes as WebP files).
 pub const GRAPH_CATALOG: &[GraphDef] = &[
     GraphDef {
         measurement: "CEA2034",
@@ -84,6 +95,7 @@ pub const GRAPH_CATALOG: &[GraphDef] = &[
         y_title: "SPL (dB)",
         y_step: 5.0,
     },
+    freq("CEA2034 Normalized", "CEA2034 Normalized"),
     freq("On Axis", "On Axis"),
     freq("Early Reflections", "Early Reflections"),
     freq("Estimated In-Room Response", "Estimated In-Room Response"),

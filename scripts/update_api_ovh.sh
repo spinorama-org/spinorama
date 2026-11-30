@@ -68,7 +68,6 @@ rsync ./conf/etc/nginx/sites-available/spinorama-api "$RUN_TARGET/etc/spinorama-
 rsync ./conf/etc/nginx/sites-available/spinorama-prod "$RUN_TARGET/etc/spinorama-prod.nginx"
 rsync ./conf/etc/nginx/conf.d/bot-protection.conf "$RUN_TARGET/etc/"
 rsync ./conf/etc/nginx/snippets/bot-protection-server.conf "$RUN_TARGET/etc/"
-rsync ./conf/etc/nginx/snippets/spinorama-banned.conf "$RUN_TARGET/etc/"
 rsync ./conf/etc/nginx/snippets/deny-repository-metadata.conf "$RUN_TARGET/etc/"
 
 # Verify the destination bytes, including private trees, before giving activation instructions.
@@ -79,12 +78,9 @@ echo "OK: staged content verified against SHA-256 manifest"
 echo "1. Deploy the Rust API binary (built on the dev host): ./scripts/deploy_binaries.sh prod"
 echo "   The binary lands in ~/spinorama-bin/spinorama-api; no Python venv is needed anymore."
 
-echo "2. Initialize the key database once: ~/spinorama-bin/spinorama-api keys init"
-echo "The updated API refuses all requests until authentication is configured."
-echo "3. On first setup install the Supervisor definition and configure the accounts database."
-echo "   Preserve the production fingerprint secret in the service environment."
-echo "   Validate and activate nginx and the API launcher from this checkout:"
+echo "2. Install the Supervisor definition on first setup."
+echo "3. Validate and activate nginx and the API launcher from this checkout."
 echo "   ./scripts/deploy_nginx_prod.sh --check && ./scripts/deploy_nginx_prod.sh --apply"
-echo "4. Set SPINORAMA_FINGERPRINT_SECRET in the API service environment (keep it stable and private), then restart the API."
+echo "4. Restart the API."
 
 exit 0;

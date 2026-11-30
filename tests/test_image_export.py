@@ -1,10 +1,8 @@
-"""Public image export: hardening, trace bundles, private/public split."""
+"""Test plot pixels, trace samples, and the private/public split."""
 
-import base64
 import io
 import json
 import pathlib
-import struct
 
 import plotly.graph_objects as go
 import plotly.io as pio
@@ -12,11 +10,10 @@ from PIL import Image, ImageDraw
 
 import spinorama.speaker as speaker_module
 from spinorama.image_export import (
-    bundle_y_values,
     extract_trace_bundle,
-    harden_png_to_webp,
     source_label,
-    watermark_text,
+    attributed_webp,
+    attribution_text,
     write_public_webp_batch,
 )
 
@@ -35,8 +32,8 @@ def test_source_label_mapping():
     assert source_label("Misc", "xxx-pp") == "Production Partners"
     assert source_label("Misc", "misc-archimago") == "Archimago"
     assert source_label("") == ""
-    assert watermark_text() == "spinorama.org  CC BY-NC-SA 4.0"
-    assert watermark_text("Audio Science Review") == (
+    assert attribution_text() == "spinorama.org  CC BY-NC-SA 4.0"
+    assert attribution_text("Audio Science Review") == (
         "spinorama.org  CC BY-NC-SA 4.0  |  Audio Science Review"
     )
 
@@ -50,21 +47,17 @@ def _png_bytes() -> bytes:
     return buf.getvalue()
 
 
-def test_harden_is_deterministic_per_seed_and_changes_pixels():
+def test_webp_preserves_pixels_and_adds_a_footer():
     png = _png_bytes()
-    a = harden_png_to_webp(png, seed_text="Speaker/ASR/v1/CEA2034")
-    b = harden_png_to_webp(png, seed_text="Speaker/ASR/v1/CEA2034")
-    c = harden_png_to_webp(png, seed_text="Other/ASR/v1/CEA2034")
-    assert a == b
-    assert a != c
-    out = Image.open(io.BytesIO(a))
+    caption = attribution_text("Audio Science Review")
+    encoded = attributed_webp(png, caption)
+    assert encoded == attributed_webp(png, caption)
+    out = Image.open(io.BytesIO(encoded))
     assert out.format == "WEBP"
-    assert out.size == (1200, 800)
+    assert out.size == (1200, 824)
     original = Image.open(io.BytesIO(png)).convert("RGB")
-    hardened = out.convert("RGB")
-    # Corner pixel: white originally, textured/watermarked after hardening.
-    assert original.getpixel((5, 5)) == (255, 255, 255)
-    assert hardened.getpixel((600, 400)) != (255, 255, 255)
+    assert out.crop((0, 0, *original.size)).convert("RGB").tobytes() == original.tobytes()
+    assert len(out.crop((0, 800, 1200, 824)).getcolors()) > 1
 
 
 def _figure():
@@ -81,18 +74,20 @@ def _figure():
     )
 
 
-def test_trace_bundle_quantizes_and_resamples():
-    bundle = extract_trace_bundle(_figure(), graph_name="CEA2034", points=128)
+def test_trace_bundle_keeps_samples_and_gaps():
+    figure = _figure()
+    expected = list(figure.data[0].y)
+    expected[7] = None
+    expected[13] = 85.0123456789
+    figure.data[0].y = expected
+
+    bundle = extract_trace_bundle(figure, graph_name="CEA2034")
     assert bundle is not None
+    assert bundle["v"] == 3
     assert bundle["graph"] == "CEA2034"
-    assert bundle["points"] == 128
-    assert [t["name"] for t in bundle["traces"]] == ["On Axis", "Listening Window"]
-    ys = bundle_y_values(bundle["traces"][0])
-    assert len(ys) == 128
-    assert abs(ys[0] - 85.0) <= 0.011
-    assert -32768 not in struct.unpack(
-        "<128h", base64.b64decode(bundle["traces"][0]["y_int16_b64"])
-    )[:10]
+    assert [trace["name"] for trace in bundle["traces"]] == ["On Axis", "Listening Window"]
+    assert bundle["traces"][0]["x_values"] == list(figure.data[0].x)
+    assert bundle["traces"][0]["y_values"] == expected
 
 
 def test_minus6_directivity_crossings():
@@ -126,7 +121,7 @@ def test_write_public_webp_batch(tmp_path, monkeypatch):
     monkeypatch.setattr(pio, "write_images", fake_write_images)
     targets = [str(tmp_path / f"graph{i}.webp") for i in range(3)]
     written = write_public_webp_batch(
-        [(_figure(), targets[i], f"seed{i}", "Audio Science Review") for i in range(3)]
+        [(_figure(), targets[i], "Audio Science Review") for i in range(3)]
     )
     assert written == 3
     for target in targets:
@@ -143,7 +138,7 @@ def test_emit_figures_splits_private_json_and_public_webp(tmp_path, monkeypatch)
     written_sources = []
 
     def fake_write_batch(items):
-        for _fig, filename, _seed, source in items:
+        for _fig, filename, source in items:
             written_sources.append(source)
             pathlib.Path(filename).write_bytes(b"WEBP")
         return len(items)

@@ -1,4 +1,4 @@
-//! End-to-end smoke test: keys CLI, auth, docs, and one download.
+//! End-to-end smoke test: anonymous measurements, attribution, docs, and cached renders.
 //!
 //! Spawns the real binary on a loopback port against a minimal
 //! fixture tree; no Python involved.
@@ -10,6 +10,8 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 const PORT: u16 = 18231;
+const HEADPHONE_CSV: &str =
+    "Left X,Left Y,Right X,Right Y\n20,83.0123456789,20,82.0123456789\n1000,82.125,1000,82.25\n";
 
 fn fixture() -> PathBuf {
     let dir = std::env::temp_dir().join(format!("spinorama-api-test-{}", std::process::id()));
@@ -18,7 +20,7 @@ fn fixture() -> PathBuf {
     std::fs::create_dir_all(dir.join("speakers/Test Speaker/ASR/asr")).expect("spin");
     std::fs::write(
         dir.join("assets/metadata.json"),
-        r#"{"Test Speaker":{"brand":"Test","model":"Speaker","type":"passive","price":"1","shape":"bookshelves","default_measurement":"asr","measurements":{"asr":{"origin":"ASR","format":"klippel","review_published":"20240301"},"eac":{"origin":"ErinsAudioCorner","format":"klippel"}}},"Old Speaker":{"brand":"Old","model":"Speaker","type":"passive","price":"1","shape":"bookshelves","default_measurement":"asr","measurements":{"asr":{"origin":"ASR","format":"klippel","review_published":"20230501"}}}}"#,
+        r#"{"Test Speaker":{"brand":"Test","model":"Speaker","type":"passive","price":"1","shape":"bookshelves","default_measurement":"asr","measurements":{"asr":{"origin":"ASR","format":"klippel","review":"https://example.com/review","review_published":"20240301"},"other":{"origin":"Other","format":"klippel"},"eac":{"origin":"ErinsAudioCorner","format":"klippel","public_api":false},"eacpub":{"origin":"ErinsAudioCorner","format":"klippel"}}},"Old Speaker":{"brand":"Old","model":"Speaker","type":"passive","price":"1","shape":"bookshelves","default_measurement":"asr","measurements":{"asr":{"origin":"ASR","format":"klippel","review_published":"20230501"}}}}"#,
     )
     .expect("metadata");
     std::fs::write(
@@ -26,11 +28,80 @@ fn fixture() -> PathBuf {
         r#"{"data":[{"name":"On Axis","x":[100.0,1000.0],"y":[80.0,85.0]}]}"#,
     )
     .expect("figure");
+    let blocked = dir.join("speakers/Test Speaker/ErinsAudioCorner/eac");
+    std::fs::create_dir_all(&blocked).expect("blocked data folder");
+    std::fs::copy(
+        dir.join("speakers/Test Speaker/ASR/asr/CEA2034.json"),
+        blocked.join("CEA2034.json"),
+    )
+    .expect("restricted figure");
+    let eacpub = dir.join("speakers/Test Speaker/ErinsAudioCorner/eacpub");
+    std::fs::create_dir_all(&eacpub).expect("public EAC data folder");
+    std::fs::copy(
+        dir.join("speakers/Test Speaker/ASR/asr/CEA2034.json"),
+        eacpub.join("CEA2034.json"),
+    )
+    .expect("public EAC figure");
+    let eac_traces = blocked.join("traces");
+    std::fs::create_dir_all(&eac_traces).expect("restricted traces");
+    std::fs::write(eac_traces.join("CEA2034.json"), bundle_json()).expect("restricted bundle");
+
     // Trace bundles for the /compare.webp overlay (one per speaker).
     for speaker in ["Test Speaker", "Old Speaker"] {
         let traces = dir.join(format!("speakers/{speaker}/ASR/asr/traces"));
         std::fs::create_dir_all(&traces).expect("traces");
-        std::fs::write(traces.join("CEA2034.json"), bundle_json()).expect("bundle");
+        let mut bundle: serde_json::Value = serde_json::from_str(&bundle_json()).unwrap();
+        if speaker == "Old Speaker" {
+            bundle["freq_min"] = 50.0.into();
+            bundle["freq_max"] = 10000.0.into();
+            bundle["y_range"] = serde_json::json!([-35, 10]);
+            bundle["traces"].as_array_mut().unwrap().extend([
+                serde_json::json!({"name":"Listening Window", "y_values":[-20,-9,-3,0]}),
+                serde_json::json!({"name":"Early Reflections", "y_values":[-32,-19,-13,-10]}),
+                serde_json::json!({"name":"Sound Power DI", "axis":"y2", "y_values":[0, 2, 7, 20]}),
+            ]);
+        }
+        std::fs::write(traces.join("CEA2034.json"), bundle.to_string()).expect("bundle");
+    }
+    std::fs::write(
+        dir.join("assets/headphone_metadata.json"),
+        r#"{"Test Headphone":{"brand":"Test","model":"Headphone","shape":"in-ear","default_measurement":"asr","measurements":{"asr":{"origin":"ASR"},"eac":{"origin":"ErinsAudioCorner","public_api":false}}}}"#,
+    ).expect("headphone metadata");
+    let headphone_csv = dir.join("assets/headphones/Test Headphone/asr");
+    std::fs::create_dir_all(&headphone_csv).expect("headphone data folder");
+    std::fs::write(headphone_csv.join("frequency_response.csv"), HEADPHONE_CSV)
+        .expect("headphone frequency response");
+    for (origin, version, graph) in [
+        ("ASR", "asr", "Frequency Response Compensated"),
+        ("ASR", "asr_eq_autoeq_score", "Target Deviation"),
+        ("ErinsAudioCorner", "eac", "Frequency Response Compensated"),
+    ] {
+        let traces = dir.join(format!(
+            "headphones-graphs/Test Headphone/{origin}/{version}/traces"
+        ));
+        std::fs::create_dir_all(&traces).expect("headphone traces");
+        let curve = if version == "asr" {
+            2.01234567890123
+        } else {
+            3.0
+        };
+        let mut bundle = serde_json::json!({
+            "freq_min": 20.0, "freq_max": 20000.0, "points": 4, "y_range": [-45, 5],
+            "traces": [
+                {"name": "Measurement", "y_values": [curve, null, curve, curve]},
+                {"name": "Harman Target (in-ear)", "dash": "dash", "y_values": [0.0, 1.0, 2.0, 3.0]},
+                {"name": "Zero", "showlegend": false, "y_values": [0.0, 0.0, 0.0, 0.0]},
+            ]
+        });
+        if version == "asr" {
+            bundle["v"] = 3.into();
+            bundle.as_object_mut().unwrap().remove("points");
+            for trace in bundle["traces"].as_array_mut().unwrap() {
+                trace["x_values"] = serde_json::json!([20.0, 71.0123456789, 3091.0, 20000.0]);
+            }
+        }
+        std::fs::write(traces.join(format!("{graph}.json")), bundle.to_string())
+            .expect("headphone bundle");
     }
     dir
 }
@@ -86,39 +157,48 @@ fn request_raw(path: &str) -> (u16, String, Vec<u8>) {
     (status, headers, raw[split + 4..].to_vec())
 }
 
-fn run_keys(dir: &std::path::Path, args: &[&str]) -> String {
-    let output = Command::new(env!("CARGO_BIN_EXE_spinorama-api"))
-        .args(["keys"])
-        .args(args)
-        .env("SPINORAMA_API_KEY_DB", dir.join("keys.sqlite3"))
-        .output()
-        .expect("keys CLI");
-    assert!(
-        output.status.success(),
-        "keys {args:?}: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    String::from_utf8_lossy(&output.stdout).into_owned()
+fn samples(array: &serde_json::Value) -> Vec<f64> {
+    use base64::Engine;
+    assert_eq!(array["dtype"], "f8");
+    base64::engine::general_purpose::STANDARD
+        .decode(array["bdata"].as_str().unwrap())
+        .unwrap()
+        .as_chunks::<8>()
+        .0
+        .iter()
+        .map(|sample| f64::from_le_bytes(*sample))
+        .collect()
 }
 
-fn request(path: &str, token: Option<&str>) -> (u16, String) {
+fn request(path: &str) -> (u16, String) {
+    let (status, _, body) = request_raw(path);
+    (status, String::from_utf8(body).expect("UTF-8 response"))
+}
+
+const APP_TOKEN: &str = "spinorama-test-token";
+
+fn request_app(path: &str, token: Option<&str>) -> (u16, String, Vec<u8>) {
     let mut stream = TcpStream::connect(("127.0.0.1", PORT)).expect("connect");
     stream
-        .set_read_timeout(Some(Duration::from_secs(5)))
+        .set_read_timeout(Some(Duration::from_secs(10)))
         .expect("timeout");
     let auth = token.map_or(String::new(), |t| format!("Authorization: Bearer {t}\r\n"));
     stream
         .write_all(format!("GET {path} HTTP/1.1\r\nHost: localhost\r\n{auth}\r\n").as_bytes())
         .expect("write");
-    let mut raw = String::new();
-    stream.read_to_string(&mut raw).expect("read");
-    let status: u16 = raw
+    let mut raw = Vec::new();
+    stream.read_to_end(&mut raw).expect("read");
+    let split = raw
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .expect("header end");
+    let headers = String::from_utf8_lossy(&raw[..split]).into_owned();
+    let status: u16 = headers
         .split_whitespace()
         .nth(1)
         .and_then(|s| s.parse().ok())
         .unwrap_or(0);
-    let body = raw.split("\r\n\r\n").nth(1).unwrap_or("").to_owned();
-    (status, body)
+    (status, headers, raw[split + 4..].to_vec())
 }
 
 struct Server(Child);
@@ -133,48 +213,14 @@ impl Drop for Server {
 #[test]
 fn api_smoke() {
     let dir = fixture();
-    run_keys(&dir, &["init"]);
-    let issued = run_keys(
-        &dir,
-        &[
-            "issue",
-            "--email",
-            "a@example.org",
-            "--name",
-            "A",
-            "--purpose",
-            "Test",
-        ],
-    );
-    let token = issued
-        .split("API key (shown only once): ")
-        .nth(1)
-        .expect("token in output")
-        .trim()
-        .to_owned();
-    let key_id = issued
-        .split("Key ID: ")
-        .nth(1)
-        .expect("key id")
-        .split_whitespace()
-        .next()
-        .expect("key id value")
-        .to_owned();
-
     let child = Command::new(env!("CARGO_BIN_EXE_spinorama-api"))
         .arg("serve")
-        .env("SPINORAMA_API_KEY_DB", dir.join("keys.sqlite3"))
         .env("SPINORAMA_API_FILES", &dir)
         .env("SPINORAMA_API_BIND", format!("tcp:127.0.0.1:{PORT}"))
         .env("SPINORAMA_COMPARE_CACHE", dir.join("compare-cache"))
-        .env("SPINORAMA_FINGERPRINT_SECRET", "test-secret")
         .env(
-            "SPINORAMA_PACK_KEY_B64",
-            "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
-        )
-        .env(
-            "SPINORAMA_DEMO_PACK_KEY_B64",
-            "ERERERERERERERERERERERERERERERERERERERERERE=",
+            "SPINORAMA_APP_TOKEN_SHA256",
+            "f9a44187af3099b20cae9e30fc76306cc9bf28aa6655d7d232c739d2513bcede",
         )
         .stdout(Stdio::null())
         .stderr(Stdio::from(
@@ -192,100 +238,166 @@ fn api_smoke() {
         std::thread::sleep(Duration::from_millis(50));
     }
 
-    assert_eq!(request("/docs", None).0, 200);
-    assert_eq!(request("/openapi.json", None).0, 200);
-    assert_eq!(request("/v1/brands", None).0, 401);
-    assert_eq!(request("/v1/brands", Some("wrong")).0, 401);
+    assert_eq!(request("/docs").0, 200);
+    assert_eq!(request("/openapi.json").0, 200);
 
-    let (status, body) = request("/v1/brands", Some(&token));
+    let (status, body) = request("/v1/brands");
     assert_eq!(status, 200);
     assert!(body.contains("\"Test\""), "brands: {body}");
 
-    let (status, body) = request("/v1/speaker/Test%20Speaker/metadata", Some(&token));
+    let (status, body) = request("/v1/speaker/Test%20Speaker/metadata");
     assert_eq!(status, 200);
     assert!(body.contains("\"asr\""), "metadata: {body}");
-    assert!(!body.contains("\"eac\""), "EAC must be filtered: {body}");
-
-    let (status, body) = request(
-        "/v1/speaker/Test%20Speaker/version/asr/measurements/CEA2034",
-        Some(&token),
-    );
-    assert_eq!(status, 200);
-    let outer: serde_json::Value = serde_json::from_str(&body).expect("outer json");
-    let inner: serde_json::Value =
-        serde_json::from_str(outer[0].as_str().expect("text payload")).expect("figure json");
-    // Fingerprint must move y by at most 0.05 dB but not leave it pristine.
-    let y = inner["data"][0]["y"][1].as_f64().expect("y");
     assert!(
-        (y - 85.0).abs() > 0.0 && (y - 85.0).abs() <= 0.05,
-        "fingerprinted y={y}"
+        !body.contains("\"eac\":"),
+        "public_api=false must be filtered: {body}"
     );
-
-    // Demo prefix: no key, only the fixed ASR/2024 set, pristine data.
-    let (status, body) = request("/demo/v1/speakers", None);
-    assert_eq!(status, 200);
-    assert!(body.contains("Test Speaker"), "demo speakers: {body}");
     assert!(
-        !body.contains("Old Speaker"),
-        "2023 speaker excluded: {body}"
+        body.contains("\"eacpub\""),
+        "EAC origin alone must stay public: {body}"
     );
-    let (status, body) = request("/demo/v1/brands", None);
-    assert_eq!(status, 200);
-    assert!(body.contains("\"Test\""), "demo brands: {body}");
-    assert!(!body.contains("Old"), "demo brands: {body}");
-    let (status, body) = request("/demo/v1/speaker/Test%20Speaker/metadata", None);
-    assert_eq!(status, 200);
-    assert!(body.contains("\"asr\""), "demo metadata: {body}");
-    assert!(
-        !body.contains("\"eac\""),
-        "demo metadata is ASR-only: {body}"
-    );
-    let (_status, body) = request("/demo/v1/speaker/Old%20Speaker/metadata", None);
-    assert!(body.contains("error"), "non-demo speaker rejected: {body}");
-    let (status, body) = request(
-        "/demo/v1/speaker/Test%20Speaker/version/asr/measurements/CEA2034",
-        None,
-    );
-    assert_eq!(status, 200);
-    let outer: serde_json::Value = serde_json::from_str(&body).expect("demo outer json");
-    let inner: serde_json::Value =
-        serde_json::from_str(outer[0].as_str().expect("demo text payload")).expect("demo figure");
+    let metadata: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(metadata["measurements"]["asr"]["created_at"], "2024-03-01");
+    assert_eq!(metadata["measurements"]["asr"]["updated_at"], "2024-03-01");
     assert_eq!(
-        inner["data"][0]["y"][1].as_f64(),
-        Some(85.0),
-        "demo data must be pristine (no fingerprint)"
+        metadata["measurements"]["asr"]["source_url"],
+        "https://example.com/review"
     );
-    let (_status, body) = request(
-        "/demo/v1/speaker/Test%20Speaker/version/eac/measurements/CEA2034",
-        None,
-    );
+    assert!(metadata["measurements"]["other"].get("license").is_some());
     assert!(
-        body.contains("error"),
-        "demo rejects non-ASR version: {body}"
+        metadata["measurements"]["other"]
+            .get("created_at")
+            .is_none()
     );
-    assert_eq!(request("/demo/v1/headphones", None).0, 404);
-    assert_eq!(request("/demo/v1/speakers", Some("wrong")).0, 200);
 
-    // Pack keys: full key requires auth, demo key is public, and
-    // neither leaks the other pack's key.
-    assert_eq!(request("/v1/pack/key", None).0, 401);
-    assert_eq!(request("/v1/pack/key", Some("wrong")).0, 401);
-    let (status, body) = request("/v1/pack/key", Some(&token));
-    assert_eq!(status, 200, "pack key: {body}");
-    assert!(
-        body.contains("\"AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=\""),
-        "full pack key released to key holder: {body}"
+    let (status, body) = request("/v1/speaker/Test%20Speaker/version/asr/measurements/CEA2034");
+    assert_eq!(status, 200);
+    let figure: serde_json::Value = serde_json::from_str(&body).expect("speaker figure");
+    assert_eq!(figure["measurement"], "CEA2034");
+    assert_eq!(
+        figure["metadata"]["source_url"],
+        metadata["measurements"]["asr"]["source_url"]
     );
-    assert!(body.contains("\"demo\":false"), "pack key kind: {body}");
-    let (status, body) = request("/demo/v1/pack/key", None);
-    assert_eq!(status, 200, "demo pack key: {body}");
+    assert_eq!(figure["metadata"]["format"], "klippel");
     assert!(
-        body.contains("\"ERERERERERERERERERERERERERERERERERERERERERE=\""),
-        "demo pack key: {body}"
+        figure["metadata"]["data_version"]
+            .as_str()
+            .unwrap()
+            .starts_with("sha256:")
+    );
+    assert_eq!(figure["data"][0]["y"], serde_json::json!([80.0, 85.0]));
+
+    let frequency_response = "/v1/headphone/Test%20Headphone/frequency_response";
+    assert_eq!(
+        request(&format!("{frequency_response}?format=csv")),
+        (200, HEADPHONE_CSV.to_owned())
+    );
+    let (status, body) = request(frequency_response);
+    assert_eq!(status, 200);
+    let csv: serde_json::Value = serde_json::from_str(&body).expect("CSV envelope");
+    assert_eq!(csv["measurement"], "Frequency Response");
+    assert_eq!(csv["metadata"]["origin"], "ASR");
+    assert_eq!(csv["format"], "csv");
+    assert_eq!(csv["data"], HEADPHONE_CSV);
+
+    let headphone = "/v1/headphone/Test%20Headphone/version/asr/measurements";
+    let reference = format!("{headphone}/Frequency%20Response%20Compensated");
+    let eq = format!("{headphone}/Target%20Deviation?eq=autoeq_score");
+    assert_eq!(
+        request(&format!("{headphone}/Target%20Deviation?eq=autoeq_flat")).0,
+        404
+    );
+    assert_eq!(request(&reference.replace("/asr/", "/eac/")).0, 404);
+    for (route, measurement, expected) in [
+        (
+            reference,
+            "Frequency Response Compensated",
+            2.01234567890123,
+        ),
+        (eq, "Target Deviation", 3.0),
+    ] {
+        let (status, body) = request(&route);
+        assert_eq!(status, 200, "{body}");
+        let plot: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(plot["measurement"], measurement);
+        assert_eq!(plot["metadata"]["origin"], "ASR");
+        assert_eq!(
+            plot["metadata"]["license"],
+            "https://creativecommons.org/licenses/by-nc-sa/4.0/"
+        );
+        assert_eq!(plot["layout"]["xaxis"]["type"], "log");
+        let measured = samples(&plot["data"][0]["y"]);
+        assert_eq!([measured[0], measured[2], measured[3]], [expected; 3]);
+        if measurement == "Frequency Response Compensated" {
+            assert_eq!(
+                samples(&plot["data"][0]["x"]),
+                [20.0, 71.0123456789, 3091.0, 20000.0]
+            );
+        }
+        assert!(measured[1].is_nan());
+        assert_eq!(samples(&plot["data"][1]["y"]), [0.0, 1.0, 2.0, 3.0]);
+        assert_eq!(samples(&plot["data"][2]["y"]), [0.0; 4]);
+    }
+
+    let (status, headers, _) =
+        request_raw("/v1/speaker/Test%20Speaker/version/asr/measurements/CEA2034");
+    assert_eq!(status, 200);
+    assert_eq!(headers.matches("Cache-Control:").count(), 1);
+    assert!(headers.contains("Cache-Control: public, max-age=300"));
+    assert!(headers.contains("Access-Control-Allow-Origin: *"));
+    assert!(headers.contains("Link: <https://creativecommons.org/licenses/by-nc-sa/4.0/>"));
+    assert_eq!(request("/v1/pack/key").0, 404);
+    assert_eq!(request("/demo/v1/speakers").0, 404);
+
+    let (_, headers, body) =
+        request_raw("/v1/speaker/Test%20Speaker/version/eac/measurements/CEA2034");
+    assert!(headers.contains("Cache-Control: no-store"));
+    let denied: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert!(denied.get("data").is_none());
+    assert!(denied.get("error").is_some());
+
+    // Native-app routes: restricted measurements behind the bearer token.
+    let app_meta = "/v1/app/speaker/Test%20Speaker/metadata";
+    assert_eq!(request_app(app_meta, None).0, 401);
+    assert_eq!(request_app(app_meta, Some("wrong-token")).0, 401);
+    let (status, headers, body) = request_app(app_meta, Some(APP_TOKEN));
+    assert_eq!(status, 200);
+    let app_metadata: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(
+        app_metadata["measurements"]["eac"]["public_api"],
+        serde_json::json!(false)
     );
     assert!(
-        !body.contains("AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="),
-        "demo endpoint must not leak the full pack key: {body}"
+        headers.contains("Cache-Control: private, no-store"),
+        "{headers}"
+    );
+    let (status, _, body) = request_app(
+        "/v1/app/speaker/Test%20Speaker/version/eac/measurements/CEA2034",
+        Some(APP_TOKEN),
+    );
+    assert_eq!(status, 200);
+    let restricted: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(restricted["data"][0]["y"], serde_json::json!([80.0, 85.0]));
+
+    // Restricted pictures: colour requests are forced to the exact
+    // monochrome render; public pictures still honour `colorful`.
+    let graph = "/graph-render/graph.webp?measurement=CEA2034&w=900&speaker=Test%20Speaker";
+    let (_, _, restricted_color) = request_raw(&format!(
+        "{graph}&origin=ErinsAudioCorner&version=eac&colorful=1"
+    ));
+    let (_, _, restricted_mono) = request_raw(&format!(
+        "{graph}&origin=ErinsAudioCorner&version=eac&colorful=0"
+    ));
+    assert_eq!(&restricted_color[..4], b"RIFF");
+    assert_eq!(
+        restricted_color, restricted_mono,
+        "restricted graph must be monochrome"
+    );
+    let (_, _, public_color) = request_raw(&format!("{graph}&origin=ASR&version=asr&colorful=1"));
+    let (_, _, public_mono) = request_raw(&format!("{graph}&origin=ASR&version=asr&colorful=0"));
+    assert_ne!(
+        public_color, public_mono,
+        "public graph must honour colorful"
     );
 
     // Compare picture: public, rendered once then served from cache.
@@ -307,6 +419,45 @@ fn api_smoke() {
         "headers: {headers}"
     );
     assert_eq!(body, again, "cached bytes must be identical");
+    let pair_path =
+        compare_path.replace("/compare.webp", "/compare-render/paired-v1.zip") + "&dark=1";
+    let (status, headers, body) = request_raw(&pair_path);
+    assert_eq!(status, 200, "paired images: {headers}");
+    assert!(
+        headers.contains("Content-Type: application/zip"),
+        "{headers}"
+    );
+    assert!(headers.contains("X-Compare-Cache: miss"), "{headers}");
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(&body)).expect("paired archive");
+    assert_eq!(archive.len(), 2);
+    let [a, b] = ["a.webp", "b.webp"].map(|name| {
+        let mut bytes = Vec::new();
+        archive
+            .by_name(name)
+            .unwrap()
+            .read_to_end(&mut bytes)
+            .unwrap();
+        image::load_from_memory_with_format(&bytes, image::ImageFormat::WebP)
+            .unwrap()
+            .to_rgb8()
+    });
+    assert_eq!(
+        a.dimensions(),
+        b.dimensions(),
+        "both plots fit the same frame"
+    );
+    assert_ne!(a, b, "each panel contains a different measurement");
+    assert!(
+        [&a, &b]
+            .iter()
+            .all(|panel| panel.get_pixel(20, 20).0.iter().all(|&value| value < 35))
+    );
+    let (status, headers, cached) = request_raw(&pair_path);
+    assert_eq!(status, 200);
+    assert!(headers.contains("X-Compare-Cache: hit"), "{headers}");
+    assert_eq!(body, cached);
+    let (status, _, _) = request_raw(&pair_path.replace("Old%20Speaker", "Missing"));
+    assert_eq!(status, 404);
     let (status, _, _) = request_raw(
         "/compare.webp?measurement=SPL%20Horizontal%20Globe&w=900\
          &a_speaker=Test%20Speaker&a_origin=ASR&a_version=asr\
@@ -355,7 +506,7 @@ fn api_smoke() {
     assert!(closed >= 8, "excess connections closed: {closed}");
     std::thread::sleep(Duration::from_secs(6));
     assert_eq!(
-        request("/docs", None).0,
+        request("/docs").0,
         200,
         "idle permits released by deadlines"
     );
@@ -364,28 +515,15 @@ fn api_smoke() {
         .lines()
         .filter_map(|line| serde_json::from_str(line).ok())
         .collect();
-    assert!(
-        events
-            .iter()
-            .any(|e| e["authentication_failed"] == true && e["status"] == 401)
-    );
-    assert!(events.iter().any(|e| e["key_id"] == key_id
-        && e["request_id"].is_string()
-        && e["duration_ms"].is_number()
-        && e["timestamp_unix_ms"].is_number()));
+    assert!(events.iter().any(|event| event["request_id"].is_string()
+        && event["duration_ms"].is_number()
+        && event["timestamp_unix_ms"].is_number()));
     assert!(events.iter().all(|event| {
         event["timestamp_utc"]
             .as_str()
             .is_some_and(|timestamp| chrono::DateTime::parse_from_rfc3339(timestamp).is_ok())
     }));
     assert!(events.iter().any(|e| e["render_outcome"] == "hit"));
-    assert!(!log.contains(&token), "events never contain bearer tokens");
-
-    let listed = run_keys(&dir, &["list"]);
-    assert!(!listed.contains(&token), "list must not leak the token");
-    run_keys(&dir, &["revoke", &key_id]);
-    assert_eq!(request("/v1/brands", Some(&token)).0, 401);
-
     let _ = std::fs::remove_dir_all(&dir);
 }
 

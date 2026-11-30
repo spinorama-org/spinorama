@@ -2,11 +2,31 @@
 #define BridgingHeader_h
 
 #include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
 
 // Rust FFI functions exported by the spinorama_ios staticlib + gpui-ios
 
 // Initialize and run the Spinorama app
-void spinorama_ios_start(void);
+// The callback borrows the name and bytes for the duration of the call.
+typedef bool (*SpinoramaEqFileExporter)(const char * _Nonnull filename,
+                                        const uint8_t * _Nonnull bytes, size_t length);
+// Share callback borrows the URL until it returns.
+typedef bool (*SpinoramaLinkSharer)(const char * _Nonnull url);
+// The startup callback borrows the content label until it returns.
+typedef void (*SpinoramaStartupReporter)(const char * _Nonnull content);
+void spinorama_ios_start(SpinoramaEqFileExporter _Nullable export_eq_file,
+                         SpinoramaLinkSharer _Nullable share_link,
+                         int32_t startup_target,
+                         SpinoramaStartupReporter _Nullable report_startup_frame);
+void spinorama_ios_open_url(const char *url);
+
+// UIKit scene restoration. The receiver borrows the string for this call.
+typedef void (*SpinoramaSaveSession)(void * _Nonnull activity,
+                                     const char * _Nonnull encoded);
+bool spinorama_ios_save_session(void * _Nonnull activity,
+                                SpinoramaSaveSession _Nonnull receive);
+void spinorama_ios_restore_session(const char * _Nonnull encoded);
 
 // Frame rendering — call from CADisplayLink
 void gpui_ios_request_frame(void *window_ptr);

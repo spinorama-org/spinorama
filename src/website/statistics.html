@@ -22,7 +22,7 @@
 
     <div class="tabs is-centered is-boxed is-small" id="navtab" style="flex: 1; margin-bottom: 0; overflow-x: auto;">
       <ul>
-        <li data-target="pane-1" class="is-active" id="1">
+        <li data-target="pane-1" data-statistics-view="value" class="is-active" id="1">
           <a>
 	    <span class="icon is-hidden-mobile" aria-hidden="true">
 	      <svg width="24px" height="24px"><use href="#icon-dollar-sign"/></svg>
@@ -30,7 +30,7 @@
             <span>Value Chart</span>
           </a>
         </li>
-        <li data-target="pane-2" id="2">
+        <li data-target="pane-2" data-statistics-view="distribution" id="2">
           <a>
 	    <span class="icon is-hidden-mobile" aria-hidden="true">
 	      <svg width="24px" height="24px"><use href="#icon-chart-bar"/></svg>
@@ -38,7 +38,7 @@
             <span>Score Distribution</span>
           </a>
         </li>
-        <li data-target="pane-3" id="3">
+        <li data-target="pane-3" data-statistics-view="components" id="3">
           <a>
 	    <span class="icon is-hidden-mobile" aria-hidden="true">
 	      <svg width="24px" height="24px"><use href="#icon-chart-line"/></svg>
@@ -46,7 +46,7 @@
             <span>Score Components</span>
           </a>
         </li>
-        <li data-target="pane-4" id="4">
+        <li data-target="pane-4" data-statistics-view="custom" id="4">
           <a>
 	    <span class="icon is-hidden-mobile" aria-hidden="true">
 	      <svg width="24px" height="24px"><use href="#icon-cog"/></svg>
@@ -69,13 +69,15 @@
       <div class="section">
         <div class="columns is-desktop">
           <div class="column">
-            <div class="box" style="height: 300px;">
+            <div class="box">
               <div id="visScoreDistribution"></div>
+              <a class="button is-small is-light" data-statistics-plot="visScoreDistribution" data-subwoofer="false" aria-label="Link to the speaker-only score distribution">Link to chart</a>
             </div>
           </div>
           <div class="column">
-            <div class="box" style="height: 300px;">
+            <div class="box">
               <div id="visScoreDistributionWsub"></div>
+              <a class="button is-small is-light" data-statistics-plot="visScoreDistributionWsub" data-subwoofer="true" aria-label="Link to the score distribution with a subwoofer">Link to chart</a>
             </div>
           </div>
         </div>
@@ -88,21 +90,25 @@
           <div class="column is-half">
             <div class="box">
               <div id="visDistributionLfxHz"></div>
+              <a class="button is-small is-light" data-statistics-plot="visDistributionLfxHz" data-component="lfx" aria-label="Link to the low frequency extension chart">Link to chart</a>
             </div>
           </div>
           <div class="column is-half">
             <div class="box">
               <div id="visDistributionNbdOn"></div>
+              <a class="button is-small is-light" data-statistics-plot="visDistributionNbdOn" data-component="nbdOn" aria-label="Link to the on-axis narrow-band deviation chart">Link to chart</a>
             </div>
           </div>
           <div class="column is-half">
             <div class="box">
               <div id="visDistributionNbdPir"></div>
+              <a class="button is-small is-light" data-statistics-plot="visDistributionNbdPir" data-component="nbdRoom" aria-label="Link to the in-room narrow-band deviation chart">Link to chart</a>
             </div>
           </div>
           <div class="column is-half">
             <div class="box">
               <div id="visDistributionSmPir"></div>
+              <a class="button is-small is-light" data-statistics-plot="visDistributionSmPir" data-component="smoothRoom" aria-label="Link to the in-room smoothness chart">Link to chart</a>
             </div>
           </div>
         </div>
@@ -188,6 +194,7 @@
                   <option value="none">None</option>
                   <option value="brand">Brand</option>
                   <option value="shape">Shape</option>
+                  <option value="type">Power</option>
                   <option value="quality">Quality</option>
                 </select>
               </div>
@@ -213,11 +220,27 @@
                 </select>
               </div>
             </div>
+            <div class="column is-2">
+              <label class="label" for="filterPower">Filter by Power</label>
+              <div class="select">
+                <select id="filterPower">
+                  <option value="">All Power Types</option>
+                </select>
+              </div>
+            </div>
+            <div class="column is-2">
+              <label class="label" for="filterQuality">Filter by Quality</label>
+              <div class="select">
+                <select id="filterQuality">
+                  <option value="">All Qualities</option>
+                </select>
+              </div>
+            </div>
           </div>
           <div class="columns is-multiline" id="histogramOptions" style="display: none;">
             <div class="column is-2">
               <label class="label">Number of Bins</label>
-              <input class="input" type="number" id="numBins" value="20" min="1" max="100">
+              <input class="input" type="number" id="numBins" value="20" min="1" max="200">
             </div>
             <div class="column is-2">
               <label class="label">Bin Size</label>
@@ -262,11 +285,6 @@
     </div>
 
     <script src="/js/tabs-${versions['CACHE']}${min}.js"></script>
-    <script>
-      document.addEventListener('DOMContentLoaded', function() {
-        toggleTab('1', 'pane-1');
-      });
-    </script>
     <script type="module" src="./js/statistics-${versions['CACHE']}${min}.js"></script>
 
     <%include file="footer.html"/>

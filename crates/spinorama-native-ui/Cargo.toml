@@ -14,7 +14,7 @@ autobins = false
 
 [features]
 # Headless Metal capture benchmark (`--capture-bench`, macOS only).
-capture-bench = ["dep:gpui_macos", "dep:image", "gpui_macos/test-support", "gpui/test-support"]
+capture-bench = ["dep:gpui_macos", "gpui_macos/test-support", "gpui/test-support"]
 
 [lib]
 name = "spinorama_native_ui"
@@ -44,19 +44,34 @@ ndarray = { workspace = true, default-features = false }
 serde.workspace = true
 serde_json.workspace = true
 base64.workspace = true
-spinorama-pack.workspace = true
+spinorama-dsp.workspace = true
 urlencoding.workspace = true
 reqwest = { workspace = true, features = ["json"] }
+futures-util = { version = "0.3", default-features = false, features = ["async-await"] }
+raw-window-handle.workspace = true
+sha2.workspace = true
+image.workspace = true
+zip.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 gpui_macos = { workspace = true, optional = true }
-image = { workspace = true, optional = true }
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSApplication"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSAppleEventDescriptor", "NSAppleEventManager", "NSNotification", "NSString"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+gpui-android.workspace = true
+webpki-root-certs = "1"
+
+[target.'cfg(target_os = "ios")'.dependencies]
+gpui-ios.workspace = true
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
-tokio.workspace = true
+tokio = { workspace = true, features = ["sync"] }
 keyring.workspace = true
-reqwest = { workspace = true, features = ["rustls"] }
+reqwest = { workspace = true, features = ["rustls", "gzip"] }
+tempfile = "3"
 
 [target.'cfg(target_family = "wasm")'.dependencies]
 wasm-bindgen.workspace = true
-web-sys = { workspace = true, features = ["Window", "Location", "Document", "Element"] }
+web-sys = { workspace = true, features = ["Window", "Location", "Document", "Element", "Storage"] }

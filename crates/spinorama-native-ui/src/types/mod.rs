@@ -6,6 +6,7 @@ pub mod config;
 pub mod enums;
 pub mod graph;
 pub mod graph_options;
+pub(crate) mod inspection;
 pub mod plot_curve;
 pub mod trace;
 
@@ -18,8 +19,10 @@ pub use graph::{GRAPH_CATALOG, GraphDef, GraphRenderer, graph_for_measurement};
     reason = "facade re-exports for the options bar and renderer transforms"
 )]
 pub use graph_options::{
-    GraphDisplayOptions, GraphPalette, OptionMenu, OptionMenuKind, SmoothOption, SplRangeOption,
-    apply_display_options, load_graph_options, menus_for, save_graph_options, smooth_octaves_xy,
+    ContourScaleLength, ContourScaleThickness, GraphDisplayOptions, GraphPalette, LegendLabels,
+    LegendPosition, OptionMenu, OptionMenuKind, PairedArrangement, PlotLineWidth, PlotTextSize,
+    SmoothOption, SplRangeOption, apply_display_options, load_graph_options, menus_for,
+    save_graph_options, smooth_octaves_xy,
 };
 pub use plot_curve::PlotCurve;
 pub use trace::{

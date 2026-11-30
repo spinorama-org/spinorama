@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Spinorama
+Comment=Explore speaker and headphone measurements
+Exec=spinorama --open %u
+Icon=spinorama
+Terminal=false
+Categories=AudioVideo;Audio;
+MimeType=x-scheme-handler/spinorama;

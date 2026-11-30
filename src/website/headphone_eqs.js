@@ -20,7 +20,7 @@
 /*eslint no-undef: "error"*/
 
 import { urlSite } from './meta.js';
-import { getID, getPeq } from './misc.js';
+import { bindEqPresetSelector, getEqPresetOptions, getID } from './misc.js';
 import { process, urlParameters2Sort, setupEventListener } from './search.js';
 import { pagination } from './pagination.js';
 
@@ -51,47 +51,23 @@ function getHeadphoneEQData() {
 
 const source = document.querySelector('#templateEQ').innerHTML;
 const template = Handlebars.compile(source);
-const container = document.querySelector('[data-num="0"');
+const container = document.querySelector('[data-num="0"]');
 
-function getContext(pKey, pIndex, pValue) {
-    const defaultEQ = pValue.default_eq;
-    let otherEQ = {};
-    for (const eqType in pValue.eqs) {
-        if (eqType !== defaultEQ) {
-            otherEQ[eqType] = {
-                key: eqType,
-                name: pValue.eqs[eqType].display_name,
-                url:
-                    'https://raw.githubusercontent.com/spinorama-org/spinorama/develop/' +
-                    encodeURI(pValue.eqs[eqType].filename),
-                preamp_gain: pValue.eqs[eqType].preamp_gain,
-                peq: getPeq(pValue.eqs[eqType].peq),
-            };
-        }
-    }
-    const defaultEqData = pValue.eqs[defaultEQ];
-    return {
-        id: getID(pValue.brand, pValue.model),
-        brand: pValue.brand,
-        model: pValue.model,
-        autoeq: {
-            key: defaultEQ,
-            name: defaultEqData.display_name,
-            url: 'https://raw.githubusercontent.com/spinorama-org/spinorama/develop/' + encodeURI(defaultEqData.filename),
-            preamp_gain: defaultEqData.preamp_gain,
-            peq: getPeq(defaultEqData.peq),
-        },
-        othereq: otherEQ,
-    };
-}
-
-function printEQ(key, index, value) {
-    const context = getContext(key, index, value);
-    const html = template(context);
+function printEQ(_key, _index, value) {
+    const { primary, alternatives } = getEqPresetOptions(value);
+    const id = getID(value.brand, value.model);
     const div = document.createElement('div');
     div.className = 'cell';
-    div.id = getID(value.brand, value.model);
-    div.innerHTML = html;
+    div.id = id;
+    div.innerHTML = template({
+        id,
+        brand: value.brand,
+        model: value.model,
+        primary,
+        alternatives,
+        presets: [{ ...primary, selected: true }, ...alternatives],
+    });
+    bindEqPresetSelector(div);
     return div;
 }
 

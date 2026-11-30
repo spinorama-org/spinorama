@@ -13,6 +13,11 @@ struct DirectivityLineStyle {
     stroke_width: f32,
 }
 
+type DirectivitySamples<'a> = (f64, &'a ndarray::Array1<f64>, &'a ndarray::Array1<f64>);
+
+// Match the displayed frequency domain when choosing rows for the Curves list.
+const DIRECTIVITY_SPL_FREQUENCIES: std::ops::RangeInclusive<f64> = 20.0..=20_000.0;
+
 fn directivity_line_style(angle: f64, max_abs_angle: f64) -> DirectivityLineStyle {
     let palette = [
         D3Color::from_hex(0x4cc9f0), // cyan
@@ -33,11 +38,60 @@ fn directivity_line_style(angle: f64, max_abs_angle: f64) -> DirectivityLineStyl
 }
 
 impl SpinoramaApp {
+    fn directivity_spl_curves(&self, plane: &str) -> Option<Vec<DirectivitySamples<'_>>> {
+        let directivity = self.directivity_data.as_ref()?;
+        let curves = if plane == "horizontal" {
+            &directivity.horizontal
+        } else {
+            &directivity.vertical
+        };
+        let mut curves = curves
+            .iter()
+            .map(|curve| (curve.angle, &curve.freq, &curve.spl))
+            .collect::<Vec<_>>();
+        if !curves.iter().any(|(angle, _, _)| angle.abs() < 0.5)
+            && let Some(on_axis) = self.cea2034_curves.get("On Axis")
+        {
+            curves.push((0.0, &on_axis.freq, &on_axis.spl));
+        }
+        curves.sort_by(|(a, _, _), (b, _, _)| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        Some(curves)
+    }
+
+    fn directivity_curve_list(&self, plane: &str, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        let mut curves = self.directivity_spl_curves(plane)?;
+        curves.sort_by(|(a, _, _), (b, _, _)| {
+            a.abs().total_cmp(&b.abs()).then_with(|| b.total_cmp(a))
+        });
+        let curves = curves
+            .into_iter()
+            .filter(|(_, freq, spl)| {
+                freq.iter()
+                    .zip(spl.iter())
+                    .any(|(frequency, _)| DIRECTIVITY_SPL_FREQUENCIES.contains(frequency))
+            })
+            .map(|(angle, _, _)| {
+                let label = if angle.abs() < 0.05 {
+                    "On Axis (0°)".into()
+                } else {
+                    format_directivity_angle(angle)
+                };
+                (directivity_curve_key(plane, angle), label)
+            });
+        Some(self.render_curve_list(
+            curves,
+            &self.hidden_directivity_curves,
+            |app| &mut app.hidden_directivity_curves,
+            cx,
+        ))
+    }
+
     fn render_directivity_plot(&mut self, plane: &str, cx: &mut Context<Self>) -> Div {
         let theme = cx.theme();
         let ds = cx.design();
         let s = self.font_scale();
-        let Some(ref directivity) = self.directivity_data else {
+        let display = self.speaker_display();
+        let Some(display_curves) = self.directivity_spl_curves(plane) else {
             return div().flex().items_center().justify_center().h_full().child(
                 div()
                     .text_size(px(ds.typography.base_size * s))
@@ -45,26 +99,6 @@ impl SpinoramaApp {
                     .child("No directivity data available for this speaker."),
             );
         };
-
-        let curves = if plane == "horizontal" {
-            &directivity.horizontal
-        } else {
-            &directivity.vertical
-        };
-
-        let mut display_curves = curves
-            .iter()
-            .map(|curve| (curve.angle, &curve.freq, &curve.spl))
-            .collect::<Vec<_>>();
-        let has_on_axis = display_curves
-            .iter()
-            .any(|(angle, _, _)| angle.abs() < 0.5);
-        if !has_on_axis && let Some(on_axis) = self.cea2034_curves.get("On Axis") {
-            display_curves.push((0.0, &on_axis.freq, &on_axis.spl));
-        }
-        display_curves.sort_by(|(a, _, _), (b, _, _)| {
-            a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal)
-        });
 
         if display_curves.is_empty() {
             return div().flex().items_center().justify_center().h_full().child(
@@ -75,8 +109,14 @@ impl SpinoramaApp {
             );
         }
 
-        let chart_width = self.content_width;
-        let chart_height = (chart_width * 0.5).min(self.content_height * 0.6);
+        let unmeasured = if self.chart_only {
+            &[][..]
+        } else {
+            &self.directivity_unmeasured[usize::from(plane != "horizontal")]
+        };
+        let panel = self.frequency_panel(0.5, 0.6, &ds);
+        let chart_width = panel.legend.plot_width;
+        let chart_height = panel.height;
 
         // Generate colors for different angles and build PlotCurve list
         let max_abs_angle = display_curves
@@ -92,12 +132,12 @@ impl SpinoramaApp {
             let smoothed = crate::types::smooth_octaves_xy(
                 freq.as_slice().unwrap_or(&[]),
                 spl.as_slice().unwrap_or(&[]),
-                self.graph_options.smooth.octaves(),
+                display.smooth.octaves(),
             );
             let points: Vec<LinePoint> = freq
                 .iter()
                 .zip(smoothed.iter())
-                .filter(|&(&f, _)| (20.0..=20000.0).contains(&f))
+                .filter(|(frequency, _)| DIRECTIVITY_SPL_FREQUENCIES.contains(frequency))
                 .map(|(&f, &spl)| LinePoint::new(f, spl))
                 .collect();
 
@@ -114,7 +154,8 @@ impl SpinoramaApp {
             });
             if !self.hidden_directivity_curves.contains(&key) {
                 let mut plot_curve =
-                    PlotCurve::new(points, style.color).stroke_width(style.stroke_width);
+                    PlotCurve::new(points, style.color)
+                        .stroke_width(style.stroke_width * display.line_width.scale());
                 if style.dashed {
                     plot_curve = plot_curve.dash_array(StrokeDashArray::Dashed);
                 }
@@ -131,19 +172,27 @@ impl SpinoramaApp {
         });
         let plot_curves: Vec<PlotCurve> = visible_curves
             .into_iter()
-            .map(|(_, curve)| curve)
+            .map(|(angle, curve)| curve.name(if angle.abs() < 0.05 { "On Axis".into() } else { format!("{angle:.0}°") }))
             .collect();
+        let direction = if plane == "horizontal" { "Horizontal" } else { "Vertical" };
+        let speaker = self.selected_speaker.as_deref().unwrap_or("Unknown");
+        let title = format!("{direction} SPL - {speaker}");
+        let header = self.frequency_header(&panel, title, None, false, cx);
+        if self.frequency_values_open() {
+            return self.render_frequency_values(header, plot_curves.iter(), cx);
+        }
 
         // Create the chart (`splrange` as in the CEA2034 view).
         let mut spl_domain = self.freq_spl_zoom.y_domain();
-        if !self.freq_spl_zoom.is_zoomed()
-            && let Some(span) = self.graph_options.spl_range.span_db()
+        if spl_domain == self.freq_spl_zoom.original_y_domain()
+            && let Some(span) = display.spl_range.span_db()
         {
             spl_domain = (spl_domain.1 - span, spl_domain.1);
         }
         let chart = render_freq_spl_plot(
             plot_curves,
             &[],
+            unmeasured,
             self.freq_spl_zoom.x_domain(),
             spl_domain,
             None, // No dense grid override for directivity plots
@@ -154,50 +203,20 @@ impl SpinoramaApp {
                 .current_selection()
                 .map(|sel| BrushOverlay { selection: sel }),
             &theme,
-            self.graph_options.grid,
+            display.grid,
+            self.freq_spl_text_scale(chart_width),
+            !self.chart_only,
+            self.compact_frequency_plot(),
+            self.speaker_frequency_cursor(),
         );
 
         // Wrap with interactive handlers
-        let interactive_chart = self.wrap_freq_spl_chart_interactive(
-            chart,
-            ChartId::FreqSpl,
-            chart_width,
-            chart_height,
-            cx,
-        );
+        let interactive_chart = self.wrap_frequency_chart(chart, cx);
 
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(ds.spacing.section_gap * 1.5))
-            .child(
-                div()
-                    .text_size(px(ds.typography.large_size * s))
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(theme.text_primary)
-                    .child(format!(
-                        "{} SPL - {}",
-                        if plane == "horizontal" {
-                            "Horizontal"
-                        } else {
-                            "Vertical"
-                        },
-                        self.selected_speaker.as_deref().unwrap_or("Unknown")
-                    )),
-            )
-            .child(interactive_chart)
-            // Zoom status indicator
-            .when(self.freq_spl_zoom.is_zoomed(), |el| {
-                el.child(
-                    div()
-                        .text_size(px(ds.typography.small_size * s))
-                        .text_color(theme.text_secondary)
-                        .child("Zoomed (double-click to reset)"),
-                )
-            })
-            .when(self.graph_options.legend, |el| {
-                el.child(self.render_directivity_legend(&legend_items, &ds, &theme, cx))
-            })
+        let legend = display.legend.then(|| {
+            self.render_directivity_legend(&legend_items, &ds, &theme, cx)
+        });
+        self.finish_frequency_panel(panel, header, interactive_chart, legend, &theme, &ds)
     }
 
     fn render_directivity_legend(

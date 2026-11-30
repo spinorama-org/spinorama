@@ -1,0 +1,1934 @@
+use super::SpinoramaApp;
+use super::headphones::HeadphoneList;
+use super::text_input::{with_software_keyboard, with_software_keyboard_search};
+use crate::eq::EqKind;
+use crate::speaker_search::SpeakerSearch;
+use crate::types::{LoadState, PlotSection};
+use gpui::prelude::*;
+use gpui::{
+    AccessibleAction, AnyElement, App, Bounds, Context, Div, Edges, ElementId, FontWeight, Image,
+    ObjectFit, Pixels, Point, Role, ScrollStrategy, Stateful, UniformListDecoration,
+    UniformListScrollHandle, WeakEntity, Window, div, img, px, uniform_list,
+};
+use gpui_design::DesignExt;
+use gpui_ui_kit::theme::ThemeExt;
+use gpui_ui_kit::{
+    Button, ButtonSize, ButtonVariant, Input, Pagination, SearchBar, Spinner, SpinnerSize,
+};
+use std::collections::HashMap;
+use std::ops::Range;
+use std::rc::Rc;
+use std::sync::Arc;
+
+// Keep the navigation row tall enough for its touch controls.
+pub(super) const TOOLBAR_HEIGHT: f32 = 52.0;
+
+pub(super) fn product_result_row(
+    id: &'static str,
+    index: usize,
+    title: String,
+    details: String,
+    cx: &App,
+    open: impl Fn(&mut Window, &mut App) + Clone + 'static,
+) -> Div {
+    let theme = cx.theme();
+    let click = open.clone();
+    let accessible = open.clone();
+    div().h(px(TOOLBAR_HEIGHT + 16.0)).pb_1().child(
+        div()
+            .id((id, index))
+            .debug_selector(move || format!("{id}-{index}"))
+            .role(Role::Button)
+            .aria_label(format!("{title}. {details}"))
+            .tab_index(0)
+            .size_full()
+            .flex()
+            .flex_col()
+            .justify_center()
+            .gap_1()
+            .px_3()
+            .rounded_md()
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.surface)
+            .cursor_pointer()
+            .hover(|el| el.bg(theme.surface_hover))
+            .focus(|el| el.border_color(theme.focus_ring))
+            .on_click(move |_, window, cx| click(window, cx))
+            .on_a11y_action(AccessibleAction::Click, move |_, window, cx| {
+                accessible(window, cx)
+            })
+            .on_key_down(move |event, window, cx| {
+                if matches!(event.keystroke.key.as_str(), "enter" | "space" | " ") {
+                    open(window, cx);
+                    cx.stop_propagation();
+                }
+            })
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .truncate()
+                    .child(title),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .truncate()
+                    .text_color(theme.text_secondary)
+                    .child(details),
+            ),
+    )
+}
+
+// Leave room for the page's two-column layouts and the full sidebar labels.
+pub(super) const SIDEBAR_WIDTH: f32 = 196.0;
+pub(super) const SIDEBAR_MIN_WIDTH: f32 = 1120.0;
+pub(super) const SIDEBAR_MIN_HEIGHT: f32 = 480.0;
+
+pub(super) fn dismiss_text_input(window: &mut Window, cx: &mut App) {
+    window.blur(cx);
+    #[cfg(target_os = "android")]
+    gpui_android::hide_keyboard();
+    #[cfg(target_os = "ios")]
+    gpui_ios::hide_keyboard();
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    window.dismiss_virtual_keyboard();
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Page {
+    Browse,
+    SpeakerFilters(SpeakerList),
+    Speaker,
+    SpeakerInfo,
+    GraphGallery,
+    Plot,
+    Compare,
+    Similar,
+    Explore,
+    Ranking,
+    RankingMeasurements,
+    Statistics,
+    EqLibrary,
+    EqPreset,
+    HeadphoneBrowse,
+    HeadphoneRanking,
+    HeadphoneFilters(HeadphoneList),
+    HeadphoneDetail,
+    HeadphonePlot,
+    Settings,
+    Help,
+    OpenLink,
+}
+
+#[derive(Clone, Copy)]
+enum Destination {
+    Page(Page),
+    Pareto,
+    Equalizer(EqKind),
+}
+
+#[derive(Clone, Copy)]
+struct NavigationItem {
+    id: &'static str,
+    text: crate::strings::Text,
+    destination: Destination,
+}
+
+impl NavigationItem {
+    const fn page(id: &'static str, text: crate::strings::Text, page: Page) -> Self {
+        Self {
+            id,
+            text,
+            destination: Destination::Page(page),
+        }
+    }
+}
+
+const BROWSE: NavigationItem =
+    NavigationItem::page("sidebar-browse", crate::strings::Text::Browse, Page::Browse);
+const COMPARE: NavigationItem =
+    NavigationItem::page("open-compare", crate::strings::Text::Compare, Page::Compare);
+const EXPLORE: NavigationItem =
+    NavigationItem::page("open-explore", crate::strings::Text::Explore, Page::Explore);
+const SETTINGS: NavigationItem = NavigationItem::page(
+    "open-settings",
+    crate::strings::Text::Settings,
+    Page::Settings,
+);
+const SIMILAR: NavigationItem = NavigationItem::page(
+    "explore-similar",
+    crate::strings::Text::SimilarSpeakers,
+    Page::Similar,
+);
+const RANKING: NavigationItem = NavigationItem::page(
+    "explore-ranking",
+    crate::strings::Text::SpeakerRanking,
+    Page::Ranking,
+);
+const STATISTICS: NavigationItem = NavigationItem::page(
+    "explore-statistics",
+    crate::strings::Text::Statistics,
+    Page::Statistics,
+);
+const PARETO: NavigationItem = NavigationItem {
+    id: "explore-pareto",
+    text: crate::strings::Text::ParetoValueChart,
+    destination: Destination::Pareto,
+};
+const SPEAKER_EQ: NavigationItem = NavigationItem {
+    id: "explore-speaker-eq",
+    text: crate::strings::Text::SpeakerEq,
+    destination: Destination::Equalizer(EqKind::Speaker),
+};
+const HEADPHONES: NavigationItem = NavigationItem::page(
+    "explore-headphones",
+    crate::strings::Text::HeadphoneCatalog,
+    Page::HeadphoneBrowse,
+);
+const HEADPHONE_RANKING: NavigationItem = NavigationItem::page(
+    "explore-headphone-ranking",
+    crate::strings::Text::HeadphoneRanking,
+    Page::HeadphoneRanking,
+);
+const HEADPHONE_EQ: NavigationItem = NavigationItem {
+    id: "explore-headphone-eq",
+    text: crate::strings::Text::HeadphoneEq,
+    destination: Destination::Equalizer(EqKind::Headphone),
+};
+const HELP: NavigationItem = NavigationItem::page(
+    "explore-help",
+    crate::strings::Text::HelpAndLinks,
+    Page::Help,
+);
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum SpeakerList {
+    Browse,
+    Ranking,
+    Equalizer,
+}
+
+impl SpeakerList {
+    pub(super) fn page(self) -> Page {
+        match self {
+            Self::Browse => Page::Browse,
+            Self::Ranking => Page::Ranking,
+            Self::Equalizer => Page::EqLibrary,
+        }
+    }
+
+    pub(super) fn state(self, app: &SpinoramaApp) -> &SpeakerListState {
+        match self {
+            Self::Browse => &app.browse,
+            Self::Ranking => &app.analysis.ranking,
+            Self::Equalizer => &app.eq.speakers,
+        }
+    }
+
+    pub(super) fn state_mut(self, app: &mut SpinoramaApp) -> &mut SpeakerListState {
+        match self {
+            Self::Browse => &mut app.browse,
+            Self::Ranking => &mut app.analysis.ranking,
+            Self::Equalizer => &mut app.eq.speakers,
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct SpeakerListState {
+    pub(super) query: String,
+    pub(super) scroll: UniformListScrollHandle,
+    pub(super) search: SpeakerSearch,
+    pub(super) range_index: usize,
+    /// Current gallery page, 1-based (0 is treated as 1).
+    pub(super) page: usize,
+    /// Product pictures for the Browse gallery (unused by other lists).
+    pub(super) pictures: BrowsePictures,
+}
+
+/// Speakers per gallery page, matching the website home page.
+pub(super) const BROWSE_PAGE_SIZE: usize = 21;
+
+/// One product picture in the Browse gallery.
+#[derive(Clone)]
+enum BrowsePicture {
+    Loading,
+    Ready(Arc<Image>),
+    Unavailable,
+}
+
+/// Bounded picture cache for the Browse gallery: only visible cards
+/// load, at most a few at a time (mirrors the graph gallery).
+#[derive(Default)]
+pub(super) struct BrowsePictures {
+    visible: Vec<String>,
+    loaded: Rc<HashMap<String, BrowsePicture>>,
+    in_flight: usize,
+}
+
+struct VisibleBrowseCards {
+    app: WeakEntity<SpinoramaApp>,
+    names: Rc<[String]>,
+    columns: usize,
+}
+
+impl UniformListDecoration for VisibleBrowseCards {
+    fn compute(
+        &self,
+        rows: Range<usize>,
+        _: Bounds<Pixels>,
+        _: Point<Pixels>,
+        _: Pixels,
+        _: usize,
+        _: &mut Window,
+        cx: &mut App,
+    ) -> AnyElement {
+        let start = (rows.start * self.columns).min(self.names.len());
+        let end = (rows.end * self.columns).min(self.names.len());
+        let names = self.names[start..end].to_vec();
+        let app = self.app.clone();
+        cx.defer(move |cx| {
+            let _ = app.update(cx, |app, cx| app.update_browse_visibility(names, cx));
+        });
+        div().size_0().into_any_element()
+    }
+}
+
+/// Website product picture (`pictures/<Brand Model>.webp`).
+fn speaker_picture_url(name: &str) -> String {
+    let sanitized: String = name
+        .chars()
+        .map(|ch| {
+            if matches!(ch, '|' | ':' | '<' | '>' | '"' | '\\' | '/' | '?' | '*') {
+                '_'
+            } else {
+                ch
+            }
+        })
+        .collect();
+    format!(
+        "{}pictures/{}.webp",
+        crate::catalog::SITE,
+        urlencoding::encode(&sanitized)
+    )
+}
+
+impl SpeakerListState {
+    pub(super) fn reset_scroll(&mut self) {
+        self.page = 1;
+        self.scroll.scroll_to_item_strict(0, ScrollStrategy::Top);
+    }
+
+    pub(super) fn restore(&mut self, params: &crate::links::Params) {
+        self.query = crate::links::value(params, "search").to_owned();
+        self.search = crate::links::speaker_search(params);
+        self.range_index = self
+            .search
+            .ranges
+            .iter()
+            .position(|range| range.iter().any(|bound| !bound.trim().is_empty()))
+            .unwrap_or_default();
+        self.reset_scroll();
+    }
+}
+
+#[derive(Clone)]
+struct BrowseRow {
+    name: String,
+    brand: String,
+    model: String,
+    /// Preformatted metric lines mirroring the website speaker card.
+    metrics: Vec<String>,
+    details: Option<String>,
+}
+
+pub(super) fn matching_speakers<'a>(
+    speakers: impl IntoIterator<Item = &'a str>,
+    query: &str,
+) -> Vec<String> {
+    let query = query.to_lowercase();
+    let words: Vec<_> = query.split_whitespace().collect();
+    speakers
+        .into_iter()
+        .filter(|speaker| {
+            if words.is_empty() {
+                return true;
+            }
+            let name = speaker.to_lowercase();
+            words.iter().all(|word| name.contains(word))
+        })
+        .map(str::to_owned)
+        .collect()
+}
+
+impl SpinoramaApp {
+    fn open_destination(
+        &mut self,
+        destination: Destination,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if matches!(destination, Destination::Page(page) if page == self.page)
+            || matches!(destination, Destination::Equalizer(kind) if self.page == Page::EqLibrary && kind == self.eq.kind)
+        {
+            return;
+        }
+        dismiss_text_input(window, cx);
+        self.close_analysis_select();
+        self.close_comparison_picker();
+        self.options_menu_open = None;
+        self.display_open = false;
+        if self.page == Page::OpenLink {
+            self.links.status = None;
+        }
+        match destination {
+            Destination::Page(Page::Help) => self.open_help(cx),
+            Destination::Page(page @ (Page::HeadphoneBrowse | Page::HeadphoneRanking)) => {
+                self.open_headphones(page, cx)
+            }
+            Destination::Page(
+                page @ (Page::Compare | Page::Similar | Page::Ranking | Page::Statistics),
+            ) => self.open_explore(page, cx),
+            Destination::Page(page) => {
+                self.page = page;
+                cx.notify();
+            }
+            Destination::Pareto => {
+                self.analysis.open_pareto();
+                self.open_explore(Page::Statistics, cx);
+            }
+            Destination::Equalizer(kind) => self.open_eq(kind, None, cx),
+        }
+    }
+
+    fn navigation_selected(&self, destination: Destination) -> bool {
+        let section = match self.page {
+            Page::Speaker | Page::SpeakerInfo => self.speaker_back,
+            Page::SpeakerFilters(list) => list.page(),
+            Page::HeadphoneFilters(list) => list.page(),
+            Page::HeadphoneDetail => self.headphones.back,
+            page => page,
+        };
+        let section = if section == Page::RankingMeasurements {
+            Page::Ranking
+        } else {
+            section
+        };
+        match destination {
+            Destination::Page(page) => section == page,
+            Destination::Equalizer(kind) => {
+                matches!(section, Page::EqLibrary | Page::EqPreset) && self.eq.kind == kind
+            }
+            Destination::Pareto => false,
+        }
+    }
+
+    fn navigation_item(
+        &self,
+        item: NavigationItem,
+        variant: ButtonVariant,
+        fill: bool,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let active = self.navigation_selected(item.destination);
+        let mut button = Button::new(item.id, self.tr(item.text))
+            .variant(if active {
+                ButtonVariant::Primary
+            } else {
+                variant
+            })
+            .selected(active)
+            .full_width(fill);
+        if !fill && self.content_width < 310.0 {
+            button = button.size(ButtonSize::Sm);
+        }
+        Self::plot_control_action(
+            item.id,
+            button,
+            self.tr(item.text),
+            cx,
+            move |app, window, cx| app.open_destination(item.destination, window, cx),
+        )
+        .aria_selected(active)
+    }
+
+    fn sidebar_item(&self, item: NavigationItem, cx: &mut Context<Self>) -> Stateful<Div> {
+        let theme = cx.theme();
+        let active = self.navigation_selected(item.destination);
+        let activate = Rc::new(cx.listener(move |app, _: &(), window, cx| {
+            app.open_destination(item.destination, window, cx);
+        }));
+        let click = activate.clone();
+        let accessible = activate.clone();
+        div()
+            .id(item.id)
+            .debug_selector(move || item.id.into())
+            .role(Role::Button)
+            .aria_label(self.tr(item.text))
+            .aria_selected(active)
+            .tab_index(0)
+            .flex()
+            .items_center()
+            .min_h(px(36.0))
+            .px_2()
+            .text_sm()
+            .rounded_md()
+            .border_1()
+            .border_color(theme.surface)
+            .cursor_pointer()
+            .hover(|el| el.bg(theme.surface_hover))
+            .focus(|el| el.border_color(theme.focus_ring))
+            .when(active, |el| {
+                el.bg(theme.accent_muted).font_weight(FontWeight::SEMIBOLD)
+            })
+            .on_click(move |_, window, cx| click(&(), window, cx))
+            .on_a11y_action(AccessibleAction::Click, move |_, window, cx| {
+                accessible(&(), window, cx)
+            })
+            .on_key_down(move |event, window, cx| {
+                if matches!(event.keystroke.key.as_str(), "enter" | "space" | " ") {
+                    activate(&(), window, cx);
+                    cx.stop_propagation();
+                }
+            })
+            .child(self.tr(item.text))
+    }
+
+    pub(super) fn render_explore_menu(&mut self, cx: &mut Context<Self>) -> Div {
+        let design = cx.design();
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(self.render_navigation(cx))
+            .child(
+                div()
+                    .id("explore-menu")
+                    .overflow_y_scroll()
+                    .p(px(design.spacing.card_padding))
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .children(
+                        [
+                            SIMILAR,
+                            RANKING,
+                            STATISTICS,
+                            PARETO,
+                            SPEAKER_EQ,
+                            HEADPHONES,
+                            HEADPHONE_RANKING,
+                            HEADPHONE_EQ,
+                            HELP,
+                        ]
+                        .map(|item| self.navigation_item(item, ButtonVariant::Secondary, true, cx)),
+                    ),
+            )
+    }
+
+    pub(super) fn render_window_frame(
+        &mut self,
+        body: impl IntoElement,
+        insets: Edges<Pixels>,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let theme = cx.theme();
+        div()
+            .id("app-frame")
+            .size_full()
+            .flex()
+            .relative()
+            .bg(theme.background)
+            .text_color(theme.text_primary)
+            .pt(insets.top)
+            .pb(insets.bottom)
+            .pl(insets.left)
+            .pr(insets.right)
+            .when(self.sidebar_visible, |el| el.child(self.render_sidebar(cx)))
+            .child(div().flex_1().min_w_0().min_h_0().child(body))
+    }
+
+    fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let group = |label, items: &[NavigationItem], cx: &mut Context<Self>| {
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(
+                    div()
+                        .px_2()
+                        .text_sm()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.text_secondary)
+                        .child(label),
+                )
+                .children(items.iter().map(|&item| self.sidebar_item(item, cx)))
+        };
+        div()
+            .id("desktop-sidebar")
+            .debug_selector(|| "desktop-sidebar".into())
+            .role(Role::Navigation)
+            .aria_label("Spinorama navigation")
+            .w(px(SIDEBAR_WIDTH))
+            .flex_none()
+            .h_full()
+            .overflow_y_scroll()
+            .border_r_1()
+            .border_color(theme.border)
+            .bg(theme.surface)
+            .p_2()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                div()
+                    .px_2()
+                    .py_2()
+                    .font_weight(FontWeight::BOLD)
+                    .child("Spinorama"),
+            )
+            .child(group(
+                self.tr(crate::strings::Text::Speakers),
+                &[BROWSE, COMPARE, SIMILAR, RANKING, SPEAKER_EQ],
+                cx,
+            ))
+            .child(group(
+                self.tr(crate::strings::Text::Analysis),
+                &[STATISTICS, PARETO],
+                cx,
+            ))
+            .child(
+                div()
+                    .border_t_1()
+                    .border_color(theme.border)
+                    .pt_3()
+                    .child(group(
+                        self.tr(crate::strings::Text::Headphones),
+                        &[HEADPHONES, HEADPHONE_RANKING, HEADPHONE_EQ],
+                        cx,
+                    )),
+            )
+            .child(
+                div()
+                    .border_t_1()
+                    .border_color(theme.border)
+                    .pt_2()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .children([SETTINGS, HELP].map(|item| self.sidebar_item(item, cx))),
+            )
+    }
+
+    fn open_speaker(&mut self, name: String, cx: &mut Context<Self>) {
+        if self
+            .catalog
+            .as_ref()
+            .is_some_and(|catalog| catalog.default_measurement(&name).is_some())
+        {
+            self.open_catalog_speaker(&name, cx);
+            return;
+        }
+        self.page = Page::Speaker;
+        self.speaker_back = Page::Browse;
+        if self.selected_speaker.as_ref() != Some(&name)
+            || matches!(
+                self.versions_load_state,
+                LoadState::Idle | LoadState::Error(_)
+            )
+        {
+            self.select_speaker(name, cx);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn browse_matches(&self, query: &str) -> Vec<String> {
+        if let Some(catalog) = &self.catalog {
+            matching_speakers(catalog.names(), query)
+        } else {
+            matching_speakers(self.speakers.iter().map(String::as_str), query)
+        }
+    }
+
+    fn browse_rows(&self, query: &str) -> Result<Vec<BrowseRow>, String> {
+        use crate::catalog::Metric;
+        if let Some(catalog) = &self.catalog {
+            return Ok(self
+                .browse
+                .search
+                .search(catalog, query)?
+                .into_iter()
+                .map(|row| {
+                    // Metric lines mirroring the website speaker card
+                    // (`speaker_card.html`).
+                    let mut metrics = Vec::new();
+                    metrics.push(
+                        row.value(Metric::Price).map_or_else(
+                            || "Price: ?".into(),
+                            |price| format!("Price: ${price:.0}"),
+                        ),
+                    );
+                    let score = if row.score_is_meaningful() {
+                        row.value(Metric::Score)
+                    } else {
+                        None
+                    };
+                    metrics.push(format!(
+                        "Tonality: {}",
+                        score.map_or_else(|| "***".into(), |score| format!("{score:.1}"))
+                    ));
+                    metrics.push(format!(
+                        "Bass extension: {} Hz",
+                        row.value(Metric::Lfx)
+                            .map_or_else(|| "***".into(), |lfx| format!("{lfx:.0}"))
+                    ));
+                    metrics.push(format!(
+                        "Flatness: ±{:.1} dB",
+                        row.value(Metric::Flatness).unwrap_or(0.0)
+                    ));
+                    metrics.push(if row.power == "active" {
+                        "Active".into()
+                    } else {
+                        row.search_range_value(Metric::Sensitivity).map_or_else(
+                            || "Sensitivity: ? dB".into(),
+                            |value| format!("Sensitivity: {value:.0} dB"),
+                        )
+                    });
+                    metrics.push(row.spl_label().unwrap_or_else(|| "SPL ? dB".into()));
+                    let mut detail = Vec::new();
+                    if !row.shape.is_empty() {
+                        detail.push(crate::speaker_search::category_label(row.shape).to_owned());
+                    }
+                    if let Some(price) = row.value(Metric::Price) {
+                        detail.push(format!("${price:.0} each"));
+                    }
+                    if let Some(score) = score {
+                        detail.push(format!("Score {score:.1}"));
+                    }
+                    BrowseRow {
+                        name: row.name.to_owned(),
+                        brand: row.brand.to_owned(),
+                        model: row.model().unwrap_or_default().to_owned(),
+                        metrics,
+                        details: (!detail.is_empty()).then(|| detail.join(" · ")),
+                    }
+                })
+                .collect());
+        }
+        Ok(self
+            .browse_matches(query)
+            .into_iter()
+            .map(|name| {
+                let (brand, model) = match name.split_once(' ') {
+                    Some((brand, model)) => (brand.to_owned(), model.to_owned()),
+                    None => (name.clone(), String::new()),
+                };
+                BrowseRow {
+                    name,
+                    brand,
+                    model,
+                    metrics: Vec::new(),
+                    details: None,
+                }
+            })
+            .collect())
+    }
+
+    fn update_browse_visibility(&mut self, names: Vec<String>, cx: &mut Context<Self>) {
+        if self.page != Page::Browse || self.browse.pictures.visible == names {
+            return;
+        }
+        self.browse.pictures.visible = names;
+        Rc::make_mut(&mut self.browse.pictures.loaded).retain(|name, picture| {
+            matches!(picture, BrowsePicture::Loading) || self.browse.pictures.visible.contains(name)
+        });
+        self.load_visible_browse_pictures(cx);
+    }
+
+    fn load_visible_browse_pictures(&mut self, cx: &mut Context<Self>) {
+        const MAX_IN_FLIGHT: usize = 4;
+        while self.browse.pictures.in_flight < MAX_IN_FLIGHT {
+            let Some(name) = self
+                .browse
+                .pictures
+                .visible
+                .iter()
+                .find(|name| !self.browse.pictures.loaded.contains_key(*name))
+                .cloned()
+            else {
+                break;
+            };
+            Rc::make_mut(&mut self.browse.pictures.loaded)
+                .insert(name.clone(), BrowsePicture::Loading);
+            self.browse.pictures.in_flight += 1;
+            let assets = self.public_assets();
+            let url = speaker_picture_url(&name);
+            let task = self.data_task(
+                async move { assets.picture(url).await.map(|picture| picture.value) },
+                cx,
+            );
+            cx.spawn(async move |app: WeakEntity<Self>, cx| {
+                let picture = match task.await {
+                    Ok(image) => BrowsePicture::Ready(image),
+                    Err(_) => BrowsePicture::Unavailable,
+                };
+                let _ = app.update(cx, |app, cx| {
+                    app.browse.pictures.in_flight -= 1;
+                    let store = Rc::make_mut(&mut app.browse.pictures.loaded);
+                    if app.browse.pictures.visible.contains(&name) {
+                        store.insert(name, picture);
+                        cx.notify();
+                    } else {
+                        store.remove(&name);
+                    }
+                    if app.page == Page::Browse {
+                        app.load_visible_browse_pictures(cx);
+                    }
+                });
+            })
+            .detach();
+        }
+    }
+
+    pub(super) fn render_browse(&mut self, _window: &Window, cx: &mut Context<Self>) -> Div {
+        let theme = cx.theme();
+        let design = cx.design();
+        let search_app = cx.entity().downgrade();
+        let submit_app = search_app.clone();
+        let (rows, filter_error) = match self.browse_rows(&self.browse.query) {
+            Ok(rows) => (rows, None),
+            Err(error) => (Vec::new(), Some(error)),
+        };
+        let count = rows.len();
+        let have_catalog = self.catalog.is_some();
+        let filter_count = self.browse.search.active_filters();
+        let state = if self.catalog_load == LoadState::Idle
+            || (self.catalog.is_none() && self.speakers_load_state == LoadState::Loaded)
+        {
+            &self.speakers_load_state
+        } else {
+            &self.catalog_load
+        };
+        let status = filter_error.unwrap_or_else(|| match state {
+            LoadState::Idle => "Speaker catalog is unavailable.".into(),
+            LoadState::Loading => "Loading speakers…".into(),
+            LoadState::Error(error) => format!("Could not load speakers. {error}"),
+            LoadState::Loaded if rows.is_empty() => "No speakers match your search.".into(),
+            LoadState::Loaded if count == 1 => "1 speaker".into(),
+            LoadState::Loaded => format!("{count} speakers"),
+        });
+        let loading = *state == LoadState::Loading;
+        let retry = self.online_requests
+            && !self.catalog_refreshing
+            && matches!(state, LoadState::Error(_));
+
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        self.report_browse_startup_frame(_window, count);
+
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .when(!self.sidebar_visible, |el| {
+                el.child(self.render_navigation(cx))
+            })
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .p(px(design.spacing.card_padding))
+                    .gap(px(design.spacing.control_gap))
+                    // Like the website home page: search first, then
+                    // the speaker gallery (no banner/title block).
+                    .child(with_software_keyboard_search(
+                        SearchBar::new("browse-search")
+                            .value(self.browse.query.clone())
+                            .aria_label(self.tr(crate::strings::Text::SearchSpeakers))
+                            .placeholder(self.tr(crate::strings::Text::SearchByBrandOrModel))
+                            .on_change(move |value, _, cx| {
+                                let _ = search_app.update(cx, |app, cx| {
+                                    app.browse.query = value.to_owned();
+                                    app.browse.reset_scroll();
+                                    cx.notify();
+                                });
+                            })
+                            .on_submit(move |value, _, cx| {
+                                let _ = submit_app.update(cx, |app, cx| {
+                                    if let Ok(matches) = app.browse_rows(value)
+                                        && let [speaker] = matches.as_slice()
+                                    {
+                                        app.open_speaker(speaker.name.clone(), cx);
+                                    }
+                                });
+                            }),
+                    ))
+                    .when(have_catalog, |el| {
+                        el.child(
+                            div()
+                                .flex()
+                                .gap_2()
+                                .flex_wrap()
+                                .child(
+                                    div()
+                                        .id("browse-filters-area")
+                                        .debug_selector(|| "browse-filters".into())
+                                        .child(
+                                            Button::new(
+                                                "browse-filters",
+                                                if filter_count == 0 {
+                                                    self.tr(crate::strings::Text::FiltersAndSort).into()
+                                                } else {
+                                                    format!(
+                                                        "{} ({filter_count})",
+                                                        self.tr(crate::strings::Text::FiltersAndSort)
+                                                    )
+                                                },
+                                            )
+                                            .on_click_event(cx.listener(|app, _, _, cx| {
+                                                app.close_analysis_select();
+                                                app.page =
+                                                    Page::SpeakerFilters(SpeakerList::Browse);
+                                                cx.notify();
+                                            })),
+                                        ),
+                                )
+                                .when(count == 0 && filter_count > 0, |el| {
+                                    el.child(
+                                        Button::new("browse-clear-filters", "Clear filters")
+                                            .on_click_event(cx.listener(|app, _, _, cx| {
+                                                app.clear_speaker_filters(SpeakerList::Browse, cx)
+                                            })),
+                                    )
+                                }),
+                        )
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(px(design.spacing.control_gap))
+                            .text_color(theme.text_secondary)
+                            .when(loading, |el| el.child(Spinner::new().size(SpinnerSize::Sm)))
+                            .child(status)
+                            .when(retry, |el| {
+                                el.child(Self::catalog_refresh_button("browse-retry", "Retry", cx))
+                            }),
+                    )
+                    .when(have_catalog, |el| {
+                        el.children(self.catalog_notice(
+                            self.catalog_freshness,
+                            "speaker catalog",
+                            cx,
+                        ))
+                    })
+                    .when(count > 0, |el| {
+                        // Card gallery like the website home page:
+                        // product picture, brand/model, then the web
+                        // card metrics. Uniform rows of fitted columns
+                        // keep 1000+ speakers virtualised.
+                        let app = cx.entity().downgrade();
+                        let selected = self.selected_speaker.clone();
+                        let gap = design.spacing.control_gap;
+                        let available =
+                            (self.content_width - 2.0 * design.spacing.card_padding).max(160.0);
+                        let min_card = if self.sidebar_visible { 208.0 } else { 164.0 };
+                        let columns =
+                            (((available + gap) / (min_card + gap)).floor() as usize).clamp(1, 6);
+                        let card_w = (available - gap * (columns - 1) as f32) / columns as f32;
+                        let picture_h = (card_w * 1.5).min(400.0);
+                        let row_h = picture_h + 176.0 + gap;
+                        // Paginated like the website: 21 speakers per page.
+                        let total_pages = count.div_ceil(BROWSE_PAGE_SIZE).max(1);
+                        let page = self.browse.page.clamp(1, total_pages);
+                        let index_offset = (page - 1) * BROWSE_PAGE_SIZE;
+                        let page_end = (index_offset + BROWSE_PAGE_SIZE).min(count);
+                        let rows: Rc<[BrowseRow]> = rows[index_offset..page_end].to_vec().into();
+                        let grid_rows = rows.len().div_ceil(columns);
+                        let names: Rc<[String]> =
+                            rows.iter().map(|row| row.name.clone()).collect();
+                        let pictures = self.browse.pictures.loaded.clone();
+                        let visible = VisibleBrowseCards {
+                            app: app.clone(),
+                            names,
+                            columns,
+                        };
+                        el.child(
+                            uniform_list("browse-results", grid_rows, move |range, _, _app_context| {
+                                range
+                                    .map(|grid_row| {
+                                        let first = grid_row * columns;
+                                        div()
+                                            .h(px(row_h))
+                                            .flex()
+                                            .gap(px(gap))
+                                            .pb(px(gap))
+                                            .children((first..(first + columns).min(rows.len())).map(
+                                                |index| {
+                                                    let row = &rows[index];
+                                                    let index = index + index_offset;
+                                                    let name = row.name.clone();
+                                                    let selected = selected.as_ref() == Some(&name);
+                                                    let app = app.clone();
+                                                    let label = row.details.as_ref().map_or_else(
+                                                        || name.clone(),
+                                                        |details| format!("{name}. {details}"),
+                                                    );
+                                                    let select_name = name.clone();
+                                                    let select = move |cx: &mut App| {
+                                                        let _ = app.update(cx, |app, cx| {
+                                                            app.open_speaker(select_name.clone(), cx)
+                                                        });
+                                                    };
+                                                    let click = select.clone();
+                                                    let accessible = select.clone();
+                                                    let picture = pictures.get(&name);
+                                                    let card = div()
+                                                        .id(ElementId::NamedInteger(
+                                                            "browse-speaker".into(),
+                                                            index as u64,
+                                                        ))
+                                                        .debug_selector(move || {
+                                                            format!("browse-speaker-{index}")
+                                                        })
+                                                        .role(Role::Button)
+                                                        .aria_label(label)
+                                                        .aria_selected(selected)
+                                                        .tab_index(0)
+                                                        .w(px(card_w))
+                                                        .flex_none()
+                                                        .flex()
+                                                        .flex_col()
+                                                        .overflow_hidden()
+                                                        .rounded_md()
+                                                        .border_1()
+                                                        .border_color(theme.border)
+                                                        .bg(theme.surface)
+                                                        .when(selected, |el| el.bg(theme.accent_muted))
+                                                        .cursor_pointer()
+                                                        .hover(|el| el.bg(theme.surface_hover))
+                                                        .focus(|el| {
+                                                            el.border_1().border_color(theme.focus_ring)
+                                                        })
+                                                        .on_click(move |_, _, cx| click(cx))
+                                                        .on_a11y_action(
+                                                            AccessibleAction::Click,
+                                                            move |_, _, cx| accessible(cx),
+                                                        )
+                                                        .on_key_down(move |event, _, cx| {
+                                                            if matches!(
+                                                                event.keystroke.key.as_str(),
+                                                                "enter" | "space" | " "
+                                                            ) {
+                                                                select(cx);
+                                                                cx.stop_propagation();
+                                                            }
+                                                        })
+                                                        .child(
+                                                            div()
+                                                                .w_full()
+                                                                .h(px(picture_h))
+                                                                .flex()
+                                                                .items_center()
+                                                                .justify_center()
+                                                                .bg(theme.surface_hover)
+                                                                .text_color(theme.text_secondary)
+                                                                .when(
+                                                                    matches!(picture, Some(BrowsePicture::Loading)),
+                                                                    |el| {
+                                                                        el.child(
+                                                                            Spinner::new().size(SpinnerSize::Sm),
+                                                                        )
+                                                                    },
+                                                                )
+                                                                .when(
+                                                                    !matches!(
+                                                                        picture,
+                                                                        Some(BrowsePicture::Ready(_))
+                                                                            | Some(BrowsePicture::Loading)
+                                                                    ),
+                                                                    |el| el.child(row.brand.clone()),
+                                                                )
+                                                                .when_some(
+                                                                    match picture {
+                                                                        Some(BrowsePicture::Ready(image)) => {
+                                                                            Some(image.clone())
+                                                                        }
+                                                                        _ => None,
+                                                                    },
+                                                                    |el, image| {
+                                                                        el.child(
+                                                                            img(image)
+                                                                                .size_full()
+                                                                                .object_fit(ObjectFit::Cover),
+                                                                        )
+                                                                    },
+                                                                ),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .flex()
+                                                                .flex_col()
+                                                                .gap_1()
+                                                                .p_2()
+                                                                .child(
+                                                                    div()
+                                                                        .font_weight(FontWeight::BOLD)
+                                                                        .truncate()
+                                                                        .child(row.brand.clone()),
+                                                                )
+                                                                .child(
+                                                                    div()
+                                                                        .truncate()
+                                                                        .text_color(theme.text_secondary)
+                                                                        .child(row.model.clone()),
+                                                                )
+                                                                .children(row.metrics.iter().map(|line| {
+                                                                    div()
+                                                                        .text_sm()
+                                                                        .truncate()
+                                                                        .child(line.clone())
+                                                                })),
+                                                        );
+                                                    #[cfg(all(
+                                                        target_os = "macos",
+                                                        feature = "capture-bench"
+                                                    ))]
+                                                    let card = card.relative().when(index == 0, |el| {
+                                                        el.children(crate::ui_bench::anchor(
+                                                            crate::ui_bench::Workload::Browse,
+                                                            _app_context,
+                                                        ))
+                                                    });
+                                                    card
+                                                },
+                                            ))
+                                    })
+                                    .collect()
+                            })
+                            .track_scroll(&self.browse.scroll)
+                            .with_decoration(visible)
+                            .flex_1()
+                            .min_h_0(),
+                        )
+                        .when(total_pages > 1, |el| {
+                            let app = cx.entity().clone();
+                            el.child(
+                                div()
+                                    .id("browse-pagination-area")
+                                    .debug_selector(|| "browse-pagination".into())
+                                    .flex()
+                                    .justify_center()
+                                    .child(
+                                        Pagination::new("browse-pagination")
+                                            .page(page)
+                                            .total_pages(total_pages)
+                                            .siblings(1)
+                                            .size(gpui_ui_kit::PaginationSize::Sm)
+                                            .aria_label("Speaker pages")
+                                            .on_change(move |next, _, cx| {
+                                                app.update(cx, |app, cx| {
+                                                    app.browse.page = next;
+                                                    app.browse
+                                                        .scroll
+                                                        .scroll_to_item_strict(0, ScrollStrategy::Top);
+                                                    cx.notify();
+                                                });
+                                            }),
+                                    ),
+                            )
+                        })
+                    }),
+            )
+    }
+
+    pub(super) fn compact_statistics_toolbar(&self) -> bool {
+        self.page == Page::Statistics
+            && self.content_width < 400.0
+            && self.analysis.display_chart().is_some()
+    }
+
+    fn parent_navigation(&self, page: Page) -> (&'static str, Page) {
+        let named = |target| {
+            let label = match target {
+                Page::Browse => "Browse",
+                Page::Compare => "Compare",
+                Page::Explore => "Explore",
+                Page::HeadphoneBrowse => "Headphones",
+                Page::HeadphoneDetail | Page::Speaker => "Details",
+                Page::HeadphoneRanking | Page::Ranking => "Ranking",
+                Page::RankingMeasurements => "Measurements",
+                Page::Settings => "Settings",
+                Page::Similar => "Similar",
+                Page::SpeakerInfo => "Data & EQ",
+                Page::Statistics => "Statistics",
+                _ => "Back",
+            };
+            (label, target)
+        };
+        match page {
+            Page::Plot if self.plot_back == Page::GraphGallery => ("Gallery", Page::GraphGallery),
+            Page::GraphGallery | Page::Plot => ("Details", Page::Speaker),
+            Page::SpeakerInfo => ("Speaker", Page::Speaker),
+            Page::SpeakerFilters(list) => match list {
+                SpeakerList::Browse => ("Browse", Page::Browse),
+                SpeakerList::Ranking => ("Ranking", Page::Ranking),
+                SpeakerList::Equalizer => ("Presets", Page::EqLibrary),
+            },
+            Page::RankingMeasurements => ("Ranking", Page::Ranking),
+            Page::Ranking
+            | Page::Statistics
+            | Page::EqLibrary
+            | Page::HeadphoneBrowse
+            | Page::HeadphoneRanking => ("Explore", Page::Explore),
+            Page::EqPreset => match self.eq.back {
+                Some(target @ (Page::Speaker | Page::SpeakerInfo | Page::HeadphoneDetail)) => {
+                    named(target)
+                }
+                _ => ("Presets", Page::EqLibrary),
+            },
+            Page::HeadphoneDetail => named(self.headphones.back),
+            Page::HeadphoneFilters(list) => match list {
+                HeadphoneList::Browse => ("Headphones", Page::HeadphoneBrowse),
+                HeadphoneList::Ranking => ("Ranking", Page::HeadphoneRanking),
+                HeadphoneList::Equalizer => ("Presets", Page::EqLibrary),
+            },
+            Page::HeadphonePlot => ("Details", Page::HeadphoneDetail),
+            Page::Help => ("Back", self.links.help_back),
+            Page::OpenLink => ("Back", self.links.back),
+            Page::Speaker => named(self.speaker_back),
+            Page::Compare => named(self.compare.back()),
+            Page::Similar => named(self.similar.back),
+            Page::Browse | Page::Explore | Page::Settings => ("Browse", Page::Browse),
+        }
+    }
+
+    pub(super) fn measurement_link_return(&self, origin: Page, detail: Page) -> Page {
+        let mut target = if origin == Page::Help {
+            self.links.help_back
+        } else {
+            origin
+        };
+        let mut page = target;
+        let mut visited = Vec::new();
+        while page != Page::Browse {
+            if visited.contains(&page) {
+                return Page::Browse;
+            }
+            visited.push(page);
+            let (_, parent) = self.parent_navigation(page);
+            let measurement_detail = match page {
+                Page::Speaker | Page::SpeakerInfo | Page::Plot | Page::GraphGallery => {
+                    Some(Page::Speaker)
+                }
+                Page::HeadphoneDetail | Page::HeadphonePlot => Some(Page::HeadphoneDetail),
+                _ => None,
+            };
+            // These pages share the selection replaced by the link.
+            if measurement_detail == Some(detail) {
+                target = parent;
+            }
+            page = parent;
+        }
+        target
+    }
+
+    fn back_destination(&self) -> Option<(&'static str, Page)> {
+        Some(match self.page {
+            Page::Browse => return None,
+            Page::Plot if self.contour_values_open() => ("Plot", Page::Plot),
+            Page::Compare if self.compare.saved_panel => ("Chart", Page::Compare),
+            Page::Compare if self.compare.expanded => ("Compare", Page::Compare),
+            Page::Statistics if self.analysis.statistics_members_open() => {
+                ("Results", Page::Statistics)
+            }
+            Page::Statistics if self.analysis.statistics_results_open() => {
+                ("Chart", Page::Statistics)
+            }
+            Page::Statistics if self.analysis.statistics_expanded => {
+                ("Statistics", Page::Statistics)
+            }
+            page => self.parent_navigation(page),
+        })
+    }
+
+    fn navigate_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((_, target)) = self.back_destination() else {
+            return;
+        };
+        dismiss_text_input(window, cx);
+        self.close_analysis_select();
+        self.close_comparison_picker();
+        match self.page {
+            Page::Compare if self.compare.saved_panel => {
+                self.compare.saved_panel = false;
+                self.compare.saved.name = None;
+            }
+            Page::Compare if self.compare.expanded => self.set_comparison_expanded(false),
+            Page::Statistics if self.analysis.statistics_members_open() => {
+                self.analysis.close_statistics_members();
+            }
+            Page::Statistics if self.analysis.statistics_results_open() => {
+                self.analysis.close_statistics_results();
+            }
+            Page::Statistics if self.analysis.statistics_expanded => {
+                self.analysis.close_statistics_view();
+            }
+            Page::OpenLink => self.links.status = None,
+            Page::Plot if self.contour_values_open() => self.close_contour_values(),
+            Page::Plot => self.frequency_inspection.reset(),
+            _ => {}
+        }
+        self.page = target;
+        self.close_display_panel();
+        self.graph_dropdown_open = false;
+    }
+
+    /// Reports whether Android Back can close a view in this window.
+    #[cfg(target_os = "android")]
+    pub fn handles_system_back(&self) -> bool {
+        self.picture_viewer.is_some() || self.back_destination().is_some()
+    }
+
+    /// Closes a view in response to Android Back.
+    #[cfg(any(test, target_os = "android"))]
+    pub fn system_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.picture_viewer.is_some() {
+            self.close_picture_viewer(window, cx);
+            return;
+        }
+        self.navigate_back(window, cx);
+        cx.notify();
+    }
+
+    pub(super) fn render_navigation(&mut self, cx: &mut Context<Self>) -> Div {
+        let theme = cx.theme();
+        let design = cx.design();
+        let compact_browse = self.page == Page::Browse && self.content_width < 400.0;
+        let compact_statistics = self.compact_statistics_toolbar();
+        let frequency_plot = self.supports_frequency_inspection();
+        let compact_plot_toolbar = frequency_plot && super::use_phone_display(self.content_width);
+        let title = match self.page {
+            Page::Browse => "Spinorama".into(),
+            Page::SpeakerFilters(SpeakerList::Browse) => "Speaker filters".into(),
+            Page::SpeakerFilters(SpeakerList::Ranking) => "Ranking filters".into(),
+            Page::SpeakerFilters(SpeakerList::Equalizer) => "Speaker EQ filters".into(),
+            Page::SpeakerInfo => "Data & EQ".into(),
+            Page::GraphGallery => "Graph gallery".into(),
+            Page::Compare if self.compare.saved_panel => "Saved comparisons".into(),
+            Page::Compare if self.compare.expanded => self.compare.graph.into(),
+            Page::Compare => "Compare".into(),
+            Page::Similar => "Similar speakers".into(),
+            Page::Explore => "Explore".into(),
+            Page::Ranking => "Speaker ranking".into(),
+            Page::RankingMeasurements => self.analysis.ranking_measurements_title(),
+            Page::Statistics if self.analysis.statistics_expanded => {
+                self.analysis.statistics_view_title().into()
+            }
+            Page::Statistics => "Statistics".into(),
+            Page::EqLibrary | Page::EqPreset => self.eq.kind.title().into(),
+            Page::HeadphoneBrowse => "Headphones".into(),
+            Page::HeadphoneRanking => "Headphone ranking".into(),
+            Page::HeadphoneFilters(HeadphoneList::Equalizer) => "Headphone EQ filters".into(),
+            Page::HeadphoneFilters(_) => "Headphone filters".into(),
+            Page::HeadphoneDetail => "Headphone details".into(),
+            Page::HeadphonePlot => self.headphone_plot_title(),
+            Page::Settings => "Settings".into(),
+            Page::Help => "Help".into(),
+            Page::OpenLink => "Open link".into(),
+            Page::Speaker | Page::Plot => self.selected_speaker.clone().unwrap_or_default(),
+        };
+
+        div()
+            .h(px(TOOLBAR_HEIGHT))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .px(px(design.spacing.card_padding))
+            .gap(px(if compact_plot_toolbar {
+                design.spacing.control_gap * 0.5
+            } else {
+                design.spacing.control_gap
+            }))
+            .bg(theme.surface)
+            .border_b_1()
+            .border_color(theme.border)
+            .when(compact_browse, |el| el.justify_between())
+            .when_some(self.back_destination(), |el, (label, _)| {
+                let back = if compact_statistics {
+                    Button::new("navigation-back", "Back").size(ButtonSize::Sm)
+                } else if compact_plot_toolbar {
+                    Button::new("navigation-back", label).size(ButtonSize::Sm)
+                } else {
+                    Button::new("navigation-back", label)
+                };
+                el.child(Self::plot_control_action(
+                    "navigation-back",
+                    back,
+                    label,
+                    cx,
+                    Self::navigate_back,
+                ))
+            })
+            .when(!compact_browse, |el| {
+                el.child(
+                    div()
+                        .id("navigation-title")
+                        .when(!title.is_empty(), |el| {
+                            el.role(Role::Heading)
+                                .aria_level(1)
+                                .aria_label(title.clone())
+                        })
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(theme.text_primary)
+                        .font_weight(FontWeight::BOLD)
+                        .child(title),
+                )
+            })
+            .when(
+                matches!(self.page, Page::Speaker | Page::SpeakerInfo | Page::Plot),
+                |el| el.children(self.speaker_link_button(compact_plot_toolbar, cx)),
+            )
+            .children(self.display_panel_button(cx))
+            .when(
+                self.page == Page::Compare && self.compare.expanded && !self.compare.saved_panel,
+                |el| {
+                    el.child(Self::plot_control(
+                        "compare-saved-panel",
+                        Button::new("compare-saved-panel", "Saved")
+                            .size(ButtonSize::Sm)
+                            .variant(ButtonVariant::Secondary),
+                        "Saved comparisons",
+                        cx,
+                        |app| {
+                            app.close_display_panel();
+                            app.compare.saved_panel = true;
+                            app.compare.saved.open = true;
+                            app.compare.inspection.clear_plot_fields();
+                        },
+                    ))
+                },
+            )
+            .when(self.has_context_help(), |el| {
+                el.child(Self::plot_control_action(
+                    "context-help",
+                    Button::new("context-help", "?")
+                        .size(ButtonSize::Sm)
+                        .variant(ButtonVariant::Secondary),
+                    "Help for this screen",
+                    cx,
+                    |app, window, cx| {
+                        dismiss_text_input(window, cx);
+                        app.open_context_help(cx);
+                    },
+                ))
+            })
+            .when(self.page == Page::Browse && !self.sidebar_visible, |el| {
+                el.children(
+                    [COMPARE, EXPLORE, SETTINGS]
+                        .map(|item| self.navigation_item(item, ButtonVariant::Primary, false, cx)),
+                )
+            })
+            .when(
+                self.page == Page::Speaker && self.selected_version.is_some(),
+                |el| {
+                    el.child(Self::plot_control(
+                        "open-full-plot",
+                        Button::new("open-full-plot", "Full-screen plot"),
+                        "Full-screen plot",
+                        cx,
+                        |app| {
+                            app.open_full_plot();
+                        },
+                    ))
+                },
+            )
+            .when(frequency_plot, |el| {
+                let size = if compact_plot_toolbar {
+                    ButtonSize::Sm
+                } else {
+                    ButtonSize::Md
+                };
+                el.child(Self::plot_control(
+                    "zoom-frequency",
+                    Button::new("zoom-frequency", "+").size(size),
+                    "Zoom in on frequency",
+                    cx,
+                    |app| app.zoom_frequency(0.5, 2.0),
+                ))
+                .child(Self::plot_control(
+                    "reset-plot-view",
+                    Button::new(
+                        "reset-plot-view",
+                        if compact_plot_toolbar {
+                            "Reset"
+                        } else {
+                            "Reset view"
+                        },
+                    )
+                    .size(size),
+                    "Reset plot view",
+                    cx,
+                    Self::reset_plot_view,
+                ))
+            })
+    }
+
+    pub(super) fn reset_plot_view(&mut self) {
+        self.frequency_inspection.reset_view();
+        self.contour_inspection.clear_point();
+        self.freq_spl_zoom.reset();
+        self.spl_contour_zoom.reset();
+        self.directivity_contour_zoom.reset();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Page, SpinoramaApp};
+    use crate::api::{extract_cea2034_curves_original, parse_plot};
+    use crate::preferences::LocalState;
+    use crate::types::{LoadState, PlotSection};
+    use gpui::{
+        Modifiers, MouseButton, PinchEvent, PointerDevice, PointerEvent, PointerPhase,
+        TestAppContext, TouchPhase, VisualTestContext, point, px, size,
+    };
+
+    fn click(cx: &mut VisualTestContext, selector: &'static str) {
+        let position = cx.debug_bounds(selector).expect(selector).center();
+        cx.simulate_mouse_down(position, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_up(position, MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    async fn browse_is_a_card_gallery_with_search_on_top(cx: &mut TestAppContext) {
+        cx.set_global(gpui_ui_kit::theme::ThemeState::new());
+        cx.set_global(gpui_design::DesignSystemState::new());
+        let window = cx.add_window(|_, cx| {
+            let mut app = SpinoramaApp::new_offline(cx);
+            app.page = Page::Browse;
+            app.catalog = Some(serde_json::from_str(crate::analytics::FIXTURE).unwrap());
+            app.catalog_load = LoadState::Loaded;
+            app
+        });
+        cx.simulate_window_resize(window.into(), size(px(1200.0), px(900.0)));
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        cx.run_until_parked();
+        // Search sits above the gallery, like the website home page.
+        let search = cx.debug_bounds("browse-search").unwrap();
+        let first = cx.debug_bounds("browse-speaker-0").unwrap();
+        let second = cx.debug_bounds("browse-speaker-1").unwrap();
+        assert!(search.bottom() <= first.top(), "{search:?} vs {first:?}");
+        // Cards form a grid: the second card is right of the first
+        // on the same row, and cards are portrait (picture on top).
+        assert_eq!(first.top(), second.top());
+        assert!(second.left() > first.right(), "{first:?} vs {second:?}");
+        assert!(first.size.height > first.size.width, "{first:?}");
+        // Card metrics mirror the website speaker card.
+        window
+            .update(&mut cx, |app, _, _| {
+                let rows = app.browse_rows("").unwrap();
+                let card = rows.iter().find(|row| row.name == "A Pair").unwrap();
+                assert_eq!(card.brand, "A");
+                assert!(
+                    card.metrics.iter().any(|line| line == "Price: $100"),
+                    "{:?}",
+                    card.metrics
+                );
+                assert!(
+                    card.metrics.iter().any(|line| line == "Tonality: 4.0"),
+                    "{:?}",
+                    card.metrics
+                );
+                assert!(
+                    card.metrics
+                        .iter()
+                        .any(|line| line == "Bass extension: 53 Hz"),
+                    "{:?}",
+                    card.metrics
+                );
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    async fn browse_gallery_paginates_like_the_website(cx: &mut TestAppContext) {
+        cx.set_global(gpui_ui_kit::theme::ThemeState::new());
+        cx.set_global(gpui_design::DesignSystemState::new());
+        let speakers: serde_json::Map<String, serde_json::Value> = (0..25)
+            .map(|index| {
+                (
+                    format!("Brand{index} Model{index}"),
+                    serde_json::json!({
+                        "brand": format!("Brand{index}"),
+                        "model": format!("Model{index}"),
+                        "shape": "bookshelves",
+                        "type": "passive",
+                        "price": "200",
+                        "amount": "pair",
+                        "default_measurement": "asr",
+                        "measurements": {"asr": {"origin": "ASR", "quality": "high"}}
+                    }),
+                )
+            })
+            .collect();
+        let catalog = serde_json::to_string(&speakers).unwrap();
+        let window = cx.add_window(|_, cx| {
+            let mut app = SpinoramaApp::new_offline(cx);
+            app.page = Page::Browse;
+            app.catalog = Some(serde_json::from_str(&catalog).unwrap());
+            app.catalog_load = LoadState::Loaded;
+            app
+        });
+        cx.simulate_window_resize(window.into(), size(px(1200.0), px(900.0)));
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("browse-speaker-0").is_some());
+        let pager = cx.debug_bounds("browse-pagination").expect("pagination");
+        // Next-page stepper just right of the centred page buttons.
+        let next = point(pager.center().x + px(45.0), pager.center().y);
+        cx.simulate_mouse_down(next, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_up(next, MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+        window
+            .update(&mut cx, |app, _, _| assert_eq!(app.browse.page, 2))
+            .unwrap();
+        // Page 2 holds the remaining 4 speakers (global card ids).
+        assert!(cx.debug_bounds("browse-speaker-21").is_some());
+        assert!(cx.debug_bounds("browse-speaker-0").is_none());
+    }
+
+    #[gpui::test]
+    async fn desktop_sidebar_links_keep_browse_state_and_hide_for_a_full_screen_chart(
+        cx: &mut TestAppContext,
+    ) {
+        cx.set_global(gpui_ui_kit::theme::ThemeState::new());
+        cx.set_global(gpui_design::DesignSystemState::new());
+        let window = cx.add_window(|_, cx| {
+            let mut app = SpinoramaApp::new_offline(cx);
+            app.page = Page::Browse;
+            app.browse.search.brand = "A".into();
+            app.catalog = Some(serde_json::from_str(crate::analytics::FIXTURE).unwrap());
+            app.catalog_load = LoadState::Loaded;
+            app
+        });
+        cx.simulate_window_resize(window.into(), size(px(1200.0), px(900.0)));
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        cx.run_until_parked();
+        let sidebar = cx.debug_bounds("desktop-sidebar").unwrap();
+        let row = cx.debug_bounds("browse-speaker-0").unwrap();
+        assert!(sidebar.right() < row.left());
+        assert!(cx.debug_bounds("open-explore").is_none());
+        click(&mut cx, "browse-search");
+        cx.simulate_input("Pair");
+        cx.run_until_parked();
+        click(&mut cx, "explore-pareto");
+        let chart = cx.debug_bounds("statistics-chart").unwrap();
+        assert!(sidebar.right() < chart.left());
+        click(&mut cx, "statistics-full-screen");
+        assert!(cx.debug_bounds("desktop-sidebar").is_none());
+        assert!(cx.debug_bounds("statistics-chart").unwrap().size.width > chart.size.width);
+        click(&mut cx, "statistics-full-screen");
+        click(&mut cx, "sidebar-browse");
+        window
+            .update(&mut cx, |app, _, _| {
+                assert_eq!(app.browse.query, "Pair");
+                assert_eq!(app.browse.search.brand, "A");
+                assert_eq!(app.page, Page::Browse);
+            })
+            .unwrap();
+        cx.simulate_window_resize(window.into(), size(px(390.0), px(844.0)));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("desktop-sidebar").is_none());
+        assert!(cx.debug_bounds("open-explore").is_some());
+        assert!(cx.debug_bounds("browse-speaker-0").is_some());
+    }
+
+    #[gpui::test]
+    async fn phone_filters_and_data_eq_keep_the_selected_measurement(cx: &mut TestAppContext) {
+        cx.set_global(gpui_ui_kit::theme::ThemeState::new());
+        cx.set_global(gpui_design::DesignSystemState::new());
+        let window = cx.add_window(|_, cx| {
+            let mut app = SpinoramaApp::new_offline(cx);
+            app.page = Page::Browse;
+            let mut catalog: serde_json::Value =
+                serde_json::from_str(crate::analytics::FIXTURE).unwrap();
+            catalog["A Pair"]["measurements"]["alt"]["license"] =
+                "https://example.org/vendor-license".into();
+            app.catalog = Some(serde_json::from_value(catalog).unwrap());
+            app.catalog_load = LoadState::Loaded;
+            app
+        });
+        cx.simulate_window_resize(window.into(), size(px(390.0), px(844.0)));
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        cx.run_until_parked();
+        click(&mut cx, "browse-filters");
+        click(&mut cx, "browse-quality-0");
+        click(&mut cx, "browse-show-results");
+        window
+            .update(&mut cx, |app, _, _| {
+                let names: Vec<_> = app
+                    .browse_rows("")
+                    .unwrap()
+                    .into_iter()
+                    .map(|row| row.name)
+                    .collect();
+                assert_eq!(names.len(), 5);
+                assert!(!names.iter().any(|name| name == "F Free"));
+            })
+            .unwrap();
+        click(&mut cx, "browse-search");
+        cx.simulate_input("a pair");
+        cx.simulate_keystrokes("enter");
+        click(&mut cx, "open-speaker-info");
+        assert!(cx.debug_bounds("speaker-info-model").is_some());
+        click(&mut cx, "speaker-measurement-license");
+        assert_eq!(
+            cx.opened_url().as_deref(),
+            Some("https://example.org/vendor-license")
+        );
+        click(&mut cx, "speaker-info-compare");
+        window
+            .update(&mut cx, |app, _, _| {
+                assert_eq!(app.page, Page::Compare);
+                let pair = app.compare.request().unwrap().measurements;
+                assert!(
+                    pair.iter().all(|measurement| measurement.origin == "Vendor"
+                        && measurement.speaker == "A Pair")
+                );
+                assert_eq!(
+                    pair.map(|measurement| measurement.version),
+                    ["alt", "alt_eq"]
+                );
+            })
+            .unwrap();
+        for _ in 0..3 {
+            click(&mut cx, "navigation-back");
+        }
+        window
+            .update(&mut cx, |app, _, _| {
+                assert_eq!(app.page, Page::Browse);
+                assert_eq!(app.browse.query, "a pair");
+                assert_eq!(app.browse.search.active_filters(), 1);
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    async fn saved_catalog_starts_browse_and_statistics_without_a_key(cx: &mut TestAppContext) {
+        cx.set_global(gpui_ui_kit::theme::ThemeState::new());
+        cx.set_global(gpui_design::DesignSystemState::new());
+        let directory = tempfile::tempdir().unwrap();
+        let state = LocalState::open(Some(directory.path()));
+        let cache = state
+            .catalog_cache_path(crate::published_catalog::CatalogFile::Speakers)
+            .unwrap();
+        crate::preferences::replace_file(&cache, crate::analytics::FIXTURE.as_bytes()).unwrap();
+        let window = cx.add_window(|_, cx| {
+            let mut app = SpinoramaApp::with_local_state(state, cx);
+            app.page = Page::Browse;
+            app.load_catalog(cx);
+            app
+        });
+        cx.simulate_window_resize(window.into(), size(px(390.0), px(844.0)));
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        cx.run_until_parked();
+        click(&mut cx, "browse-search");
+        cx.simulate_input("a pair");
+        cx.simulate_keystrokes("enter");
+        window
+            .update(&mut cx, |app, _, _| {
+                assert_eq!(
+                    app.catalog_freshness,
+                    super::super::catalogs::CatalogFreshness::Saved
+                );
+                assert_eq!(app.catalog_load, LoadState::Loaded);
+                assert_eq!(app.page, Page::Speaker);
+                assert_eq!(app.selected_speaker.as_deref(), Some("A Pair"));
+                assert_eq!(app.selected_version.as_deref(), Some("alt"));
+                assert!(app.pictures_only());
+            })
+            .unwrap();
+        click(&mut cx, "navigation-back");
+        click(&mut cx, "open-explore");
+        click(&mut cx, "explore-pareto");
+        assert!(cx.debug_bounds("statistics-chart").is_some());
+    }
+
+    #[gpui::test]
+    async fn browse_search_opens_and_restores_a_fixture_plot(cx: &mut TestAppContext) {
+        cx.set_global(gpui_ui_kit::theme::ThemeState::new());
+        cx.set_global(gpui_design::DesignSystemState::new());
+        let fixture =
+            serde_json::from_str(include_str!("../../tests/fixtures/kef-r3-asr-cea2034.json"))
+                .expect("fixture JSON");
+        let window = cx.add_window(|_, cx| {
+            let mut app = SpinoramaApp::new_offline(cx);
+            app.page = Page::Browse;
+            app.current_section = PlotSection::CEA2034;
+            app.speakers = vec!["Genelec 8351A".into(), "KEF R3".into()];
+            app.speakers_load_state = LoadState::Loaded;
+            app.selected_speaker = Some("KEF R3".into());
+            app.selected_version = Some("asr".into());
+            app.versions = vec!["asr".into()];
+            app.versions_load_state = LoadState::Loaded;
+            app.cea2034_curves =
+                extract_cea2034_curves_original(&fixture, "CEA2034").expect("CEA2034 curves");
+            app.cea_plot = Some(parse_plot(&fixture).expect("CEA2034 plot"));
+            app.data_load_state = LoadState::Loaded;
+            app
+        });
+        cx.simulate_window_resize(window.into(), size(px(390.0), px(844.0)));
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        cx.run_until_parked();
+
+        click(&mut cx, "browse-search");
+        cx.simulate_input("r3 kef");
+        cx.simulate_keystrokes("enter");
+        click(&mut cx, "open-full-plot");
+        let (page, center) = window
+            .update(&mut cx, |app, _, _| {
+                let center = app
+                    .frequency_inspection
+                    .bounds
+                    .get()
+                    .expect("rendered chart")
+                    .center();
+                (app.page, center)
+            })
+            .expect("read full plot");
+        assert_eq!(page, Page::Plot);
+        cx.simulate_mouse_move(center, None, Modifiers::default());
+        cx.simulate_event(PinchEvent {
+            position: center,
+            delta: 0.5,
+            phase: TouchPhase::Moved,
+            modifiers: Modifiers::default(),
+        });
+        assert!(
+            window
+                .update(&mut cx, |app, _, _| app.freq_spl_zoom.is_zoomed())
+                .expect("pinch zoom")
+        );
+        cx.simulate_window_resize(window.into(), size(px(780.0), px(360.0)));
+        cx.run_until_parked();
+        click(&mut cx, "cea-notes-toggle");
+        assert!(cx.debug_bounds("cea-notes-list").is_some());
+        click(&mut cx, "cea-notes-toggle");
+        assert!(cx.debug_bounds("cea-notes-list").is_none());
+        assert!(
+            window
+                .update(&mut cx, |app, _, _| app.freq_spl_zoom.is_zoomed())
+                .expect("return to the zoomed chart")
+        );
+        click(&mut cx, "reset-plot-view");
+        assert!(
+            !window
+                .update(&mut cx, |app, _, _| app.freq_spl_zoom.is_zoomed())
+                .expect("reset view")
+        );
+        let center = window
+            .update(&mut cx, |app, _, _| {
+                app.frequency_inspection.bounds.get().unwrap().center()
+            })
+            .unwrap();
+        let send_touch = |cx: &mut VisualTestContext, phase, dx| {
+            let mut position = center;
+            position.x += px(dx);
+            cx.simulate_event(PointerEvent {
+                phase,
+                device: PointerDevice::Touch,
+                pointer_id: 1,
+                timestamp_ns: 0,
+                position,
+                pressure: None,
+                buttons: Vec::new(),
+                modifiers: Modifiers::default(),
+            });
+            cx.run_until_parked();
+        };
+        send_touch(&mut cx, PointerPhase::Down, -42.0);
+        send_touch(&mut cx, PointerPhase::Move, 36.0);
+        let cursor = window
+            .update(&mut cx, |app, _, _| app.active_frequency_cursor())
+            .unwrap();
+        assert!(cursor.is_some_and(|f| f > 632.4));
+        // iOS sends a synthetic mouse probe during a horizontal finger drag.
+        cx.simulate_mouse_down(center, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_up(center, MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(
+            window
+                .update(&mut cx, |app, _, _| app.active_frequency_cursor())
+                .unwrap(),
+            cursor
+        );
+        send_touch(&mut cx, PointerPhase::Move, 112.0);
+        send_touch(&mut cx, PointerPhase::Up, 112.0);
+        assert!(
+            window
+                .update(&mut cx, |app, _, _| app.active_frequency_cursor())
+                .unwrap()
+                > cursor
+        );
+        click(&mut cx, "plot-values-toggle");
+        assert!(cx.debug_bounds("plot-values-list").is_some());
+        click(&mut cx, "plot-values-toggle");
+        assert!(cx.debug_bounds("plot-values-list").is_none());
+        click(&mut cx, "plot-inspect-toggle");
+        assert!(
+            window
+                .update(&mut cx, |app, _, _| app.active_frequency_cursor())
+                .unwrap()
+                .is_none()
+        );
+
+        cx.simulate_mouse_down(center, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_up(center, MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+        let before = window
+            .update(&mut cx, |app, _, _| app.active_frequency_cursor())
+            .unwrap();
+        assert!(before.is_some());
+        cx.simulate_keystrokes("right");
+        assert!(
+            window
+                .update(&mut cx, |app, _, _| app.active_frequency_cursor())
+                .unwrap()
+                > before
+        );
+        click(&mut cx, "plot-inspect-toggle");
+        cx.simulate_event(PinchEvent {
+            position: center,
+            delta: 1.0,
+            phase: TouchPhase::Moved,
+            modifiers: Modifiers::default(),
+        });
+        let before = window
+            .update(&mut cx, |app, _, _| app.freq_spl_zoom.x_domain())
+            .unwrap();
+        send_touch(&mut cx, PointerPhase::Down, 0.0);
+        send_touch(&mut cx, PointerPhase::Move, 70.0);
+        send_touch(&mut cx, PointerPhase::Up, 70.0);
+        let after = window
+            .update(&mut cx, |app, _, _| app.freq_spl_zoom.x_domain())
+            .unwrap();
+        assert!(after.0 < before.0 && after.1 < before.1);
+        assert!(((after.1 / after.0) - (before.1 / before.0)).abs() < 1e-7);
+
+        click(&mut cx, "navigation-back");
+        click(&mut cx, "navigation-back");
+        let (page, query) = window
+            .update(&mut cx, |app, _, _| (app.page, app.browse.query.clone()))
+            .expect("read browsing state");
+        assert_eq!(page, Page::Browse);
+        assert_eq!(query, "r3 kef");
+    }
+}

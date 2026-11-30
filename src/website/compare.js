@@ -1,6 +1,5 @@
 // -*- coding: utf-8 -*-
-// Compare two speakers as pictures: a server-rendered overlay when the
-// compare service can provide it, side-by-side single pictures otherwise.
+// Compare two speakers with an overlay or individual plot images.
 //
 // Copyright (C) 2020-2025 Pierre Aubert pierre(at)spinorama(dot)org
 // Licensed under the GNU General Public License v3 or later.
@@ -11,6 +10,7 @@ import {
     getMetadata,
     assignOptions,
     getAllSpeakers,
+    getSpeakerDescriptor,
     constructSpeakerImageUrl,
     constructPreferredSpeakerImageUrl,
     constructCompareUrl,
@@ -18,6 +18,7 @@ import {
 } from './download.js';
 import { knownMeasurements } from './plot-labels.js';
 import { loadComparisonImage, loadPreferredSingleImage } from './comparison_images.js';
+import { hasBrowserPlotOptions, purgeMeasurementPlots, renderMeasurementPlot } from './measurement_plot.js';
 import { applyPlotLayout, loadOptions, STORAGE_KEY } from './graph_preferences.js';
 
 function updateVersion(metaSpeakers, speaker, selector, origin, version) {
@@ -60,10 +61,6 @@ function makeImage(src, alt) {
 
 getMetadata()
     .then((metadata) => {
-        const urlCompare = window.location.pathname + '?';
-        const nbSpeakers = 2;
-        const urlParams = new URLSearchParams(window.location.search);
-
         const root = document.querySelector('[data-num="0"]');
         applyPlotLayout();
         const plotZone = root.querySelector('#plotZone');
@@ -71,17 +68,17 @@ getMetadata()
         const containers = [root.querySelector('#plot0'), root.querySelector('#plot1'), root.querySelector('#plot2')];
         const form = root.querySelector('#plotForm');
         const graphsSelector = form.querySelector('#compare-select-graph');
+        const layoutSelector = form.querySelector('#compare-select-layout');
 
         const [metaSpeakers, speakers] = getAllSpeakers(metadata);
+        const defaultSpeakers = [0, 1].map(() => speakers[Math.floor(Math.random() * speakers.length)]);
         const speakersSelector = [];
         const originsSelector = [];
         const versionsSelector = [];
         const fieldsetOriginsSelector = [];
         const fieldsetVersionsSelector = [];
 
-        function initValue(param, fallback) {
-            return urlParams.has(param) ? urlParams.get(param) : fallback;
-        }
+        let preferredLayout = 'overlay';
 
         function side(pos) {
             return {
@@ -96,8 +93,31 @@ getMetadata()
             plotZone.classList.remove('graph-grid--compare-pair');
             for (const c of containers) {
                 c.style.display = 'none';
+                purgeMeasurementPlots(c);
                 c.replaceChildren();
             }
+        }
+
+        function displayPlot(container, measurement, sides, fallback) {
+            const options = loadOptions();
+            const graphs = sides.map(side => ({
+                speaker: side.speaker,
+                version: getSpeakerDescriptor(metaSpeakers, side.speaker, side.origin, side.version).version,
+                measurement,
+            }));
+            options.colorful = localStorage.getItem('spinorama-graph-colors') === 'color';
+            if (!hasBrowserPlotOptions(options)) {
+                fallback();
+                return;
+            }
+            const plot = document.createElement('div');
+            container.append(plot);
+            renderMeasurementPlot(plot, graphs, options).then(rendered => {
+                if (!rendered && plot.isConnected) {
+                    plot.remove();
+                    fallback();
+                }
+            });
         }
 
         function showSideBySide(measurement, sides) {
@@ -105,110 +125,110 @@ getMetadata()
             plotZone.classList.add('graph-grid--compare-pair');
             sides.forEach((s, i) => {
                 containers[i].style.display = 'block';
-                const img = makeImage(constructSpeakerImageUrl(metaSpeakers, measurement, s.speaker, s.origin, s.version), `${measurement} for ${s.speaker}`);
-                containers[i].appendChild(img);
-                const width = window.innerWidth * (window.devicePixelRatio || 1) > 1100 ? 1400 : 900;
-                loadPreferredSingleImage(img, constructPreferredSpeakerImageUrl(metaSpeakers, measurement, s.speaker, s.origin, s.version, width));
+                displayPlot(containers[i], measurement, [s], () => {
+                    const img = makeImage(constructSpeakerImageUrl(metaSpeakers, measurement, s.speaker, s.origin, s.version), `${measurement} for ${s.speaker}`);
+                    containers[i].appendChild(img);
+                    const width = window.innerWidth * (window.devicePixelRatio || 1) > 1100 ? 1400 : 900;
+                    loadPreferredSingleImage(img, constructPreferredSpeakerImageUrl(metaSpeakers, measurement, s.speaker, s.origin, s.version, width));
+                });
             });
         }
 
-        function showComparison(updateHistory = true) {
+        function showComparison() {
             const measurement = graphsSelector.value;
             const sides = [side(0), side(1)];
             document.title = `Spinorama: compare ${measurement} graphs for speakers ${sides[0].speaker} v.s. ${sides[1].speaker}`;
-            urlParams.set('measurement', measurement);
-            if (updateHistory) window.history.pushState({ page: 1 }, 'Compare speakers', urlCompare + urlParams.toString());
-            if (!isCompareOverlayMeasurement(measurement)) {
+            const canOverlay = isCompareOverlayMeasurement(measurement);
+            layoutSelector.disabled = !canOverlay;
+            layoutSelector.value = canOverlay ? preferredLayout : 'paired';
+            if (layoutSelector.value === 'paired') {
                 showSideBySide(measurement, sides);
                 return;
             }
             clearPlots();
             containers[0].style.display = 'block';
             const width = window.innerWidth * (window.devicePixelRatio || 1) > 1100 ? 1400 : 900;
-            const img = makeImage(
-                null,
-                `${measurement} comparison: ${sides[0].speaker} vs ${sides[1].speaker}`
-            );
-            containers[0].appendChild(img);
-            loadComparisonImage(img, constructCompareUrl(metaSpeakers, measurement, sides[0], sides[1], width),
-                () => showSideBySide(measurement, sides));
+            displayPlot(containers[0], measurement, sides, () => {
+                const img = makeImage(
+                    null,
+                    `${measurement} comparison: ${sides[0].speaker} vs ${sides[1].speaker}`
+                );
+                containers[0].appendChild(img);
+                loadComparisonImage(img, constructCompareUrl(metaSpeakers, measurement, sides[0], sides[1], width),
+                    () => { if (img.isConnected) showSideBySide(measurement, sides); });
+            });
         }
 
-        let debounce = null;
-        function updateSpeakers() {
-            if (debounce) clearTimeout(debounce);
-            debounce = setTimeout(showComparison, 400);
+        function selectionUrl() {
+            const url = new URL(window.location.href);
+            for (const pos of [0, 1]) {
+                for (const [key, value] of Object.entries(side(pos))) {
+                    url.searchParams.set(key + pos, value);
+                }
+            }
+            url.searchParams.set('measurement', graphsSelector.value);
+            if (preferredLayout === 'paired') url.searchParams.set('layout', 'paired');
+            else url.searchParams.delete('layout');
+            return url;
         }
 
-        function updateSpeakerPos(pos) {
-            updateOriginAndVersion(metaSpeakers, speakersSelector[pos].value, originsSelector[pos], versionsSelector[pos]);
-            urlParams.set('speaker' + pos, speakersSelector[pos].value);
-            updateOriginPos(pos);
+        function changeSelection() {
+            const url = selectionUrl();
+            if (url.href !== window.location.href) window.history.pushState(null, '', url);
+            showComparison();
         }
 
-        function updateOriginPos(pos) {
+        function updateSide(pos, origin, version) {
             updateOriginAndVersion(
                 metaSpeakers,
                 speakersSelector[pos].value,
                 originsSelector[pos],
                 versionsSelector[pos],
-                originsSelector[pos].value
+                origin,
+                version,
             );
             fieldsetOriginsSelector[pos].disabled = originsSelector[pos].childElementCount === 1;
-            urlParams.set('origin' + pos, originsSelector[pos].value);
-            updateVersionPos(pos);
-        }
-
-        function updateVersionPos(pos) {
-            updateVersion(
-                metaSpeakers,
-                speakersSelector[pos].value,
-                versionsSelector[pos],
-                originsSelector[pos].value,
-                versionsSelector[pos].value
-            );
             fieldsetVersionsSelector[pos].disabled = versionsSelector[pos].childElementCount === 1;
-            urlParams.set('version' + pos, versionsSelector[pos].value);
-            window.history.pushState({ page: 1 }, 'Compare speakers', urlCompare + urlParams.toString());
         }
 
-        const initMeasurement = (() => {
-            const m = initValue('measurement', knownMeasurements[0]);
-            return knownMeasurements.includes(m) ? m : knownMeasurements[0];
-        })();
+        function restoreSelection() {
+            const params = new URLSearchParams(window.location.search);
+            for (const pos of [0, 1]) {
+                const speaker = params.get('speaker' + pos);
+                speakersSelector[pos].value = speakers.includes(speaker) ? speaker : defaultSpeakers[pos];
+                versionsSelector[pos].selectedIndex = -1;
+                updateSide(pos, params.get('origin' + pos), params.get('version' + pos));
+            }
+            const measurement = params.get('measurement');
+            graphsSelector.value = knownMeasurements.includes(measurement) ? measurement : knownMeasurements[0];
+            preferredLayout = params.get('layout') === 'paired' ? 'paired' : 'overlay';
+            showComparison();
+        }
 
-        for (let pos = 0; pos < nbSpeakers; pos++) {
-            const tpos = String(pos);
-            speakersSelector[pos] = form.querySelector('#compare-select-speaker' + tpos);
-            originsSelector[pos] = form.querySelector('#compare-select-origin' + tpos);
-            versionsSelector[pos] = form.querySelector('#compare-select-version' + tpos);
-            fieldsetOriginsSelector[pos] = form.querySelector('#compare-fieldset-origin' + tpos);
-            fieldsetVersionsSelector[pos] = form.querySelector('#compare-fieldset-version' + tpos);
-            const initSpeaker = initValue('speaker' + pos, speakers[Math.floor(Math.random() * speakers.length)]);
-            assignOptions(speakers, speakersSelector[pos], initSpeaker);
-            updateOriginAndVersion(
-                metaSpeakers,
-                speakersSelector[pos].value,
-                originsSelector[pos],
-                versionsSelector[pos],
-                initValue('origin' + pos, null),
-                initValue('version' + pos, null)
-            );
+        for (const pos of [0, 1]) {
+            speakersSelector[pos] = form.querySelector('#compare-select-speaker' + pos);
+            originsSelector[pos] = form.querySelector('#compare-select-origin' + pos);
+            versionsSelector[pos] = form.querySelector('#compare-select-version' + pos);
+            fieldsetOriginsSelector[pos] = form.querySelector('#compare-fieldset-origin' + pos);
+            fieldsetVersionsSelector[pos] = form.querySelector('#compare-fieldset-version' + pos);
+            assignOptions(speakers, speakersSelector[pos], defaultSpeakers[pos]);
             speakersSelector[pos].addEventListener('change', () => {
-                updateSpeakerPos(pos);
-                updateSpeakers();
+                updateSide(pos);
+                changeSelection();
             });
             originsSelector[pos].addEventListener('change', () => {
-                updateOriginPos(pos);
-                updateSpeakers();
+                updateSide(pos, originsSelector[pos].value);
+                changeSelection();
             });
-            versionsSelector[pos].addEventListener('change', () => {
-                updateVersionPos(pos);
-                updateSpeakers();
-            });
+            versionsSelector[pos].addEventListener('change', changeSelection);
         }
-        assignOptions(knownMeasurements, graphsSelector, initMeasurement);
-        graphsSelector.addEventListener('change', updateSpeakers);
+        assignOptions(knownMeasurements, graphsSelector, knownMeasurements[0]);
+        graphsSelector.addEventListener('change', changeSelection);
+        layoutSelector.addEventListener('change', () => {
+            preferredLayout = layoutSelector.value;
+            changeSelection();
+        });
+        window.addEventListener('popstate', restoreSelection);
 
         document.addEventListener('keydown', (event) => {
             if (event.key === 'a' || event.key === '1') speakersSelector[0].focus();
@@ -242,11 +262,12 @@ getMetadata()
                 } catch {
                     // storage unavailable: options last for this page only
                 }
-                showComparison(false);
+                showComparison();
             });
         }
 
-        window.addEventListener('spinorama-config-change', () => { applyPlotLayout(); showComparison(false); });
-        showComparison();
+        window.addEventListener('spinorama-config-change', () => { applyPlotLayout(); showComparison(); });
+        restoreSelection();
+        window.history.replaceState(window.history.state, '', selectionUrl());
     })
     .catch((err) => console.log(err.message));

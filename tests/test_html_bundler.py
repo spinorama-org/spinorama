@@ -27,6 +27,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from mako.lookup import TemplateLookup
 from mako.template import Template
 
 import spinorama.constant_paths as cpaths
@@ -51,13 +52,90 @@ def test_measurement_pages_follow_graph_origin_directory(tmp_path, monkeypatch):
     monkeypatch.setattr(generate_html, "find_metadata_chunks", lambda: {})
     monkeypatch.setattr(generate_html, "need_update", lambda *_: True)
     template = Template("test page")
+    graphs = {
+        name: object()
+        for name in (
+            "CEA2034",
+            "Estimated In-Room Response Normalized",
+            "Horizontal Directivity",
+            "Vertical Directivity",
+        )
+    }
     for origin in ("SpeakerLab", "Different Vendor"):
         generate_html.generate_measurement(
             {}, {"Test Speaker": {"brand": "Test"}}, "", True, {}, "Test Speaker",
-            {}, template, template, origin, {}, "v1", {"CEA2034": object()},
+            {}, template, template, origin, {}, "v1", graphs,
         )
         assert (tmp_path / "Test Speaker" / origin / "index_v1.html").is_file()
-        assert (tmp_path / "Test Speaker" / origin / "v1" / "CEA2034.html").is_file()
+        for name in graphs:
+            assert (tmp_path / "Test Speaker" / origin / "v1" / f"{name}.html").is_file()
+
+
+def test_headphone_pages_keep_the_selected_measurement_and_its_images(tmp_path, monkeypatch):
+    monkeypatch.setattr(cpaths, "CPATH_DIST_HEADPHONES", str(tmp_path))
+    name = "Test HP"
+    default = tmp_path / name / "ASR"
+    alternate = tmp_path / name / "Vendors-Lab #2"
+    primary_eq = "asr_eq_autoeq_score"
+    secondary = "usb #1"
+    for image in (
+        default / "asr" / "Frequency Response Compensated.webp",
+        default / primary_eq / "Frequency Response.webp",
+        alternate / secondary / "Target Deviation.webp",
+        alternate / f"{secondary}_eq_autoeq_score" / "Frequency Response.webp",
+    ):
+        image.parent.mkdir(parents=True, exist_ok=True)
+        image.touch()
+    metadata = {
+        name: {
+            "brand": "Test",
+            "model": "HP",
+            "shape": "over-ear",
+            "default_measurement": "asr",
+            "measurements": {
+                "asr": {"origin": "ASR", "notes": "Default test notes"},
+                secondary: {"origin": "Vendors-Lab #2", "notes": "Alternate test notes"},
+                "unpublished": {"origin": "Vendors-Lab #2"},
+            },
+            "eqs": {
+                "autoeq_score": {
+                    "display_name": "Default-test EQ preset",
+                    "filename": "./datas/headphone_eq/Test HP/iir-autoeq-score.txt",
+                    "preamp_gain": 0,
+                    "peq": [],
+                }
+            },
+        },
+    }
+    mako = TemplateLookup(directories=[cpaths.CPATH_WEBSITE, cpaths.CPATH_BUILD_WEBSITE])
+    versions = get_versions(f"{cpaths.CPATH_SCRIPTS}/update_3rdparties.sh")
+    generate_html.generate_headphone_pages(mako, metadata, SITEDEV, versions, "")
+
+    measurements = metadata[name]["measurements"]
+    assert measurements["asr"]["public_graphs"] == {
+        "reference": ["Frequency Response Compensated"],
+        "autoeq_score": ["Frequency Response"],
+    }
+    assert measurements[secondary]["public_graphs"] == {"reference": ["Target Deviation"]}
+    assert measurements["unpublished"]["public_graphs"] == {}
+
+    primary = (default / "index_asr.html").read_text()
+    gallery = (alternate / f"index_{secondary}.html").read_text()
+    graph = (alternate / secondary / "Target Deviation.html").read_text()
+    assert "../Vendors-Lab%20%232/index_usb%20%231.html" in primary
+    assert f"{primary_eq}/Frequency%20Response.html" in primary
+    assert "Default-test EQ preset" in primary
+    assert 'href="../Vendors-Lab%20%232/index_usb%20%231.html" aria-current="page"' in gallery
+    assert 'href="../ASR/index_asr.html"' in gallery
+    assert "usb%20%231/Target%20Deviation.html" in gallery
+    assert "Alternate test notes" in gallery
+    assert "Default test notes" not in gallery
+    assert "Default-test EQ preset" not in gallery
+    assert "index_unpublished" not in gallery
+    assert not (alternate / "index_unpublished.html").exists()
+    assert not (alternate / f"{secondary}_eq_autoeq_score" / "Frequency Response.html").exists()
+    assert 'href="../index_usb%20%231.html"' in graph
+    assert 'src="Target%20Deviation.webp"' in graph
 
 
 class JSImportTests(unittest.TestCase):
@@ -189,6 +267,7 @@ import {
                     chdir(root),
                     patch.multiple(
                         generate_html,
+                        flag_dev=True,
                         flag_optim=optimized,
                         skip_speakers=True,
                         site=SITEDEV,

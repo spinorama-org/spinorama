@@ -18,8 +18,8 @@
 
 /*eslint no-undef: "error"*/
 
-// Graphs with customized options or API-specific layouts are rendered and
-// cached by /graph-render/graph.webp.
+// Interactive plots use the public measurement API. The image renderer
+// handles unavailable measurements and additional display options.
 
 const DYNAMIC_MEASUREMENTS = new Set([
     'CEA2034',
@@ -65,6 +65,7 @@ export function isDynamicMeasurement(measurement) {
     return DYNAMIC_MEASUREMENTS.has(measurement);
 }
 
+import { hasBrowserPlotOptions, purgeMeasurementPlots, renderMeasurementPlot } from './measurement_plot.js';
 import { DEFAULTS, STORAGE_KEY, loadOptions, applyPlotLayout } from './graph_preferences.js';
 
 export function parseGraphPath(pathname) {
@@ -194,6 +195,14 @@ export function initGraphOptions() {
     for (const target of targets) {
         target.wanted = target.staticSrc;
         target.applied = target.staticSrc;
+        const product = document.body.dataset.productName;
+        if (product && !target.info.version.endsWith('filters') && target.info.kind !== 'speaker-overview' &&
+            target.img.dataset.publicApi !== 'false') {
+            target.measurement = { ...target.info, speaker: product };
+            target.interactive = document.createElement('div');
+            target.interactive.hidden = true;
+            target.img.after(target.interactive);
+        }
         target.status = document.createElement('span');
         target.status.setAttribute('role', 'status');
         target.img.after(target.status);
@@ -204,14 +213,32 @@ export function initGraphOptions() {
         try {
             let target;
             while ((target = targets.find(t => t.wanted !== t.applied && !t.failed &&
-                (!observer || visible.has(t.img))))) {
+                (!observer || visible.has(t.observed))))) {
                 const { img, wanted: source, staticSrc } = target;
                 target.loading = source;
-                let picture = source;
+                let picture = target.fallback;
                 try {
-                    if (source !== staticSrc) {
+                    if (target.useBrowserPlot) {
+                        target.interactive.hidden = false;
+                        const plotted = await renderMeasurementPlot(target.interactive, [target.measurement], target.options);
+                        if (source !== target.wanted) {
+                            target.interactive.hidden = true;
+                            continue;
+                        }
+                        if (plotted) {
+                            img.hidden = true;
+                            target.applied = source;
+                            continue;
+                        }
+                    }
+                    if (target.interactive) {
+                        target.interactive.hidden = true;
+                        purgeMeasurementPlots(target.interactive);
+                    }
+                    img.hidden = false;
+                    if (picture !== staticSrc) {
                         for (let attempt = 0; ; attempt++) {
-                            const response = await fetch(source);
+                            const response = await fetch(picture);
                             if (source !== target.wanted) break;
                             if (response.status === 503 && attempt < 4) {
                                 const retry = response.headers.get('Retry-After');
@@ -245,7 +272,7 @@ export function initGraphOptions() {
                     if (target.objectUrl) URL.revokeObjectURL(target.objectUrl);
                     target.objectUrl = picture.startsWith('blob:') ? picture : null;
                     target.applied = source;
-                    img.dataset.renderUrl = source;
+                    img.dataset.renderUrl = target.fallback;
                     if (source === target.wanted) {
                         img.style.visibility = '';
                         img.removeAttribute('aria-busy');
@@ -295,9 +322,12 @@ export function initGraphOptions() {
         const needsDynamic = info.measurement === 'Group Delay' || needsOverlay || needsSurface || isGlobe || !defaults;
         const source = needsDynamic ? buildGraphUrl(info, effective, 1400) : staticSrc;
         target.useSavedGlobeOnError = isGlobe && defaults;
-        target.wanted = source;
+        target.useBrowserPlot = Boolean(target.interactive) && !needsOverlay && !isGlobe && hasBrowserPlotOptions(effective);
+        target.options = effective;
+        target.fallback = source;
+        target.wanted = target.useBrowserPlot ? buildGraphUrl(info, effective, 1400) : source;
         target.failed = false;
-        const pending = source !== target.applied || Boolean(target.loading);
+        const pending = target.wanted !== target.applied || Boolean(target.loading);
         img.style.visibility = pending ? 'hidden' : '';
         img.setAttribute('aria-busy', String(pending));
         target.status.textContent = pending ? 'Loading graph…' : '';
@@ -321,18 +351,25 @@ export function initGraphOptions() {
     };
 
     if (typeof IntersectionObserver !== 'undefined' && targets.length > 1) {
-        const byImage = new Map(targets.map(target => [target.img, target]));
+        const byImage = new Map();
         observer = new IntersectionObserver(entries => {
             for (const entry of entries) {
                 if (entry.isIntersecting) {
                     visible.add(entry.target);
-                    updateImage(byImage.get(entry.target));
+                    const target = byImage.get(entry.target);
+                    if (target) updateImage(target);
                 } else {
                     visible.delete(entry.target);
                 }
             }
         });
-        for (const { img } of targets) observer.observe(img);
+        for (const target of targets) {
+            // Observe the cell after the fallback image is hidden.
+            const cell = target.interactive ? target.img.parentElement : target.img;
+            byImage.set(cell, target);
+            observer.observe(cell);
+            target.observed = cell;
+        }
     }
 
     window.addEventListener('spinorama-config-change', () => { applyPlotLayout(); updateGroupDelayVisibility(); targets.forEach(updateImage); });

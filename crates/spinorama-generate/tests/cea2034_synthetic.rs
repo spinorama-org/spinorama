@@ -5,7 +5,7 @@
 use spinorama_generate::compute::cea2034::{
     compute_cea2034, compute_spin_data, sound_power_weights,
 };
-use spinorama_generate::figures::{common_figures, spin_figures};
+use spinorama_generate::figures::{FigureKind, common_figures, spin_figures};
 use spinorama_generate::measurements::{HvSpl, SplPlane};
 
 fn omni_plane(level_db: f64) -> SplPlane {
@@ -139,6 +139,28 @@ fn spl_plane_figures_have_no_regression_overlay() {
             figures.iter().any(|f| f.name == name),
             "missing figure {name}"
         );
+    }
+}
+
+#[test]
+fn globe_payloads_preserve_levels_outside_the_color_scale() {
+    let hv = HvSpl {
+        horizontal: omni_plane(85.0),
+        vertical: omni_plane(85.0),
+    };
+    let mut data = compute_spin_data(&hv).unwrap();
+    data.horizontal = omni_plane(-42.375);
+    data.vertical_normalized = omni_plane(6.125);
+    let figures = spin_figures(&data, "Test Speaker", "Lab", (20.0, 20_000.0));
+    for (name, level) in [
+        ("SPL Horizontal Globe", -42.375),
+        ("SPL Vertical Globe Normalized", 6.125),
+    ] {
+        let figure = figures.iter().find(|figure| figure.name == name).unwrap();
+        let FigureKind::Contour(grid) = &figure.kind else {
+            panic!("expected a contour grid for {name}");
+        };
+        assert_eq!(grid.z[0][0], level);
     }
 }
 

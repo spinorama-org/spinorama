@@ -253,13 +253,10 @@ export function getEQdata() {
     return Promise.all([metaDataPromise, eqDataPromise]).then(([metaData, eqData]) => {
         const mergedData = new Map();
         metaData.forEach((speaker, key) => {
-            if (eqData.has(key)) {
-                const eqs = eqData.get(key);
-                if (eqs.eqs) {
-                    speaker['eqs'] = eqs.eqs;
-                }
+            const eqs = eqData?.get(key)?.eqs ?? speaker.eqs;
+            if (eqs && Object.keys(eqs).length > 0) {
+                mergedData.set(key, { ...speaker, eqs });
             }
-            mergedData.set(key, speaker);
         });
         return mergedData;
     });

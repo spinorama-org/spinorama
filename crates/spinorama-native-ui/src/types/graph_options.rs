@@ -7,14 +7,14 @@
 //! values mirror the website parameter names (`smooth`, `splrange`,
 //! `palette`, …) and trace classification mirrors the server
 //! renderer (`is_trend_trace` / zone rule in `spinorama-api`
-//! `compare.rs`). The selection persists in the OS credential
-//! store, like the API key.
+//! `compare.rs`).
 
 // Rust guideline compliant 2026-02-21
 
 use d3rs::color::D3Color;
 use serde::{Deserialize, Serialize};
 
+use super::enums::Colormap;
 use super::trace::{PlotData, TraceKind, TraceMode};
 
 /// Octave smoothing choices, matching the website `<select>`.
@@ -250,6 +250,291 @@ impl GraphPalette {
     }
 }
 
+/// Text scale for plot labels, legends, and readouts.
+#[derive(Debug, Default, Clone, Copy, Eq, PartialEq, Serialize, Deserialize)]
+pub enum PlotTextSize {
+    #[default]
+    Standard,
+    Large,
+}
+
+impl PlotTextSize {
+    pub(crate) fn scale(self) -> f32 {
+        match self {
+            Self::Standard => 1.0,
+            Self::Large => 1.3,
+        }
+    }
+}
+
+/// Relative width of measurement curves.
+#[derive(Debug, Default, Clone, Copy, Eq, PartialEq, Serialize, Deserialize)]
+pub enum PlotLineWidth {
+    /// Use thinner strokes for dense plots.
+    Thin,
+    /// Use the graph's original widths.
+    #[default]
+    Standard,
+    /// Increase stroke visibility.
+    Thick,
+}
+
+impl PlotLineWidth {
+    pub(crate) const ALL: [Self; 3] = [Self::Thin, Self::Standard, Self::Thick];
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Thin => "Thin",
+            Self::Standard => "Standard",
+            Self::Thick => "Thick",
+        }
+    }
+
+    pub(crate) fn scale(self) -> f32 {
+        match self {
+            Self::Thin => 0.75,
+            Self::Standard => 1.0,
+            Self::Thick => 1.5,
+        }
+    }
+}
+
+/// Placement of a visible curve legend.
+#[derive(Debug, Default, Clone, Copy, Eq, PartialEq, Serialize, Deserialize)]
+pub enum LegendPosition {
+    #[default]
+    Bottom,
+    Top,
+    Left,
+    Right,
+}
+
+impl LegendPosition {
+    pub(crate) const ALL: [Self; 4] = [Self::Bottom, Self::Top, Self::Left, Self::Right];
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Bottom => "Below plot",
+            Self::Top => "Above plot",
+            Self::Left => "Left (wide screens)",
+            Self::Right => "Right (wide screens)",
+        }
+    }
+
+    pub(crate) fn query_value(self) -> &'static str {
+        match self {
+            Self::Bottom => "bottom",
+            Self::Top => "top",
+            Self::Left => "left",
+            Self::Right => "right",
+        }
+    }
+}
+
+/// Names displayed in a plot legend.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum LegendLabels {
+    /// Use the trace label supplied by the measurement.
+    #[default]
+    Published,
+    /// Use the same abbreviations as the website.
+    Short,
+    /// Expand known abbreviations.
+    Full,
+}
+
+impl LegendLabels {
+    pub(crate) const ALL: [Self; 3] = [Self::Published, Self::Short, Self::Full];
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Published => "As published",
+            Self::Short => "Short",
+            Self::Full => "Full",
+        }
+    }
+
+    pub(crate) fn query_value(self) -> &'static str {
+        match self {
+            Self::Published => "default",
+            Self::Short => "short",
+            Self::Full => "long",
+        }
+    }
+
+    pub(crate) fn format(self, name: &str) -> &str {
+        let side = match self {
+            Self::Published => return name,
+            Self::Short => 0,
+            Self::Full => 1,
+        };
+        LEGEND_ALIASES
+            .iter()
+            .find(|labels| labels[side] == name)
+            .map_or(name, |labels| labels[1 - side])
+    }
+
+    pub(crate) fn has_alias(name: &str) -> bool {
+        LEGEND_ALIASES.iter().any(|labels| labels.contains(&name))
+    }
+}
+
+// Matches labelShort in src/website/plot-labels.js.
+const LEGEND_ALIASES: &[[&str; 2]] = &[
+    ["Linear Regression", "Reg"],
+    ["Band ±1.5dB", "±1.5dB"],
+    ["Band ±3dB", "±3dB"],
+    ["Estimated In-Room Response", "PIR"],
+    ["On Axis", "ON"],
+    ["Listening Window", "LW"],
+    ["Early Reflections", "ER"],
+    ["Sound Power", "SP"],
+    ["Early Reflections DI", "ERDI"],
+    ["Sound Power DI", "SPDI"],
+    ["Ceiling Bounce", "CB"],
+    ["Floor Bounce", "FB"],
+    ["Front Wall Bounce", "FWB"],
+    ["Rear Wall Bounce", "RWB"],
+    ["Side Wall Bounce", "SWB"],
+    ["Ceiling Reflection", "CR"],
+    ["Floor Reflection", "FR"],
+    ["Front", "F"],
+    ["Rear", "R"],
+    ["Side", "S"],
+    ["Total Early Reflection", "TER"],
+    ["Total Horizontal Reflection", "THR"],
+    ["Total Vertical Reflection", "TVR"],
+];
+
+/// Preferred arrangement for two plots shown together.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum PairedArrangement {
+    /// Adapt to the viewport.
+    #[default]
+    Auto,
+    /// Use the full available width for each plot.
+    Stacked,
+    /// Place plots beside each other when both fit.
+    SideBySide,
+}
+
+impl PairedArrangement {
+    /// Choices in display order.
+    pub const ALL: [Self; 3] = [Self::Auto, Self::Stacked, Self::SideBySide];
+
+    /// Display label for an arrangement.
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "Auto",
+            Self::Stacked => "Stacked",
+            Self::SideBySide => "Side by side",
+        }
+    }
+}
+
+/// Preferred contour color scale length.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub enum ContourScaleLength {
+    /// Keep the chart’s responsive width.
+    #[default]
+    Auto,
+    /// Use 40 percent of the available width.
+    Percent40,
+    /// Use 60 percent of the available width.
+    Percent60,
+    /// Use 80 percent of the available width.
+    Percent80,
+    /// Use the full available width.
+    Percent100,
+}
+
+impl ContourScaleLength {
+    /// Choices in display order.
+    pub const ALL: [Self; 5] = [
+        Self::Auto,
+        Self::Percent40,
+        Self::Percent60,
+        Self::Percent80,
+        Self::Percent100,
+    ];
+
+    /// Display label for the choice.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "Auto",
+            Self::Percent40 => "40%",
+            Self::Percent60 => "60%",
+            Self::Percent80 => "80%",
+            Self::Percent100 => "100%",
+        }
+    }
+
+    /// Fraction of the available width, or the view default.
+    pub(crate) fn width(self, available: f32, auto: f32) -> f32 {
+        match self {
+            Self::Auto => auto,
+            Self::Percent40 => available * 0.4,
+            Self::Percent60 => available * 0.6,
+            Self::Percent80 => available * 0.8,
+            Self::Percent100 => available * 1.0,
+        }
+    }
+}
+
+/// Preferred contour color scale thickness.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub enum ContourScaleThickness {
+    /// Keep the chart’s responsive thickness.
+    #[default]
+    Auto,
+    /// Use eight logical pixels.
+    Px8,
+    /// Use 16 logical pixels.
+    Px16,
+    /// Use 24 logical pixels.
+    Px24,
+    /// Use 32 logical pixels.
+    Px32,
+    /// Use 50 logical pixels.
+    Px50,
+}
+
+impl ContourScaleThickness {
+    /// Choices in display order.
+    pub const ALL: [Self; 6] = [
+        Self::Auto,
+        Self::Px8,
+        Self::Px16,
+        Self::Px24,
+        Self::Px32,
+        Self::Px50,
+    ];
+
+    /// Display label for the choice.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "Auto",
+            Self::Px8 => "8 px",
+            Self::Px16 => "16 px",
+            Self::Px24 => "24 px",
+            Self::Px32 => "32 px",
+            Self::Px50 => "50 px",
+        }
+    }
+
+    /// Thickness in logical pixels, or the view default.
+    pub(crate) fn pixels(self, auto: f32) -> f32 {
+        match self {
+            Self::Auto => auto,
+            Self::Px8 => 8.0,
+            Self::Px16 => 16.0,
+            Self::Px24 => 24.0,
+            Self::Px32 => 32.0,
+            Self::Px50 => 50.0,
+        }
+    }
+}
 /// The full display-option set shown in the options bar.
 ///
 /// Defaults are the website's (`graph_preferences.js`), except
@@ -265,12 +550,36 @@ pub struct GraphDisplayOptions {
     pub annotations: bool,
     /// Show grid lines.
     pub grid: bool,
-    /// Show the legend row.
+    /// Show the curve legend.
     pub legend: bool,
+    /// Where the legend sits relative to the chart.
+    #[serde(default)]
+    pub legend_position: LegendPosition,
+    /// Label style for known acoustic traces.
+    #[serde(default)]
+    pub legend_labels: LegendLabels,
+    /// Arrange paired plots in Compare and Similar.
+    #[serde(default)]
+    pub paired_arrangement: PairedArrangement,
     /// Show contour colour bars.
     pub colorbar: bool,
+    /// Length of the contour color scale.
+    #[serde(default)]
+    pub contour_scale_length: ContourScaleLength,
+    /// Thickness of the contour color scale.
+    #[serde(default)]
+    pub contour_scale_thickness: ContourScaleThickness,
     /// Show the phase trace where a payload carries one.
     pub phase: bool,
+    /// Wrap phase into the principal interval, when phase variants are published.
+    #[serde(default = "enabled")]
+    pub phase_wrap: bool,
+    /// Use the phase with estimated delay removed, when available.
+    #[serde(default = "enabled")]
+    pub phase_remove_delay: bool,
+    /// Use the group-delay view for On Axis figures with unwrapped phase samples.
+    #[serde(default)]
+    pub group_delay: bool,
     /// Draw marker symbols on curves.
     pub markers: bool,
     /// Octave smoothing width.
@@ -279,6 +588,18 @@ pub struct GraphDisplayOptions {
     pub spl_range: SplRangeOption,
     /// Curve colour palette.
     pub palette: GraphPalette,
+    /// Scale of chart text.
+    #[serde(default)]
+    pub text_size: PlotTextSize,
+    /// Relative width of curve strokes.
+    #[serde(default)]
+    pub line_width: PlotLineWidth,
+    /// Color scale used by contour, surface, and globe views.
+    #[serde(default)]
+    pub contour_palette: Colormap,
+    /// Use 3 dB color bands in the interactive contour map.
+    #[serde(default)]
+    pub contour_bands: bool,
 }
 
 impl Default for GraphDisplayOptions {
@@ -289,12 +610,41 @@ impl Default for GraphDisplayOptions {
             annotations: true,
             grid: true,
             legend: true,
+            legend_position: LegendPosition::Bottom,
+            legend_labels: LegendLabels::Published,
+            paired_arrangement: PairedArrangement::Auto,
             colorbar: true,
+            contour_scale_length: ContourScaleLength::Auto,
+            contour_scale_thickness: ContourScaleThickness::Auto,
             phase: true,
+            phase_wrap: true,
+            phase_remove_delay: true,
+            group_delay: false,
             markers: false,
             smooth: SmoothOption::None,
             spl_range: SplRangeOption::Auto,
             palette: GraphPalette::Default,
+            text_size: PlotTextSize::Standard,
+            line_width: PlotLineWidth::Standard,
+            contour_palette: Colormap::default(),
+            contour_bands: false,
+        }
+    }
+}
+
+const fn enabled() -> bool {
+    true
+}
+
+impl GraphDisplayOptions {
+    pub(crate) fn visible_legend(self) -> Option<LegendPosition> {
+        self.legend.then_some(self.legend_position)
+    }
+
+    pub(crate) fn without_paired_arrangement(self) -> Self {
+        Self {
+            paired_arrangement: PairedArrangement::Auto,
+            ..self
         }
     }
 }
@@ -370,16 +720,25 @@ fn is_freq_axis(x: &[f64]) -> bool {
 /// Applies the data-side options (trend/zones/phase filtering,
 /// annotations, smoothing, palette, markers) to a copy of `plot`
 /// for the generic renderers. Grid/legend/SPL-range are view-side
-/// and handled by the renderers. Default options are the identity.
+/// and handled by the renderers.
 #[must_use]
 pub fn apply_display_options(plot: &PlotData, options: &GraphDisplayOptions) -> PlotData {
-    if *options == GraphDisplayOptions::default() {
+    let customized = GraphDisplayOptions {
+        legend_labels: LegendLabels::Published,
+        ..*options
+    } != GraphDisplayOptions::default();
+    if !customized && !plot.traces.iter().any(|trace| trace.phase.is_some()) {
         return plot.clone();
     }
-    let mut out = plot.clone();
+    let mut out = if options.group_delay {
+        plot.group_delay_plot(options.phase_remove_delay)
+            .unwrap_or_else(|| plot.clone())
+    } else {
+        plot.clone()
+    };
     out.traces.retain(|trace| {
         let name = trace.name.to_lowercase();
-        if !options.phase && name == "phase (deg)" {
+        if !options.phase && trace.is_phase() {
             return false;
         }
         if !options.zones && is_zone_trace(&name) {
@@ -393,14 +752,42 @@ pub fn apply_display_options(plot: &PlotData, options: &GraphDisplayOptions) -> 
     if !options.annotations {
         out.layout.annotations.clear();
     }
+    if out
+        .traces
+        .iter()
+        .any(|trace| trace.visible && trace.phase.is_some())
+        && let Some(axis) = &mut out.layout.y_axis2
+    {
+        axis.title = "Phase (deg)".into();
+        axis.range = options.phase_wrap.then_some((-180.0, 180.0));
+        axis.tick_values.clear();
+        axis.tick_text.clear();
+    }
     let octaves = options.smooth.octaves();
     let mut palette_index = 0_usize;
     for trace in &mut out.traces {
-        if octaves > 0.0 && trace.kind == TraceKind::Scatter && is_freq_axis(&trace.x) {
+        if let Some(reference) = trace.group_delay_reference() {
+            trace.stroke_width *= options.line_width.scale();
+            if options.palette == GraphPalette::Monochrome {
+                let gray = reference.gray;
+                trace.color = D3Color::rgb(gray, gray, gray);
+            }
+            continue;
+        }
+        let phase = trace.is_phase();
+        if phase {
+            trace.display_phase(options.phase_wrap, options.phase_remove_delay);
+        } else if octaves > 0.0 && trace.kind == TraceKind::Scatter && is_freq_axis(&trace.x) {
             trace.y = smooth_octaves_xy(&trace.x, &trace.y, octaves);
         }
         let name = trace.name.to_lowercase();
         let helper = is_trend_trace(&name) || is_zone_trace(&name) || trace.fill.is_some();
+        if matches!(
+            trace.kind,
+            TraceKind::Scatter | TraceKind::ScatterPolar | TraceKind::ScatterPolarCategorical
+        ) {
+            trace.stroke_width *= options.line_width.scale();
+        }
         let recolorable = !helper
             && matches!(
                 trace.kind,
@@ -415,7 +802,7 @@ pub fn apply_display_options(plot: &PlotData, options: &GraphDisplayOptions) -> 
             }
             palette_index += 1;
         }
-        if trace.kind == TraceKind::Scatter && !helper {
+        if customized && trace.kind == TraceKind::Scatter && !helper && !phase {
             trace.mode = match (options.markers, trace.mode) {
                 (true, TraceMode::Lines) => TraceMode::LinesMarkers,
                 (false, TraceMode::LinesMarkers) => TraceMode::Lines,
@@ -439,18 +826,38 @@ pub enum OptionMenu {
     Grid,
     /// Legend on/off.
     Legend,
+    /// Length of known legend labels.
+    LegendLabels,
+    /// Arrangement of two comparison plots.
+    PairedArrangement,
     /// Phase trace on/off.
     Phase,
+    /// Wrap phase into the principal interval.
+    PhaseWrap,
+    /// Remove the estimated linear time delay.
+    PhaseDelay,
+    /// Switch between the On Axis response and group delay.
+    GroupDelay,
     /// Markers on/off.
     Markers,
     /// Contour colour bar on/off.
     Colorbar,
+    /// Length of the contour color scale.
+    ContourScaleLength,
+    /// Thickness of the contour color scale.
+    ContourScaleThickness,
+    /// Switch the interactive contour map between smooth color and 3 dB bands.
+    ContourBands,
     /// Smoothing choice.
     Smooth,
     /// SPL range choice.
     SplRange,
     /// Palette choice.
     Palette,
+    /// Text scale choice.
+    TextSize,
+    /// Curve width choice.
+    LineWidth,
     /// Contour colourscale choice (drives the existing `Colormap`).
     Colorscale,
     /// Contour render mode (isoline / surface / heatmap), moved
@@ -483,10 +890,13 @@ impl OptionMenu {
                 | Self::Zones
                 | Self::Annotations
                 | Self::Grid
-                | Self::Legend
                 | Self::Phase
+                | Self::PhaseWrap
+                | Self::PhaseDelay
+                | Self::GroupDelay
                 | Self::Markers
                 | Self::Colorbar
+                | Self::ContourBands
                 | Self::Wireframe
                 | Self::Isolines
                 | Self::SurfaceGrid
@@ -502,12 +912,22 @@ impl OptionMenu {
             Self::Annotations => "Notes",
             Self::Grid => "Grid",
             Self::Legend => "Legend",
+            Self::LegendLabels => "Legend labels",
+            Self::PairedArrangement => "Paired plots",
             Self::Phase => "Phase",
+            Self::PhaseWrap => "Wrap phase",
+            Self::PhaseDelay => "Remove estimated delay",
+            Self::GroupDelay => "Group delay",
             Self::Markers => "Markers",
             Self::Colorbar => "Colorbar",
+            Self::ContourScaleLength => "Scale length",
+            Self::ContourScaleThickness => "Scale thickness",
+            Self::ContourBands => "3 dB bands",
             Self::Smooth => "Smooth",
             Self::SplRange => "SPL",
             Self::Palette => "Palette",
+            Self::TextSize => "Plot text",
+            Self::LineWidth => "Curve width",
             Self::Colorscale => "Scale",
             Self::RenderMode => "Render",
             Self::Plane => "Plane",
@@ -529,12 +949,22 @@ impl OptionMenu {
             Self::Annotations => "annotations",
             Self::Grid => "grid",
             Self::Legend => "legend",
+            Self::LegendLabels => "legend-labels",
+            Self::PairedArrangement => "paired-arrangement",
             Self::Phase => "phase",
+            Self::PhaseWrap => "phase-wrap",
+            Self::PhaseDelay => "phase-delay",
+            Self::GroupDelay => "group-delay",
             Self::Markers => "markers",
             Self::Colorbar => "colorbar",
+            Self::ContourScaleLength => "scale-length",
+            Self::ContourScaleThickness => "scale-thickness",
+            Self::ContourBands => "contour-bands",
             Self::Smooth => "smooth",
             Self::SplRange => "splrange",
             Self::Palette => "palette",
+            Self::TextSize => "text-size",
+            Self::LineWidth => "line-width",
             Self::Colorscale => "colorscale",
             Self::RenderMode => "render",
             Self::Plane => "plane",
@@ -567,10 +997,14 @@ pub enum OptionMenuKind {
     Contour,
     /// Polar-contour view.
     PolarContour,
+    /// Angular slice through a contour grid.
+    ContourCut,
     /// 3D surface view.
     Surface,
     /// Sphere view.
     Sphere,
+    /// Measured directivity in polar coordinates.
+    Globe,
     /// Polar directivity view.
     PolarDirectivity,
 }
@@ -617,8 +1051,11 @@ pub fn menus_for(kind: OptionMenuKind, has_phase: bool) -> Vec<OptionMenu> {
         OptionMenuKind::GenericBar => vec![M::Grid, M::Legend, M::Palette],
         OptionMenuKind::Contour => vec![M::Colorscale, M::Colorbar],
         OptionMenuKind::PolarContour => vec![M::Colorscale, M::Colorbar],
+        OptionMenuKind::Globe => vec![M::Colorscale, M::Colorbar, M::Grid, M::ContourBands],
+        OptionMenuKind::ContourCut => vec![M::Colorscale, M::Grid],
         OptionMenuKind::Surface => vec![
             M::Colorscale,
+            M::Colorbar,
             M::Wireframe,
             M::Isolines,
             M::SurfaceGrid,
@@ -626,6 +1063,7 @@ pub fn menus_for(kind: OptionMenuKind, has_phase: bool) -> Vec<OptionMenu> {
         ],
         OptionMenuKind::Sphere => vec![
             M::Colorscale,
+            M::Colorbar,
             M::Wireframe,
             M::Isolines,
             M::Opacity,
@@ -651,31 +1089,29 @@ static TEST_OPTIONS: std::sync::Mutex<Option<GraphDisplayOptions>> = std::sync::
 
 /// Loads persisted options, falling back to the website defaults.
 #[must_use]
+pub fn load_graph_options() -> GraphDisplayOptions {
+    load_stored_graph_options().unwrap_or_default()
+}
+
 #[allow(
     clippy::needless_return,
     reason = "cfg-gated test/wasm stores return early"
 )]
-pub fn load_graph_options() -> GraphDisplayOptions {
+pub(crate) fn load_stored_graph_options() -> Option<GraphDisplayOptions> {
     #[cfg(test)]
     {
-        return TEST_OPTIONS
-            .lock()
-            .ok()
-            .and_then(|guard| *guard)
-            .unwrap_or_default();
+        return TEST_OPTIONS.lock().ok().and_then(|guard| *guard);
     }
     #[cfg(all(not(test), not(target_family = "wasm")))]
     {
-        let stored = keyring::Entry::new(crate::auth::KEY_SERVICE, OPTIONS_ACCOUNT)
+        let stored = keyring::Entry::new("gpui-spinorama", OPTIONS_ACCOUNT)
             .ok()
             .and_then(|entry| entry.get_password().ok());
-        return stored
-            .and_then(|text| serde_json::from_str(&text).ok())
-            .unwrap_or_default();
+        return stored.and_then(|text| serde_json::from_str(&text).ok());
     }
     #[cfg(target_family = "wasm")]
     {
-        GraphDisplayOptions::default()
+        None
     }
 }
 
@@ -691,7 +1127,7 @@ pub fn save_graph_options(options: &GraphDisplayOptions) {
     #[cfg(all(not(test), not(target_family = "wasm")))]
     {
         if let (Ok(entry), Ok(text)) = (
-            keyring::Entry::new(crate::auth::KEY_SERVICE, OPTIONS_ACCOUNT),
+            keyring::Entry::new("gpui-spinorama", OPTIONS_ACCOUNT),
             serde_json::to_string(options),
         ) {
             let _ = entry.set_password(&text);
@@ -706,6 +1142,24 @@ pub fn save_graph_options(options: &GraphDisplayOptions) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legend_aliases_match_the_website() {
+        let labels = include_str!("../../../../src/website/plot-labels.js");
+        let (_, labels) = labels.split_once("export const labelShort = {").unwrap();
+        let (labels, _) = labels.split_once("};").unwrap();
+        let pairs = labels
+            .lines()
+            .filter_map(|line| line.trim().split_once(": "));
+        assert_eq!(pairs.clone().count(), LEGEND_ALIASES.len());
+        for (name, short) in pairs {
+            let name = name.trim_matches('\'');
+            let short = short.trim_end_matches(',').trim_matches('\'');
+            assert_eq!(LegendLabels::Short.format(name), short);
+            assert_eq!(LegendLabels::Full.format(short), name);
+        }
+        assert_eq!(LegendLabels::Short.format("70°"), "70°");
+    }
     use crate::types::trace::{Annotation, GenericTrace, PlotData};
 
     fn trace(name: &str) -> GenericTrace {

@@ -10,12 +10,6 @@
     <%include file="headphone_nav_search.html"/>
     <%namespace name="util"  module="website.utils" import="*"/>
 
-    <script>
-      Handlebars.registerHelper("isNotEmpty", function (value) {
-        return Object.keys(value).length > 0;
-      });
-    </script>
-
     <script id="templateEQ" type="text/x-handlebars-template">
       <table class="table">
         <tr>
@@ -28,31 +22,32 @@
           <td class="has-text-centered">
             <nav class="level">
               <div class="level-left">
-		{{#if (isNotEmpty othereq)}}
+		{{#if alternatives.length}}
                 <div class="control">
                   <div class="select is-small">
                     <select id="eq-select-{{id}}">
-                      <option value="{{autoeq.key}}">{{autoeq.name}}</option>
-                      {{#each othereq}}
+                      <option value="{{primary.key}}">{{primary.name}}</option>
+                      {{#each alternatives}}
                       <option value="{{key}}">{{name}}</option>
                       {{/each}}
                     </select>
                   </div>
                 </div>
 		{{else}}
-                <span>{{autoeq.name}}</span>
+                <span>{{primary.name}}</span>
 		{{/if}}
               </div>
             </nav>
           </td>
         </tr>
-        <tr id="eq-{{id}}-autoeq">
+        {{#each presets}}
+        <tr class="{{#unless selected}}hidden{{/unless}}" data-eq-preset="{{key}}">
           <td>
             <table class="table is-striped">
               <thead>
                 <tr>
                   <td colspan="4" class="has-text-centered">
-                    Set preamp gain to: <b>{{autoeq.preamp_gain}}dB</b>.
+                    Set preamp gain to: <b>{{preamp_gain}}dB</b>.
                   </td>
                 </tr>
                 <tr>
@@ -63,7 +58,7 @@
                 </tr>
               </thead>
               <tbody>
-                {{#each autoeq.peq}}
+                {{#each peq}}
                 <tr>
                     <td>{{this.type}}</td>
                     <td>{{this.freq}}</td>
@@ -73,13 +68,14 @@
                 {{/each}}
                 <tr>
                   <td colspan="4" class="has-text-centered">
-                    <a class="button is-link is-light" href="{{autoeq.url}}">Download EQ</a>
+                    <a class="button is-link is-light" href="{{url}}">Download EQ</a>
                   </td>
                 </tr>
               </tbody>
             </table>
           </td>
         </tr>
+        {{/each}}
       </table>
     </script>
 

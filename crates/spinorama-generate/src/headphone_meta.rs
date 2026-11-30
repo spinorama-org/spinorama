@@ -217,10 +217,26 @@ pub fn load_catalogue(datas_dir: &Path) -> Result<Vec<(String, Json)>> {
     let Some(toml::Value::Table(entries)) = doc.remove("headphones") else {
         bail!("missing headphones table in {}", path.display());
     };
-    entries
+    let mut catalogue: Vec<(String, Json)> = entries
         .into_iter()
         .map(|(name, value)| Ok((name, toml_to_json(value)?)))
-        .collect()
+        .collect::<Result<_>>()?;
+    // Always explicit, mirroring speaker metadata: absent means the
+    // public API may distribute the traces (`true`).
+    for (_, record) in &mut catalogue {
+        if let Some(Json::Obj(measurements)) = record
+            .obj_mut()
+            .and_then(|pairs| pairs.iter_mut().find(|(k, _)| k == "measurements"))
+            .map(|(_, value)| value)
+        {
+            for (_, measurement) in measurements.iter_mut() {
+                if !measurement.contains("public_api") {
+                    measurement.set("public_api", Json::Bool(true));
+                }
+            }
+        }
+    }
+    Ok(catalogue)
 }
 
 // ---------------------------------------------------------------------------

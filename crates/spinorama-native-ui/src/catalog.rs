@@ -1,0 +1,773 @@
+use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
+use std::collections::BTreeMap;
+
+pub(crate) const SITE: &str = "https://www.spinorama.org/";
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(transparent)]
+pub(crate) struct Catalog(BTreeMap<String, Speaker>);
+
+#[derive(Debug, Deserialize)]
+struct Speaker {
+    #[serde(default)]
+    brand: String,
+    model: Option<String>,
+    #[serde(default)]
+    shape: String,
+    #[serde(default, rename = "type")]
+    power: String,
+    amount: Option<String>,
+    price: Option<Number>,
+    #[serde(default)]
+    default_measurement: String,
+    #[serde(default)]
+    measurements: BTreeMap<String, Measurement>,
+    #[serde(default)]
+    nearest: Vec<(f64, String)>,
+}
+
+#[derive(Debug, Deserialize)]
+struct Measurement {
+    origin: String,
+    #[serde(default)]
+    quality: String,
+    #[serde(default)]
+    format: String,
+    license: Option<String>,
+    public_api: Option<bool>,
+    review: Option<String>,
+    review_published: Option<Number>,
+    reviews: Option<BTreeMap<String, String>>,
+    notes: Option<String>,
+    pref_rating: Option<Rating>,
+    pref_rating_eq: Option<Rating>,
+    estimates: Option<Estimates>,
+    computed_sensitivity: Option<Sensitivity>,
+    sensitivity: Option<Sensitivity>,
+    specifications: Option<Specifications>,
+    plot_images: Option<PlotImages>,
+}
+
+#[derive(Debug, Deserialize)]
+struct PlotImages {
+    reference: Vec<String>,
+    eq: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+pub(crate) enum Number {
+    Numeric(f64),
+    Text(String),
+}
+
+impl Number {
+    pub(crate) fn value(&self) -> Option<f64> {
+        let number = match self {
+            Self::Numeric(number) => *number,
+            Self::Text(text) => text.trim().parse().ok()?,
+        };
+        number.is_finite().then_some(number)
+    }
+}
+
+pub(crate) fn measurement_reviews<'a>(
+    review: Option<&'a str>,
+    named: Option<&'a BTreeMap<String, String>>,
+) -> impl Iterator<Item = (&'a str, &'a str)> {
+    let review = review
+        .filter(|url| !named.is_some_and(|links| links.values().any(|named_url| named_url == url)));
+    named
+        .into_iter()
+        .flat_map(|links| links.iter())
+        .map(|(reviewer, url)| (reviewer.as_str(), url.as_str()))
+        .chain(review.map(|url| ("", url)))
+}
+
+#[derive(Debug, Deserialize)]
+struct Rating {
+    pref_score: Option<f64>,
+    pref_score_wsub: Option<f64>,
+    lfx_hz: Option<f64>,
+    nbd_on_axis: Option<f64>,
+    nbd_pred_in_room: Option<f64>,
+    sm_pred_in_room: Option<f64>,
+}
+
+#[derive(Debug, Deserialize)]
+struct Estimates {
+    #[serde(rename = "ref_3dB")]
+    f3: Option<f64>,
+    #[serde(rename = "ref_6dB")]
+    f6: Option<f64>,
+    ref_band: Option<f64>,
+}
+
+#[derive(Debug, Deserialize)]
+struct Sensitivity {
+    computed: Option<f64>,
+    sensitivity_1m: Option<Number>,
+}
+
+#[derive(Debug, Deserialize)]
+struct Specifications {
+    impedance: Option<Number>,
+    weight: Option<Number>,
+    size: Option<Size>,
+    #[serde(rename = "SPL")]
+    spl: Option<Spl>,
+}
+
+#[derive(Debug, Deserialize)]
+struct Spl {
+    peak: Option<Number>,
+    max: Option<Number>,
+    continuous: Option<Number>,
+}
+
+#[derive(Debug, Deserialize)]
+struct Size {
+    width: Option<Number>,
+    height: Option<Number>,
+    depth: Option<Number>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub(crate) enum Metric {
+    Price,
+    #[default]
+    Score,
+    ScoreSub,
+    ScoreEq,
+    ScoreEqSub,
+    Lfx,
+    F3,
+    F6,
+    Flatness,
+    Sensitivity,
+    Impedance,
+    Weight,
+    Width,
+    Height,
+    Depth,
+    PeakSpl,
+    NbdOn,
+    NbdRoom,
+    SmoothRoom,
+}
+
+impl Metric {
+    pub(crate) const CUSTOM: &[Self] = &[
+        Self::Price,
+        Self::Score,
+        Self::ScoreSub,
+        Self::Lfx,
+        Self::Sensitivity,
+        Self::Impedance,
+        Self::F3,
+        Self::F6,
+        Self::Weight,
+        Self::Width,
+        Self::Height,
+        Self::Depth,
+    ];
+    pub(crate) const SCORES: [Self; 4] =
+        [Self::Score, Self::ScoreSub, Self::ScoreEq, Self::ScoreEqSub];
+
+    pub(crate) const fn label(self) -> &'static str {
+        match self {
+            Self::Price => "Price each (USD)",
+            Self::Score => "Preference score",
+            Self::ScoreSub => "Score with sub",
+            Self::ScoreEq => "Score with EQ",
+            Self::ScoreEqSub => "Score with EQ and sub",
+            Self::Lfx => "LFX (Hz)",
+            Self::F3 => "F3 (Hz)",
+            Self::F6 => "F6 (Hz)",
+            Self::Flatness => "Flatness (dB)",
+            Self::Sensitivity => "Sensitivity (dB)",
+            Self::Impedance => "Impedance (Ω)",
+            Self::Weight => "Weight (kg)",
+            Self::Width => "Width (mm)",
+            Self::Height => "Height (mm)",
+            Self::Depth => "Depth (mm)",
+            Self::PeakSpl => "Peak SPL (dB)",
+            Self::NbdOn => "On-axis narrow-band deviation",
+            Self::NbdRoom => "In-room narrow-band deviation",
+            Self::SmoothRoom => "In-room smoothness",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Summary<'a> {
+    pub(crate) name: &'a str,
+    pub(crate) brand: &'a str,
+    pub(crate) shape: &'a str,
+    pub(crate) power: &'a str,
+    pub(crate) quality: &'a str,
+    speaker: &'a Speaker,
+    measurement: &'a Measurement,
+}
+
+impl Summary<'_> {
+    pub(crate) fn measurement_count(self) -> usize {
+        self.speaker.measurements.len()
+    }
+
+    pub(crate) fn has_quality(self, quality: &str) -> bool {
+        self.speaker.measurements.values().any(|measurement| {
+            let measured = measurement.quality.as_str();
+            let measured = if measured.is_empty() || measured == "?" {
+                "unknown"
+            } else {
+                measured
+            };
+            measured.eq_ignore_ascii_case(quality)
+        })
+    }
+
+    pub(crate) fn value(self, metric: Metric) -> Option<f64> {
+        let m = self.measurement;
+        let rate = m.pref_rating.as_ref();
+        let eq = m.pref_rating_eq.as_ref();
+        let estimates = m.estimates.as_ref();
+        let value = match metric {
+            Metric::Price => {
+                let price = self.speaker.price.as_ref()?.value()?;
+                Some(
+                    if matches!(self.speaker.amount.as_deref(), None | Some("" | "pair")) {
+                        price / 2.0
+                    } else {
+                        price
+                    },
+                )
+            }
+            Metric::Score => rate?.pref_score,
+            Metric::ScoreSub => rate?.pref_score_wsub,
+            Metric::ScoreEq => eq?.pref_score,
+            Metric::ScoreEqSub => eq?.pref_score_wsub,
+            Metric::Lfx => rate?.lfx_hz,
+            Metric::F3 => estimates?.f3,
+            Metric::F6 => estimates?.f6,
+            Metric::Flatness => estimates?.ref_band,
+            Metric::Sensitivity => {
+                m.computed_sensitivity
+                    .as_ref()
+                    .or(m.sensitivity.as_ref())?
+                    .computed
+            }
+            Metric::Weight => self.specification_value(metric),
+            Metric::Impedance
+            | Metric::Width
+            | Metric::Height
+            | Metric::Depth
+            | Metric::PeakSpl => self.specification_value(metric).map(f64::trunc),
+            Metric::NbdOn => rate?.nbd_on_axis,
+            Metric::NbdRoom => rate?.nbd_pred_in_room,
+            Metric::SmoothRoom => rate?.sm_pred_in_room,
+        }?;
+        value.is_finite().then_some(value)
+    }
+
+    pub(crate) fn score_is_meaningful(self) -> bool {
+        matches!(
+            self.shape,
+            "floorstanders" | "bookshelves" | "center" | "columns" | "liveportable" | "cinema"
+        )
+    }
+}
+
+impl<'a> Summary<'a> {
+    pub(crate) fn reviewers(self) -> impl Iterator<Item = Cow<'a, str>> {
+        self.speaker
+            .measurements
+            .iter()
+            .map(|(version, measurement)| {
+                if measurement.origin.eq_ignore_ascii_case("Misc") && version.starts_with("misc-") {
+                    Cow::Owned(reviewer_version(version))
+                } else {
+                    Cow::Borrowed(measurement.origin.as_str())
+                }
+            })
+    }
+
+    pub(crate) fn has_reviewer(self, reviewer: &str) -> bool {
+        self.speaker
+            .measurements
+            .iter()
+            .any(|(version, measurement)| {
+                measurement.origin.eq_ignore_ascii_case(reviewer)
+                    || reviewer_version(version).eq_ignore_ascii_case(reviewer)
+            })
+    }
+
+    pub(crate) fn latest_review_date(self) -> f64 {
+        self.speaker
+            .measurements
+            .values()
+            .filter_map(|measurement| measurement.review_published.as_ref()?.value())
+            .fold(19_700_101.0, f64::max)
+    }
+
+    pub(crate) fn review_date(self) -> Option<f64> {
+        self.measurement.review_published.as_ref()?.value()
+    }
+
+    pub(crate) fn origin(self) -> &'a str {
+        let origin = &self.measurement.origin;
+        origin.strip_prefix("Vendors-").unwrap_or(origin)
+    }
+
+    pub(crate) fn format(self) -> &'a str {
+        &self.measurement.format
+    }
+
+    pub(crate) fn license(self) -> Option<&'a str> {
+        self.measurement.license.as_deref()
+    }
+
+    /// Licence-restricted (`public_api = false`): colour traces come
+    /// from the authenticated app API and the window is excluded
+    /// from screen capture while this measurement is displayed.
+    pub(crate) fn is_restricted(self) -> bool {
+        self.measurement.public_api == Some(false)
+    }
+
+    pub(crate) fn notes(self) -> Option<&'a str> {
+        self.measurement
+            .notes
+            .as_deref()
+            .filter(|notes| !notes.is_empty())
+    }
+
+    pub(crate) fn review_links(self) -> impl Iterator<Item = (&'a str, &'a str)> {
+        measurement_reviews(
+            self.measurement.review.as_deref(),
+            self.measurement.reviews.as_ref(),
+        )
+    }
+
+    pub(crate) fn model(self) -> Option<&'a str> {
+        self.speaker.model.as_deref()
+    }
+
+    /// Web card SPL line (`Peak/Max/Continuous SPL: N dB`).
+    pub(crate) fn spl_label(self) -> Option<String> {
+        let spl = self.measurement.specifications.as_ref()?.spl.as_ref()?;
+        let (kind, value) = if let Some(value) = &spl.peak {
+            ("Peak", value)
+        } else if let Some(value) = &spl.max {
+            ("Max", value)
+        } else if let Some(value) = &spl.continuous {
+            ("Continuous", value)
+        } else {
+            return None;
+        };
+        let value = value.value()?;
+        Some(format!("{kind} SPL: {value:.0} dB"))
+    }
+
+    pub(crate) fn sensitivity_at_one_meter(self) -> Option<f64> {
+        self.measurement
+            .computed_sensitivity
+            .as_ref()
+            .or(self.measurement.sensitivity.as_ref())?
+            .sensitivity_1m
+            .as_ref()?
+            .value()
+    }
+
+    pub(crate) fn search_range_value(self, metric: Metric) -> Option<f64> {
+        match metric {
+            Metric::Sensitivity => self
+                .sensitivity_at_one_meter()
+                .or_else(|| self.value(metric)),
+            Metric::Lfx | Metric::Weight => self.value(metric).map(f64::trunc),
+            _ => self.value(metric),
+        }
+    }
+
+    pub(crate) fn sorted_size_value(self, metric: Metric) -> Option<f64> {
+        match self.specification(metric)? {
+            Number::Numeric(value) if value.is_finite() => Some(*value),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn specification_value(self, metric: Metric) -> Option<f64> {
+        self.specification(metric)?.value()
+    }
+
+    fn specification(self, metric: Metric) -> Option<&'a Number> {
+        let spec = self.measurement.specifications.as_ref()?;
+        match metric {
+            Metric::Weight => spec.weight.as_ref(),
+            Metric::Width => spec.size.as_ref()?.width.as_ref(),
+            Metric::Height => spec.size.as_ref()?.height.as_ref(),
+            Metric::Depth => spec.size.as_ref()?.depth.as_ref(),
+            Metric::Impedance => spec.impedance.as_ref(),
+            Metric::PeakSpl => spec.spl.as_ref()?.peak.as_ref(),
+            _ => None,
+        }
+    }
+}
+
+pub(crate) fn reviewer_version(version: &str) -> String {
+    ["misc-", "-sealed", "-ported", "-vertical", "-horizontal"]
+        .into_iter()
+        .fold(version.to_ascii_lowercase(), |name, modifier| {
+            name.replacen(modifier, "", 1)
+        })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct MeasurementRef {
+    pub(crate) speaker: String,
+    pub(crate) origin: String,
+    pub(crate) version: String,
+}
+
+impl MeasurementRef {
+    pub(crate) fn image_origin(&self) -> &str {
+        self.origin.strip_prefix("Vendors-").unwrap_or(&self.origin)
+    }
+
+    pub(crate) fn supports_interactive(&self) -> bool {
+        !self.image_origin().eq_ignore_ascii_case("ErinsAudioCorner")
+    }
+
+    pub(crate) fn label(&self) -> String {
+        format!("{} · {}", self.image_origin(), self.version)
+    }
+}
+
+impl Catalog {
+    pub(crate) fn parse(bytes: &[u8]) -> Result<Self, String> {
+        let catalog: Self = serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
+        if catalog.names().next().is_none() {
+            return Err("The speaker catalog has no measurements.".into());
+        }
+        Ok(catalog)
+    }
+
+    pub(crate) fn names(&self) -> impl Iterator<Item = &str> {
+        self.0
+            .iter()
+            .filter(|(_, record)| !record.measurements.is_empty())
+            .map(|(name, _)| name.as_str())
+    }
+
+    pub(crate) fn search_fields(&self) -> impl Iterator<Item = (&str, [&str; 4])> {
+        self.0.iter().map(|(name, speaker)| {
+            let model = speaker
+                .model
+                .as_deref()
+                .unwrap_or_else(|| crate::catalog_search::model_from_name(name, &speaker.brand));
+            (
+                name.as_str(),
+                [
+                    speaker.brand.as_str(),
+                    model,
+                    &speaker.power,
+                    &speaker.shape,
+                ],
+            )
+        })
+    }
+
+    pub(crate) fn summaries(&self) -> impl Iterator<Item = Summary<'_>> {
+        self.0.iter().filter_map(|(name, speaker)| {
+            let measurement = speaker.measurements.get(&speaker.default_measurement)?;
+            Some(Summary {
+                name,
+                brand: &speaker.brand,
+                shape: &speaker.shape,
+                power: &speaker.power,
+                quality: &measurement.quality,
+                speaker,
+                measurement,
+            })
+        })
+    }
+
+    pub(crate) fn measurement_summary(
+        &self,
+        name: &str,
+        version: Option<&str>,
+    ) -> Option<Summary<'_>> {
+        let (name, speaker) = self.0.get_key_value(name)?;
+        let version = version.unwrap_or(&speaker.default_measurement);
+        let measurement = speaker.measurements.get(version).or_else(|| {
+            version
+                .strip_suffix("_eq")
+                .and_then(|base| speaker.measurements.get(base))
+        })?;
+        Some(Summary {
+            name,
+            brand: &speaker.brand,
+            shape: &speaker.shape,
+            power: &speaker.power,
+            quality: &measurement.quality,
+            speaker,
+            measurement,
+        })
+    }
+
+    pub(crate) fn measurement_is_restricted(&self, name: &str, version: &str) -> bool {
+        self.measurement_summary(name, Some(version))
+            .is_some_and(Summary::is_restricted)
+    }
+
+    pub(crate) fn default_measurement(&self, name: &str) -> Option<MeasurementRef> {
+        let speaker = self.0.get(name)?;
+        let (version, measurement) = speaker
+            .measurements
+            .get_key_value(&speaker.default_measurement)
+            .or_else(|| speaker.measurements.first_key_value())?;
+        Some(MeasurementRef {
+            speaker: name.into(),
+            origin: measurement.origin.clone(),
+            version: version.clone(),
+        })
+    }
+
+    pub(crate) fn published_measurements(
+        &self,
+        name: &str,
+    ) -> impl Iterator<Item = MeasurementRef> + '_ {
+        self.0
+            .get_key_value(name)
+            .into_iter()
+            .flat_map(|(name, speaker)| {
+                speaker
+                    .measurements
+                    .iter()
+                    .map(move |(version, measurement)| MeasurementRef {
+                        speaker: name.clone(),
+                        origin: measurement.origin.clone(),
+                        version: version.clone(),
+                    })
+            })
+    }
+
+    pub(crate) fn measurements(&self, name: &str) -> impl Iterator<Item = MeasurementRef> + '_ {
+        self.published_measurements(name).flat_map(|source| {
+            // Graph availability is resolved separately for the EQ variant.
+            let eq = MeasurementRef {
+                version: format!("{}_eq", source.version),
+                ..source.clone()
+            };
+            [source, eq]
+        })
+    }
+
+    pub(crate) fn plot_images(&self, selected: &MeasurementRef) -> Option<&[String]> {
+        let measurements = &self.0.get(&selected.speaker)?.measurements;
+        let (measurement, eq) = match measurements.get(&selected.version) {
+            Some(measurement) => (measurement, false),
+            None => (
+                measurements.get(selected.version.strip_suffix("_eq")?)?,
+                true,
+            ),
+        };
+        if measurement.origin != selected.origin {
+            return None;
+        }
+        let images = measurement.plot_images.as_ref()?;
+        Some(if eq { &images.eq } else { &images.reference })
+    }
+
+    pub(crate) fn neighbors(&self, name: &str) -> impl Iterator<Item = (f64, &str)> {
+        self.0
+            .get(name)
+            .into_iter()
+            .flat_map(|record| record.nearest.iter())
+            .filter(|(_, neighbor)| {
+                self.0
+                    .get(neighbor)
+                    .is_some_and(|record| !record.measurements.is_empty())
+            })
+            .map(|(distance, neighbor)| (*distance, neighbor.as_str()))
+    }
+}
+
+#[cfg(test)]
+pub(crate) const FIXTURE: &str = r#"{
+  "A & B / One": {
+    "default_measurement": "v2",
+    "measurements": {"v1": {"origin": "ASR"}, "v2": {"origin": "Vendors-A & B"}},
+    "nearest": [[0.14, "Other Two"], [0.22, "Other One"], [0.35, "Removed"]]
+  },
+  "Other One": {"default_measurement": "asr", "measurements": {"asr": {"origin": "ASR"}}},
+  "Other Two": {"default_measurement": "asr", "measurements": {"asr": {"origin": "ASR"}}}
+}"#;
+
+#[cfg(test)]
+mod tests {
+    use super::{Catalog, FIXTURE};
+
+    #[test]
+    fn restricted_measurements_come_from_public_api_flag() {
+        let catalog: Catalog = serde_json::from_str(FIXTURE).unwrap();
+        assert!(!catalog.measurement_is_restricted("Other One", "asr"));
+
+        let mut value: serde_json::Value = serde_json::from_str(FIXTURE).unwrap();
+        value["Other One"]["measurements"]["asr"]["public_api"] = false.into();
+        let catalog: Catalog = serde_json::from_value(value).unwrap();
+        assert!(catalog.measurement_is_restricted("Other One", "asr"));
+        // EQ variants inherit the base measurement's flag.
+        assert!(catalog.measurement_is_restricted("Other One", "asr_eq"));
+        assert!(!catalog.measurement_is_restricted("Other Two", "asr"));
+        assert!(!catalog.measurement_is_restricted("Missing", "asr"));
+    }
+    use crate::comparison::{Comparison, Request};
+    use crate::eq::EqKind;
+    use crate::headphones::{GraphView, HeadphoneGraph};
+    use crate::preferences::LocalState;
+    use crate::public_assets::PublicAssets;
+    use crate::published_catalog::{CatalogBatch, CatalogFile};
+
+    #[test]
+    #[ignore = "Downloads published Spinorama catalogs and assets"]
+    fn published_catalogs_and_assets_reopen_without_a_connection() {
+        let directory = tempfile::tempdir().unwrap();
+        let local = LocalState::open(Some(directory.path()));
+        let online = PublicAssets::new(local.public_asset_directory(), true);
+        let offline = PublicAssets::new(local.public_asset_directory(), false);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let catalogs = CatalogBatch::refresh(Some(directory.path()), None)
+                .await
+                .expect("download public catalogs")
+                .unwrap();
+            let saved = CatalogBatch::cached(Some(directory.path()));
+            let catalog = catalogs.speakers.unwrap();
+            let reference = catalog.default_measurement("KEF R3").unwrap();
+            let neighbor = catalog.default_measurement("KEF R3 Meta").unwrap();
+            assert_eq!(
+                saved
+                    .speakers
+                    .unwrap()
+                    .default_measurement("KEF R3")
+                    .as_ref(),
+                Some(&reference)
+            );
+
+            let catalog = catalogs.headphones.unwrap();
+            let name = "1More P50";
+            let (_, headphone) = catalog.entries().find(|(key, _)| *key == name).unwrap();
+            let version = headphone.default_measurement.clone();
+            let graph = HeadphoneGraph {
+                name: name.into(),
+                origin: headphone.measurements[&version].origin.clone(),
+                version,
+                view: GraphView::Reference,
+                deviation: false,
+            };
+            assert!(
+                saved
+                    .headphones
+                    .unwrap()
+                    .entries()
+                    .any(|(key, _)| key == name)
+            );
+
+            for (kind, name, library, cached_library) in [
+                (
+                    EqKind::Speaker,
+                    "KEF R3",
+                    catalogs.speaker_eq.unwrap(),
+                    saved.speaker_eq.unwrap(),
+                ),
+                (
+                    EqKind::Headphone,
+                    name,
+                    catalogs.headphone_eq.unwrap(),
+                    saved.headphone_eq.unwrap(),
+                ),
+            ] {
+                let (_, preset) = library.get(name).unwrap().preset(None).unwrap();
+                let url = preset.file_url(kind).unwrap();
+                let original = online.preset(url.clone()).await.unwrap();
+                let (_, preset) = cached_library.get(name).unwrap().preset(None).unwrap();
+                assert_eq!(preset.file_url(kind).as_ref(), Some(&url));
+                let copy = offline.preset(url).await.unwrap();
+                assert!(copy.saved);
+                assert_eq!(copy.value, original.value);
+            }
+
+            for url in [
+                crate::comparison::image_url(&reference, "CEA2034"),
+                graph.url("webp"),
+            ] {
+                assert!(offline.picture(url.clone()).await.is_err());
+                assert!(!online.picture(url.clone()).await.unwrap().saved);
+                assert!(offline.picture(url).await.unwrap().saved);
+            }
+            assert!(
+                offline
+                    .picture(crate::comparison::image_url(&reference, "On Axis"))
+                    .await
+                    .is_err()
+            );
+
+            let comparison = Request {
+                measurements: [reference, neighbor],
+                graph: "SPL Horizontal Contour",
+            };
+            let options = crate::comparison::PictureOptions::default();
+            comparison.load(&online, options).await.unwrap();
+            let Comparison::Pair(images) = comparison.load(&offline, options).await.unwrap() else {
+                panic!("expected saved contour pictures");
+            };
+            assert!(
+                images
+                    .images()
+                    .iter()
+                    .all(|image| image.is_some_and(|image| image.saved))
+            );
+        });
+    }
+
+    #[test]
+    fn cached_catalog_validates_the_generated_snapshot_when_supplied() {
+        let Ok(path) = std::env::var("SPINORAMA_SPEAKER_CATALOG_FIXTURE") else {
+            return;
+        };
+        let data = std::fs::read(path).unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let cache = directory.path().join("speaker-catalog-v1.json");
+        crate::preferences::replace_file(&cache, &data).unwrap();
+        let catalog =
+            CatalogFile::read(Some(&cache), Catalog::parse).expect("valid generated catalog");
+        assert!(catalog.names().count() > 1_000);
+        let measurement = catalog.default_measurement("KEF R3").unwrap();
+        assert_eq!(measurement.version, "asr");
+        assert_eq!(measurement.origin, "ASR");
+        crate::preferences::replace_file(&cache, b"{}").unwrap();
+        assert!(CatalogFile::read(Some(&cache), Catalog::parse).is_none());
+    }
+
+    #[test]
+    fn selection_preserves_origins_and_published_neighbor_order() {
+        let catalog: Catalog = serde_json::from_str(FIXTURE).unwrap();
+        let selected = catalog.default_measurement("A & B / One").unwrap();
+        assert_eq!(selected.version, "v2");
+        assert_eq!(selected.origin, "Vendors-A & B");
+        assert_eq!(selected.image_origin(), "A & B");
+        assert_eq!(
+            catalog.neighbors("A & B / One").collect::<Vec<_>>(),
+            [(0.14, "Other Two"), (0.22, "Other One")],
+        );
+        assert!(
+            catalog
+                .measurements("A & B / One")
+                .any(|m| m.version == "v2_eq" && m.origin == selected.origin)
+        );
+    }
+}

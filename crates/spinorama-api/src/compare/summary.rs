@@ -297,8 +297,11 @@ pub(super) fn render(
             }
         } else {
             let bundle = parse_bundle(std::str::from_utf8(bytes)?)?;
-            let freq = bundle.freqs();
-            ensure!(!freq.is_empty(), "invalid response bundle");
+            let legacy_grid = bundle.freqs();
+            ensure!(
+                bundle.freq_max > bundle.freq_min && bundle.freq_min > 0.0,
+                "invalid response bundle"
+            );
             let mut range = axis_range(&[&bundle], "y").unwrap_or((-45.0, 5.0));
             if index < 2 {
                 range = eq_response_range(&[&bundle]);
@@ -404,18 +407,13 @@ pub(super) fn render(
                     annotations::fill_zone(&mut image, &polygon, shade, trace.opacity.min(0.25));
                     continue;
                 }
-                let values = smooth_octaves(
-                    &trace.values,
-                    bundle.points,
-                    bundle.freq_min,
-                    bundle.freq_max,
-                    opts.smooth_oct,
-                );
+                let freq = trace.frequencies(&legacy_grid);
+                let values = smooth_octaves(freq, &trace.values, opts.smooth_oct);
                 let points: Vec<_> = freq
                     .iter()
                     .zip(values)
                     .map(|(f, v)| {
-                        if v.is_finite() {
+                        if f.is_finite() && *f > 0.0 && v.is_finite() {
                             (map_x(*f), map_y(v, limits))
                         } else {
                             (f64::NAN, f64::NAN)
@@ -526,12 +524,7 @@ pub(super) fn render(
         draw_segment(&mut image, (x0, y0), (x0, y1), ink, 1.0);
         draw_segment(&mut image, (x0, y1), (x1, y1), ink, 1.0);
     }
-    harden(
-        &image,
-        &format!("graph/{MEASUREMENT}/{name}"),
-        &watermark_text(source),
-        font.as_ref(),
-    )
+    attributed_webp(&image, &attribution_text(source), font.as_ref())
 }
 
 #[cfg(test)]

@@ -646,7 +646,7 @@
    Speaker Cards
    ========================================================================== */
 
-.graph { width: max(400px, 100%); }
+.graph { width: 100%; min-width: 0; }
 
 .card-min {
   min-block-size: min(300px, 60%);

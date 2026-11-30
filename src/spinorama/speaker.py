@@ -31,7 +31,13 @@ from spinorama.constant_paths import (
     CPATH_PRIVATE_SPEAKERS,
     DEFAULT_FREQ_RANGE,
 )
-from spinorama.image_export import source_label, write_public_webp_batch, write_trace_bundle
+from spinorama.image_export import (
+    is_current_trace_bundle,
+    is_lossless_webp,
+    source_label,
+    write_public_webp_batch,
+    write_trace_bundle,
+)
 from spinorama.measurements import Measurements
 from spinorama.misc import measurements_valid_freq_range, sanitize_filename, write_multiformat
 from spinorama.filters.peq import Peq, peq_preamp_gain
@@ -780,7 +786,7 @@ def emit_figures(
 
     The pristine Plotly JSON and the comparison trace bundle go to the
     private speakers root (served only through the key-gated API); the
-    public dist tree receives only the hardened WebP picture. Set
+    public dist tree receives only the lossless WebP picture. Set
     ``SPINORAMA_EMIT_PUBLIC_IMAGES=0`` to skip image rendering (faster
     data-only rebuilds); JSON and bundles are still written privately.
 
@@ -790,7 +796,7 @@ def emit_figures(
     emit_images = os.environ.get("SPINORAMA_EMIT_PUBLIC_IMAGES", "1") != "0"
     private_root = get_private_speakers_root()
     source = source_label(origin, version_key)
-    image_items: list[tuple[object, str, str, str]] = []
+    image_items: list[tuple[object, str, str]] = []
     for key, graph in graphs.items():
         if graph is None:
             continue
@@ -799,17 +805,19 @@ def emit_figures(
             speaker, origin, version_key, key, "json", root=private_root
         )
         filename_webp = build_filename(speaker, origin, version_key, key, "webp")
+        bundle_path = os.path.join(
+            os.path.dirname(filename_json), "traces", key.replace("_smoothed", "") + ".json"
+        )
         json_stale = (
             force_print
             or not os.path.exists(filename_json)
             or os.path.getsize(filename_json) == 0
         )
-        webp_stale = emit_images and (
-            force_print
-            or not os.path.exists(filename_webp)
-            or os.path.getsize(filename_webp) == 0
+        webp_stale = emit_images and (force_print or not is_lossless_webp(filename_webp))
+        bundle_stale = json_stale or (
+            os.path.isfile(bundle_path) and not is_current_trace_bundle(bundle_path)
         )
-        if not json_stale and not webp_stale:
+        if not (json_stale or webp_stale or bundle_stale):
             continue
 
         try:
@@ -818,15 +826,10 @@ def emit_figures(
                 with open(filename_json, "w", encoding="utf-8") as f_d:
                     f_d.write(content)
                 updated += 1
-                bundle_path = os.path.join(
-                    os.path.dirname(filename_json),
-                    "traces",
-                    key.replace("_smoothed", "") + ".json",
-                )
+            if bundle_stale:
                 write_trace_bundle(graph, key, bundle_path)
             if webp_stale:
-                seed = f"{speaker}/{origin}/{version_key}/{key}"
-                image_items.append((graph, filename_webp, seed, source))
+                image_items.append((graph, filename_webp, source))
         except Exception:
             logger.exception("Got unkown error for %s: %s", speaker, filename_json)
 

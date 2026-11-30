@@ -17,3 +17,5 @@ gpui-ui-kit.workspace = true
 log.workspace = true
 android-activity.workspace = true
 android_logger.workspace = true
+jni = "0.22.4"
+tokio = { workspace = true, features = ["sync"] }

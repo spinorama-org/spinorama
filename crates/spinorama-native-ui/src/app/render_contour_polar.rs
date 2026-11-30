@@ -29,7 +29,8 @@ impl SpinoramaApp {
         let log_freq_max = freq_max.ln();
 
         // Color scale
-        let color_scale = self.contour_colormap.color_scale();
+        let display = self.speaker_display();
+        let color_scale = display.contour_palette.color_scale();
 
         // Published pictures use the fixed Python contour scale
         // (-30..+3 dB) so globes are comparable across speakers;
@@ -297,7 +298,7 @@ impl SpinoramaApp {
                     &colorbar_label_font,
                 ))
             }));
-        let (colorbar, colorbar_labels) = if self.graph_options.colorbar {
+        let (colorbar, colorbar_labels) = if display.colorbar {
             (colorbar, colorbar_labels)
         } else {
             (div(), div())

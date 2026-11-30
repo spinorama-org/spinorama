@@ -1,19 +1,14 @@
 <%namespace name="util" module="website.utils" import="*"/>
 <%
-  print_warning = False
-  default = meta[headphone].get('default_measurement')
-  default_origin = None
-  if default != g_key:
-      print_warning = True
-  default_origin = meta[headphone]['measurements'].get(default).get('origin')
-  default_origin = default_origin.replace('Vendors-', '')
-  current        = meta[headphone]['measurements'].get(g_key, None)
-  current_eqs    = meta[headphone].get('eqs', None)
+  default       = meta[headphone].get('default_measurement', 'asr')
+  current       = meta[headphone].get('measurements', {}).get(g_key)
+  current_eqs   = meta[headphone].get('eqs') if g_key == default else None
   hp_brand  = meta[headphone].get('brand')
   hp_model  = meta[headphone].get('model')
   hp_shape  = meta[headphone].get('shape')
   hp_price  = meta[headphone].get('price')
   hp_type   = meta[headphone].get('type')
+  hp_source = meta[headphone].get('connectivity_source')
   hp_path = '/headphones/{} {}/'.format(hp_brand, hp_model)
 %>
 
@@ -23,8 +18,10 @@ ${hp_brand} ${hp_model} is
 a wireless
 % elif hp_type == 'hybrid':
 a hybrid (wired+wireless)
-% else:
+% elif hp_type == 'wired':
 a wired
+% else:
+an
 % endif
 ${hp_shape} headphone
 % if hp_price not in ('?', '', None):
@@ -85,7 +82,7 @@ Links to other reviews: <a href="${review}">${key} review</a>
 %>
 % if notes is not None:
 <li>
-    <span class="tag is-warning">Note:</span> ${notes}.
+    <span class="tag is-warning">Note:</span> ${notes | h}
 </li>
 % endif
 </%def>
@@ -128,18 +125,6 @@ Links to other reviews: <a href="${review}">${key} review</a>
 % endif
 </%def>
 
-% if print_warning:
-<article class="message is-warning">
-  <h2 class="message-header">
-    <span>Notice</span>
-    <button class="delete" aria-label="delete"></button>
-  </h2>
-  <div class="message-body">
-    We have multiple measurements for this headphone. Click <a href="../${default_origin | space2url}/index_${default}.html">here</a> to see the default one.
-  </div>
-</article>
-% endif
-
 <article class="message is-info">
   <h2 class="message-header">
     ${headphone_header(meta[headphone])}
@@ -153,6 +138,9 @@ Links to other reviews: <a href="${review}">${key} review</a>
         ${headphone_reviews(current)}
         ${headphone_notes(current)}
         ${headphone_specifications(current)}
+        % if hp_source:
+        <li><a href="${hp_source | h}">Connectivity source</a></li>
+        % endif
       </ul>
       % endif
     </div>

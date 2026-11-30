@@ -33,6 +33,36 @@ APPROVED_EXAMPLES = {
 }
 
 MAX_JSON_BYTES = 32 * 1024 * 1024
+CATALOGUE_MANIFEST = "native-catalog-v1.json"
+NATIVE_CATALOGUE_FILES = (
+    "metadata.json",
+    "headphone_metadata.json",
+    "eqdata.json",
+    "headphone_eqdata.json",
+)
+APP_SIGNING = pathlib.Path(__file__).resolve().parents[1] / "conf/mobile-app-signing.json"
+APP_ID = "org.spinorama.app"
+APPLE_ASSOCIATION = ".well-known/apple-app-site-association"
+ANDROID_ASSOCIATION = ".well-known/assetlinks.json"
+APP_ASSOCIATIONS = (APPLE_ASSOCIATION, ANDROID_ASSOCIATION)
+APP_LINK_PATHS = (
+    "/",
+    "/index.html",
+    "/compare.html",
+    "/similar.html",
+    "/scores.html",
+    "/statistics.html",
+    "/eqs.html",
+    "/headphones.html",
+    "/headphone_scores.html",
+    "/headphone_eqs.html",
+    "/customization.html",
+    "/docs",
+    "/docs/",
+    "/docs/index.html",
+    "/speakers/*.html",
+    "/headphones/*.html",
+)
 CATALOGUE = re.compile(
     r"json/(?:metadata(?:-head|-20[0-9]{2})?|headphone_metadata|eqdata|headphone_eqdata)\.json$"
 )
@@ -40,6 +70,7 @@ RECORD_FIELDS = set(
     [
         "amount",
         "brand",
+        "connectivity_source",
         "default_eq",
         "default_measurement",
         "measurements",
@@ -62,11 +93,15 @@ MEASUREMENT_FIELDS = set(
         "estimates_eq",
         "extras",
         "format",
+        "license",
         "notes",
         "origin",
         "parameters",
+        "plot_images",
         "pref_rating",
         "pref_rating_eq",
+        "public_api",
+        "public_graphs",
         "quality",
         "review",
         "review_published",
@@ -79,6 +114,11 @@ MEASUREMENT_FIELDS = set(
         "sensitivity_mV_94dB",
     ]
 )
+HEADPHONE_GRAPH_NAMES = {
+    "reference": ("Frequency Response Compensated", "Target Deviation"),
+    "autoeq_flat": ("Frequency Response", "Target Deviation"),
+    "autoeq_score": ("Frequency Response", "Target Deviation"),
+}
 PUBLIC_SUFFIXES = {
     ".html",
     ".css",
@@ -109,6 +149,40 @@ def scalar_tree(value):
     return value is None or isinstance(value, (str, int, float, bool))
 
 
+def valid_measurement(measurement):
+    if not isinstance(measurement, dict) or not set(measurement) <= MEASUREMENT_FIELDS:
+        return False
+    if "license" in measurement and not isinstance(measurement["license"], str):
+        return False
+    if "public_api" in measurement and not isinstance(measurement["public_api"], bool):
+        return False
+    if not scalar_tree(measurement):
+        return False
+    if "plot_images" in measurement:
+        images = measurement["plot_images"]
+        if (
+            not isinstance(images, dict)
+            or set(images) != {"reference", "eq"}
+            or not all(
+                isinstance(names, list)
+                and all(path_component(name) for name in names)
+                and len(names) == len(set(names))
+                for names in images.values()
+            )
+        ):
+            return False
+    if "public_graphs" not in measurement:
+        return True
+    graphs = measurement["public_graphs"]
+    return isinstance(graphs, dict) and all(
+        view in HEADPHONE_GRAPH_NAMES
+        and isinstance(names, list)
+        and names
+        and all(name in HEADPHONE_GRAPH_NAMES[view] for name in names)
+        for view, names in graphs.items()
+    )
+
+
 def valid_catalogue(value, eq):
     if not isinstance(value, dict):
         return False
@@ -129,9 +203,11 @@ def valid_catalogue(value, eq):
                     return False
             elif key == "measurements":
                 if not isinstance(data, dict) or not all(
-                    isinstance(m, dict) and set(m) <= MEASUREMENT_FIELDS and scalar_tree(m)
-                    for m in data.values()
+                    valid_measurement(m) for m in data.values()
                 ):
+                    return False
+            elif key == "connectivity_source":
+                if not isinstance(data, str) or not data.startswith(("https://", "http://")):
                     return False
             elif key == "eqs":
                 if not eq or not isinstance(data, dict):
@@ -161,8 +237,95 @@ def valid_catalogue(value, eq):
     return True
 
 
+def native_catalogue_manifest(directory: pathlib.Path) -> dict | None:
+    """Describe the exact public JSON files served by this website build."""
+    files = {}
+    for filename in NATIVE_CATALOGUE_FILES:
+        path = directory / filename
+        if path.is_symlink() or not path.is_file():
+            return None
+        with path.open("rb") as stream:
+            data = stream.read(MAX_JSON_BYTES + 1)
+        if not 0 < len(data) <= MAX_JSON_BYTES:
+            return None
+        files[filename] = {"bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+    return {"schema": 1, "files": files}
+
+
+def headphone_graph_files_exist(catalogue, root):
+    for name, record in catalogue.items():
+        for version, measurement in record.get("measurements", {}).items():
+            graphs = measurement.get("public_graphs", {})
+            if not graphs:
+                continue
+            origin = measurement.get("origin")
+            if any(
+                not isinstance(part, str) or not part
+                or pathlib.Path(part).is_absolute() or ".." in pathlib.Path(part).parts
+                for part in (name, origin, version)
+            ):
+                return False
+            directory = root / "headphones" / name / origin
+            if not (directory / f"index_{version}.html").is_file():
+                return False
+            for view, names in graphs.items():
+                variant = version if view == "reference" else f"{version}_eq_{view}"
+                if not all(
+                    (directory / variant / f"{label}.{extension}").is_file()
+                    for label in names for extension in ("html", "webp")
+                ):
+                    return False
+    return True
+
+
+def path_component(value):
+    return (
+        isinstance(value, str)
+        and value not in {"", ".", ".."}
+        and not re.search(r'[|:<>"\\/?*\x00-\x1f]', value)
+    )
+
+
+def speaker_graph_files_exist(catalogue, root):
+    for name, record in catalogue.items():
+        slug = re.sub(r'[|:<>"\\/?*]', "_", name)
+        for version, measurement in record.get("measurements", {}).items():
+            images = measurement.get("plot_images")
+            if not images or not any(images.values()):
+                continue
+            origin = measurement.get("origin")
+            if isinstance(origin, str):
+                origin = origin.removeprefix("Vendors-")
+            if not all(path_component(part) for part in (slug, origin, version)):
+                return False
+            directory = root / "speakers" / slug / origin
+            for variant, names in ((version, images["reference"]), (f"{version}_eq", images["eq"])):
+                if names and not (directory / f"index_{variant}.html").is_file():
+                    return False
+                if not all(
+                    (directory / variant / f"{graph}.{extension}").is_file()
+                    for graph in names for extension in ("webp", "html")
+                ):
+                    return False
+    return True
+
+
 def valid_json(path, relative):
     name = relative.as_posix()
+    if name == f"json/{CATALOGUE_MANIFEST}":
+        try:
+            with path.open("rb") as stream:
+                manifest = stream.read(4097)
+            if len(manifest) > 4096:
+                return False
+            expected = native_catalogue_manifest(path.parent)
+            value = json.loads(manifest)
+            # JSON booleans and integral floats compare equal to integers in Python.
+            return expected is not None and json.dumps(value, sort_keys=True) == json.dumps(
+                expected, sort_keys=True
+            )
+        except (OSError, ValueError, RecursionError):
+            return False
     base = re.sub(r"\.(bz2|gz|zip)$", "", name)
     if not (CATALOGUE.fullmatch(base) or base in {"manifest.json", "docs/search.json"}):
         return False
@@ -188,7 +351,13 @@ def valid_json(path, relative):
             return False
         value = json.loads(raw)
         if CATALOGUE.fullmatch(base):
-            return valid_catalogue(value, "eqdata" in base)
+            if not valid_catalogue(value, "eqdata" in base):
+                return False
+            if base == "json/headphone_metadata.json":
+                return headphone_graph_files_exist(value, path.parent.parent)
+            if base.startswith("json/metadata"):
+                return speaker_graph_files_exist(value, path.parent.parent)
+            return True
         if base == "docs/search.json":
             return isinstance(value, list) and all(
                 isinstance(v, dict)
@@ -249,9 +418,103 @@ def matches_approved_blob(path, expected):
     return digest.hexdigest() == expected
 
 
+def apple_app_association(application_identifier: str) -> dict:
+    return {
+        "applinks": {
+            "details": [
+                {
+                    "appIDs": [application_identifier],
+                    "components": [{"/": path} for path in APP_LINK_PATHS],
+                }
+            ]
+        }
+    }
+
+
+def android_app_link_components() -> list[dict]:
+    """List the supported paths before the catch-all exclusion."""
+    return [{"/": path} for path in APP_LINK_PATHS] + [{"/": "*", "exclude": True}]
+
+
+def app_associations() -> dict[str, str]:
+    """Build both associations from the public identifiers of the signed releases."""
+    signing = json.loads(APP_SIGNING.read_text(encoding="utf-8"))
+    if not isinstance(signing, dict) or signing.keys() != {
+        "apple_app_id_prefix",
+        "android_signing_sha256",
+    }:
+        message = (
+            "Expected apple_app_id_prefix and android_signing_sha256 in mobile-app-signing.json"
+        )
+        raise ValueError(message)
+
+    apple_prefix = signing["apple_app_id_prefix"]
+    if apple_prefix is not None and (
+        not isinstance(apple_prefix, str) or not re.fullmatch(r"[A-Z0-9]{10}", apple_prefix)
+    ):
+        message = "apple_app_id_prefix must be a 10-character Apple App ID prefix or null"
+        raise ValueError(message)
+
+    fingerprints = signing["android_signing_sha256"]
+    sha256 = re.compile(r"[0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){31}")
+    if not isinstance(fingerprints, list) or any(
+        not isinstance(value, str) or not sha256.fullmatch(value) for value in fingerprints
+    ):
+        message = "android_signing_sha256 must list colon-separated SHA-256 fingerprints"
+        raise ValueError(message)
+
+    result = {}
+    if apple_prefix is not None:
+        result[APPLE_ASSOCIATION] = apple_app_association(f"{apple_prefix}.{APP_ID}")
+    if fingerprints:
+        relation = "delegate_permission/common.handle_all_urls"
+        result[ANDROID_ASSOCIATION] = [
+            {
+                "relation": [relation],
+                "target": {
+                    "namespace": "android_app",
+                    "package_name": APP_ID,
+                    "sha256_cert_fingerprints": sorted({value.upper() for value in fingerprints}),
+                },
+                "relation_extensions": {
+                    relation: {
+                        "dynamic_app_link_components": android_app_link_components()
+                    }
+                },
+            }
+        ]
+    return {name: json.dumps(document, indent=2) + "\n" for name, document in result.items()}
+
+
+def write_app_associations(root: pathlib.Path, *, production: bool) -> None:
+    """Reconcile the two association files in a reused website build tree."""
+    associations = app_associations() if production else {}
+    for name in APP_ASSOCIATIONS:
+        destination = root / name
+        if name in associations:
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            destination.write_text(associations[name], encoding="utf-8")
+        else:
+            destination.unlink(missing_ok=True)
+
+
+def valid_app_association(path: pathlib.Path, name: str) -> bool:
+    try:
+        document = app_associations().get(name)
+        if document is None:
+            return False
+        expected = document.encode("utf-8")
+        with path.open("rb") as stream:
+            return stream.read(len(expected) + 1) == expected
+    except (OSError, ValueError, RecursionError):
+        return False
+
+
 def _is_private_data(relative, path):
     if expected := APPROVED_EXAMPLES.get(relative.as_posix()):
         return not matches_approved_blob(path, expected)
+    if relative.as_posix() in APP_ASSOCIATIONS:
+        return not valid_app_association(path, relative.as_posix())
     lower = pathlib.PurePosixPath(str(relative).lower())
     if "traces" in lower.parts:
         return True

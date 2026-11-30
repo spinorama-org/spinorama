@@ -267,6 +267,11 @@ export function urlParameters2Sort(url) {
     return [sorter, filters, keywords, pagination];
 }
 
+function pricePerProduct(item) {
+    const price = parseFloat(item.price);
+    return item.kind !== 'headphone' && (!item.amount || item.amount === 'pair') ? price / 2 : price;
+}
+
 export function sortMetadata2(metadata, sorter, results) {
     const sortChildren = ({ container, score, reverse }) => {
         // console.log('sorting2 by '+score)
@@ -311,15 +316,8 @@ export function sortMetadata2(metadata, sorter, results) {
     }
 
     function getPrice(key) {
-        const spk = metadata.get(key);
-        let price = parseFloat(spk.price);
-        if (!isNaN(price)) {
-            if (!spk.amount || spk?.amount === 'pair') {
-                price /= 2;
-            }
-            return price;
-        }
-        return -1;
+        const price = pricePerProduct(metadata.get(key));
+        return isNaN(price) ? -1 : price;
     }
 
     // All getScore* helpers must tolerate speakers with:
@@ -444,12 +442,6 @@ export function sortMetadata2(metadata, sorter, results) {
         return typeof v === 'number' ? v : 0.0;
     }
 
-    function getBrand(key) {
-        const spk = metadata.get(key);
-        if (!spk) return '';
-        return (spk.brand || '') + ' ' + (spk.model || '');
-    }
-
     function getFullTextSearch(key, fts) {
         const spk = fts.get(key);
         if (!spk || !spk.score) {
@@ -520,11 +512,8 @@ export function sortMetadata2(metadata, sorter, results) {
             reverse: sorter.reverse,
         });
     } else if (sorter.by === 'brand') {
-        return sortChildren({
-            container: metadata,
-            score: (k) => getBrand(k),
-            reverse: sorter.reverse,
-        });
+        const byName = [...metadata.keys()].sort();
+        return sorter.reverse ? byName.reverse() : byName;
     } else if (sorter.by === 'weight') {
         return sortChildren({
             container: metadata,
@@ -590,7 +579,8 @@ export function isFiltered(item, filter) {
         let found = false;
         const qualitySet = new Set(filter.quality.map((q) => q.toLowerCase()));
         for (const [, measurement] of Object.entries(item.measurements)) {
-            const quality = measurement.quality.toLowerCase();
+            const value = measurement.quality;
+            const quality = !value || value === '?' ? 'unknown' : value.toLowerCase();
             if (qualitySet.has(quality)) {
                 found = true;
                 break;
@@ -633,22 +623,8 @@ export function isFiltered(item, filter) {
         if (isNaN(priceMax)) {
             priceMax = Number.MAX_SAFE_INTEGER;
         }
-        if (item?.price !== '') {
-            let price = parseFloat(item.price);
-            if (isNaN(price)) {
-                shouldShow = false;
-            } else {
-                if (!item.amount || item?.amount === 'pair') {
-                    price /= 2.0;
-                }
-                if (price > priceMax || price < priceMin) {
-                    shouldShow = false;
-                }
-            }
-        } else {
-            // no known price
-            shouldShow = false;
-        }
+        const price = pricePerProduct(item);
+        shouldShow = !isNaN(price) && price >= priceMin && price <= priceMax;
         // console.debug('debug: post price ' + shouldShow);
     }
 

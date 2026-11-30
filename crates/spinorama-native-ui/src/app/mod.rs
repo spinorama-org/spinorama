@@ -3,7 +3,12 @@
     reason = "r2factor facade keeps shared imports for split render modules"
 )]
 
-use super::render::{freq_spl_plot_margins, render_freq_spl_plot};
+use super::render::{
+    freq_spl_plot_margins,
+    legend::LegendLayout,
+    plot_text::{render_axis, render_glyph_text},
+    render_freq_spl_plot,
+};
 use super::types::{
     BrushOverlay, ChartId, Colormap, ContourRenderMode, DirectivityPlane, LinePoint, LoadState,
     PlotCurve, PlotSection, SecondaryAxisConfig,
@@ -18,7 +23,7 @@ use crate::api::{
     fetch_directivity_data, fetch_measurement_plot_data,
 };
 use crate::api::{Curve, DirectivityData};
-use d3rs::axis::{AxisConfig, render_axis};
+use d3rs::axis::AxisConfig;
 use d3rs::brush::{BrushSelection, BrushState};
 use d3rs::color::D3Color;
 use d3rs::gpu3d::{
@@ -29,7 +34,7 @@ use d3rs::grid::{GridConfig, render_grid};
 use d3rs::scale::{LinearScale, LogScale};
 use d3rs::shape::StrokeDashArray;
 use d3rs::shape::{ContourConfig, HeatmapData, render_heatmap_selected as render_heatmap};
-use d3rs::text::{GlyphTextConfig, render_glyph_text};
+use d3rs::text::GlyphTextConfig;
 use d3rs::zoom::ZoomState;
 use gpui::prelude::*;
 use gpui::{deferred, *};
@@ -59,6 +64,35 @@ include!("render_options_bar.rs");
 include!("render_polar.rs");
 mod render_sphere;
 
+mod analysis;
+mod catalogs;
+mod compare;
+mod compare_values;
+mod contour_views;
+mod directivity_controls;
+mod equalizer;
+mod frequency_interaction;
+mod frequency_panel;
+mod gallery;
+mod headphone_plot;
+mod headphones;
+mod link_screen;
+mod navigation;
+mod picture_viewer;
+mod plot_preferences;
+mod published_picture;
+mod saved_views;
+mod session;
+mod settings;
+mod settings_preview;
+mod similar;
+mod speaker_filters;
+mod speaker_info;
 mod spinorama_app;
+mod stat_chart;
+mod text_input;
 
+#[cfg(any(target_os = "android", target_os = "ios"))]
+#[doc(inline)]
+pub use session::ActivitySession;
 pub use spinorama_app::*;

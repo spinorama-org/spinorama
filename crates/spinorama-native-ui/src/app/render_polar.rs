@@ -4,6 +4,7 @@ impl SpinoramaApp {
         let theme = cx.theme();
         let ds = cx.design();
         let s = self.font_scale();
+        let display = self.speaker_display();
         let Some(ref directivity) = self.directivity_data else {
             return div().flex().items_center().justify_center().h_full().child(
                 div()
@@ -13,7 +14,9 @@ impl SpinoramaApp {
             );
         };
 
-        let chart_size = self.content_width.min(self.content_height * 0.7).min(600.0);
+        let gap = ds.spacing.section_gap;
+        let layout = LegendLayout::new(self.content_width, gap, display.visible_legend());
+        let chart_size = layout.plot_width.min(self.content_height * 0.7).min(600.0);
         let center_x = chart_size / 2.0;
         let center_y = chart_size / 2.0;
         let outer_radius = (chart_size / 2.0) - 60.0; // Leave margin for labels
@@ -78,12 +81,12 @@ impl SpinoramaApp {
 
         // Clone data for the canvas closure
         let frequency_paths_clone = frequency_paths.clone();
-        let grid_radii_clone = if self.graph_options.grid {
+        let grid_radii_clone = if display.grid {
             grid_radii.clone()
         } else {
             Vec::new()
         };
-        let grid_angles_clone = if self.graph_options.grid {
+        let grid_angles_clone = if display.grid {
             grid_angles.clone()
         } else {
             Vec::new()
@@ -146,7 +149,7 @@ impl SpinoramaApp {
                     if points.len() < 2 {
                         continue;
                     }
-                    let mut builder = PathBuilder::stroke(px(2.0));
+                    let mut builder = PathBuilder::stroke(px(2.0 * display.line_width.scale()));
                     for (i, &(x, y)) in points.iter().enumerate() {
                         let screen_x = origin_x + x;
                         let screen_y = origin_y + y;
@@ -260,22 +263,20 @@ impl SpinoramaApp {
                         self.selected_speaker.as_deref().unwrap_or("Unknown")
                     )),
             )
-            .child(
+            .child(layout.arrange(
                 div()
                     .flex()
                     .flex_col()
                     .items_center()
-                    .gap(px(ds.spacing.section_gap))
-                    .child(
-                        div()
-                            .relative()
-                            .w(px(chart_size))
-                            .h(px(chart_size))
-                            .child(polar_canvas)
-                            .child(angle_labels)
-                            .child(db_labels),
-                    )
-                    .when(self.graph_options.legend, |el| el.child(legend)),
-            )
+                    .gap(px(gap)),
+                div()
+                    .relative()
+                    .w(px(chart_size))
+                    .h(px(chart_size))
+                    .child(polar_canvas)
+                    .child(angle_labels)
+                    .child(db_labels),
+                display.legend.then_some(legend),
+            ))
     }
 }

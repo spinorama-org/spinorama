@@ -19,5 +19,13 @@ server {
 	expires modified +1d;
 	add_header Cache-Control "public, no-transform";
 
+	location ~ ^/\.well-known/(apple-app-site-association|assetlinks\.json)$ {
+	    types {}
+	    default_type application/json;
+	    limit_req zone=spin_html burst=30 nodelay;
+	    limit_req_status 429;
+	    try_files $uri =404;
+	}
+
 	include /etc/nginx/snippets/bot-protection-server.conf;
 }

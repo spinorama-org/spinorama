@@ -4,7 +4,7 @@
 //! generated `metadata.json`/`eqdata.json` pair, computes the global
 //! preference-score scale across speakers, and for each speaker with a
 //! `pref_rating` and `estimates` writes a Plotly `scatterpolar` figure
-//! to `dist-private/speakers/<Brand Model>/spider.json`, plus a hardened
+//! to `dist-private/speakers/<Brand Model>/spider.json`, plus a lossless
 //! public `dist/speakers/<Brand Model>/spider.webp` (unless
 //! `SPINORAMA_EMIT_PUBLIC_IMAGES=0`). EQ traces recompute the preference
 //! rating by applying `datas/eq/<Brand Model>/iir-<eq>.txt` at 48 kHz to
@@ -71,8 +71,6 @@ struct Args {
     eq_dir: PathBuf,
     force: bool,
     jobs: usize,
-    webp_quality: f32,
-    webp_lossless: bool,
     font: Option<PathBuf>,
     render_images_bin: PathBuf,
 }
@@ -87,8 +85,6 @@ fn parse_args() -> Result<Args> {
         eq_dir: PathBuf::from("datas/eq"),
         force: false,
         jobs: 0,
-        webp_quality: webp::SPEAKER_QUALITY,
-        webp_lossless: false,
         font: None,
         render_images_bin: std::env::var_os("SPINORAMA_RENDER_IMAGES")
             .map_or_else(|| PathBuf::from(DEFAULT_RENDER_IMAGES_BIN), PathBuf::from),
@@ -114,12 +110,6 @@ fn parse_args() -> Result<Args> {
             "--jobs" => {
                 args.jobs = value(&mut it)?.parse().context("--jobs needs a count")?;
             }
-            "--webp-quality" => {
-                args.webp_quality = value(&mut it)?
-                    .parse()
-                    .context("--webp-quality needs a number in 0..=100")?;
-            }
-            "--webp-lossless" => args.webp_lossless = true,
             "--font" => args.font = Some(PathBuf::from(value(&mut it)?)),
             "--render-images-bin" => args.render_images_bin = PathBuf::from(value(&mut it)?),
             "--version" => {
@@ -131,7 +121,7 @@ fn parse_args() -> Result<Args> {
                     "usage: generate-radar [--speaker NAME] [--data-dir DIR] \
                      [--metadata-json FILE] [--eqdata-json FILE] \
                      [--measurements-root DIR] [--eq-dir DIR] [--force] [--jobs N] \
-                     [--webp-quality N] [--webp-lossless] [--font FILE] \
+                     [--font FILE] \
                      [--render-images-bin BIN]"
                 );
                 std::process::exit(0);
@@ -430,10 +420,10 @@ fn write_if_changed(path: &Path, content: &str) -> Result<bool> {
     Ok(true)
 }
 
-/// Renders and hardens the public WebP for one speaker, when stale.
+/// Renders a lossless public WebP for one speaker when stale.
 ///
 /// Same pattern as `generate-graph`: the GPUI renderer turns the private
-/// Plotly JSON into a PNG, then `render::webp` hardens it. Failures are
+/// Plotly JSON into a PNG, then `render::webp` adds a source caption. Failures are
 /// reported and swallowed, as Python `write_public_webp` does.
 fn emit_webp(
     args: &Args,
@@ -441,6 +431,7 @@ fn emit_webp(
     speaker_dir_name: &str,
     seed: &str,
     wrote_json: bool,
+    monochrome: bool,
 ) {
     let webp_path = args
         .data_dir
@@ -452,7 +443,7 @@ fn emit_webp(
         .join("dist-gpui/speakers")
         .join(speaker_dir_name);
     let png_path = png_dir.join("spider.png");
-    if !args.force && !wrote_json && png_path.is_file() && webp_path.is_file() {
+    if !args.force && !wrote_json && png_path.is_file() && webp::is_lossless(&webp_path) {
         return;
     }
     if let Err(error) = render_pngs(&args.render_images_bin, private_dir, &png_dir) {
@@ -462,17 +453,12 @@ fn emit_webp(
     let result = (|| -> Result<()> {
         let png =
             std::fs::read(&png_path).with_context(|| format!("reading {}", png_path.display()))?;
-        let quality = if args.webp_lossless {
-            None
-        } else {
-            Some(args.webp_quality)
-        };
-        let bytes = webp::harden_png_to_webp(
+
+        let bytes = webp::attributed_webp_with_access(
             &png,
-            seed,
-            &webp::watermark_text("Generated EQ"),
+            &webp::attribution_text("Generated EQ"),
             args.font.as_deref(),
-            quality,
+            monochrome,
         )?;
         if let Some(parent) = webp_path.parent() {
             std::fs::create_dir_all(parent)
@@ -550,12 +536,24 @@ fn run(args: &Args) -> Result<()> {
                     serde_json::to_string(&figure).context("serializing spider figure")?;
                 let wrote = write_if_changed(&private_dir.join("spider.json"), &content)?;
                 if emit_public {
+                    // The spider derives from the default measurement.
+                    let monochrome = meta
+                        .get("default_measurement")
+                        .and_then(Value::as_str)
+                        .and_then(|def| {
+                            meta.get("measurements")
+                                .and_then(|m| m.get(def))
+                                .and_then(|measurement| measurement.get("public_api"))
+                                .and_then(Value::as_bool)
+                        })
+                        == Some(false);
                     emit_webp(
                         args,
                         &private_dir,
                         &dir_name,
                         &format!("{speaker_name}/spider"),
                         wrote,
+                        monochrome,
                     );
                 }
                 Ok(Some(speaker_name))

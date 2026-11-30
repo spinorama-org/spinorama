@@ -37,15 +37,24 @@ pub fn to_json_string(figure: &Figure) -> Result<String> {
 
 /// Serializes one scatter trace (shared by scatter and subplot figures).
 fn trace_json(trace: &crate::figures::Trace, freq: &[f64]) -> Value {
+    let frequency = trace.x.as_deref().unwrap_or(freq);
     let mut item = json!({
         "type": "scatter",
         "mode": "lines",
         "name": trace.name,
-        "x": trace.x.as_ref().unwrap_or(&freq.to_vec()),
+        "x": frequency,
         "y": trace.values,
         "yaxis": trace.axis.id(),
         "showlegend": trace.show_legend,
     });
+    if let Some(phase) = &trace.phase_variants {
+        item["meta"] = json!({"spinorama_phase": {
+            "freq": frequency,
+            "measured": phase.measured,
+            "corrected": phase.corrected,
+            "delay_seconds": phase.delay_seconds,
+        }});
+    }
     match trace.visibility {
         Visibility::Visible => {}
         Visibility::LegendOnly => item["visible"] = json!("legendonly"),
@@ -162,55 +171,7 @@ fn scatter_json_string(figure: &Figure) -> Result<String> {
     let mut data: Vec<Value> = figure
         .traces
         .iter()
-        .map(|trace| {
-            let mut item = json!({
-                "type": "scatter",
-                "mode": "lines",
-                "name": trace.name,
-                "x": trace.x.as_ref().unwrap_or(&figure.freq),
-                "y": trace.values,
-                "yaxis": trace.axis.id(),
-                "showlegend": trace.show_legend,
-            });
-            match trace.visibility {
-                Visibility::Visible => {}
-                Visibility::LegendOnly => item["visible"] = json!("legendonly"),
-                Visibility::Hidden => item["visible"] = json!(false),
-            }
-            if trace.dash.is_some() || trace.color.is_some() {
-                let mut line = json!({});
-                if let Some(dash) = &trace.dash {
-                    line["dash"] = json!(dash);
-                }
-                if let Some(color) = &trace.color {
-                    line["color"] = json!(color);
-                }
-                item["line"] = line;
-            }
-            if let Some(fill) = &trace.fill {
-                item["fill"] = json!(fill);
-                if let Some(color) = &trace.color {
-                    item["fillcolor"] = json!(color);
-                }
-            }
-            if let Some(opacity) = trace.opacity {
-                item["opacity"] = json!(opacity);
-            }
-            if let Some(mode) = &trace.mode {
-                item["mode"] = json!(mode);
-            }
-            if let Some(symbol) = &trace.marker_symbol {
-                let mut marker = json!({"symbol": symbol});
-                if let Some(size) = trace.marker_size {
-                    marker["size"] = json!(size);
-                }
-                if let Some(color) = &trace.color {
-                    marker["color"] = json!(color);
-                }
-                item["marker"] = marker;
-            }
-            item
-        })
+        .map(|trace| trace_json(trace, &figure.freq))
         .collect();
     if figure.name == "Group Delay" {
         let monochrome = figure

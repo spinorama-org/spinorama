@@ -1,3 +1,5 @@
+use serde::{Deserialize, Serialize};
+
 /// Contour rendering mode
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ContourRenderMode {
@@ -29,7 +31,7 @@ impl ContourRenderMode {
 }
 
 /// Colormap selection for contour plots
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum Colormap {
     /// Python spinorama `CONTOUR_COLORSCALE` (blue to red, 11 stops).
     #[default]
@@ -73,7 +75,9 @@ impl Colormap {
             Self::Spinorama => SurfaceColormap::Spinorama,
             Self::Viridis => SurfaceColormap::Viridis,
             Self::Plasma => SurfaceColormap::Plasma,
-            Self::Magma | Self::Inferno | Self::Heat => SurfaceColormap::Inferno,
+            Self::Magma => SurfaceColormap::Magma,
+            Self::Inferno => SurfaceColormap::Inferno,
+            Self::Heat => SurfaceColormap::Heat,
             Self::Coolwarm => SurfaceColormap::CoolWarm,
         }
     }
@@ -81,101 +85,10 @@ impl Colormap {
     pub fn color_scale(
         &self,
     ) -> impl Fn(f64) -> d3rs::color::D3Color + Send + Sync + Clone + 'static {
-        let colormap = *self;
+        let palette = self.surface_colormap();
         move |t: f64| {
-            let t = t.clamp(0.0, 1.0);
-            match colormap {
-                Colormap::Spinorama => {
-                    let (r, g, b) = d3rs::gpu3d::Colormap::Spinorama.color_at(t as f32);
-                    d3rs::color::D3Color { r, g, b, a: 1.0 }
-                }
-                Colormap::Viridis => {
-                    let colors = [
-                        d3rs::color::D3Color::from_hex(0x440154),
-                        d3rs::color::D3Color::from_hex(0x482878),
-                        d3rs::color::D3Color::from_hex(0x3e4a89),
-                        d3rs::color::D3Color::from_hex(0x31688e),
-                        d3rs::color::D3Color::from_hex(0x26838f),
-                        d3rs::color::D3Color::from_hex(0x1f9e89),
-                        d3rs::color::D3Color::from_hex(0x35b779),
-                        d3rs::color::D3Color::from_hex(0x6ece58),
-                        d3rs::color::D3Color::from_hex(0xb5de2b),
-                        d3rs::color::D3Color::from_hex(0xfde725),
-                    ];
-                    super::super::utils::interpolate_colors(&colors, t)
-                }
-                Colormap::Plasma => {
-                    let colors = [
-                        d3rs::color::D3Color::from_hex(0x0d0887),
-                        d3rs::color::D3Color::from_hex(0x46039f),
-                        d3rs::color::D3Color::from_hex(0x7201a8),
-                        d3rs::color::D3Color::from_hex(0x9c179e),
-                        d3rs::color::D3Color::from_hex(0xbd3786),
-                        d3rs::color::D3Color::from_hex(0xd8576b),
-                        d3rs::color::D3Color::from_hex(0xed7953),
-                        d3rs::color::D3Color::from_hex(0xfb9f3a),
-                        d3rs::color::D3Color::from_hex(0xfdca26),
-                        d3rs::color::D3Color::from_hex(0xf0f921),
-                    ];
-                    super::super::utils::interpolate_colors(&colors, t)
-                }
-                Colormap::Magma => {
-                    let colors = [
-                        d3rs::color::D3Color::from_hex(0x000004),
-                        d3rs::color::D3Color::from_hex(0x180f3d),
-                        d3rs::color::D3Color::from_hex(0x440f76),
-                        d3rs::color::D3Color::from_hex(0x721f81),
-                        d3rs::color::D3Color::from_hex(0x9e2f7f),
-                        d3rs::color::D3Color::from_hex(0xcd4071),
-                        d3rs::color::D3Color::from_hex(0xf1605d),
-                        d3rs::color::D3Color::from_hex(0xfd9668),
-                        d3rs::color::D3Color::from_hex(0xfeca8d),
-                        d3rs::color::D3Color::from_hex(0xfcfdbf),
-                    ];
-                    super::super::utils::interpolate_colors(&colors, t)
-                }
-                Colormap::Inferno => {
-                    let colors = [
-                        d3rs::color::D3Color::from_hex(0x000004),
-                        d3rs::color::D3Color::from_hex(0x1b0c41),
-                        d3rs::color::D3Color::from_hex(0x4a0c6b),
-                        d3rs::color::D3Color::from_hex(0x781c6d),
-                        d3rs::color::D3Color::from_hex(0xa52c60),
-                        d3rs::color::D3Color::from_hex(0xcf4446),
-                        d3rs::color::D3Color::from_hex(0xed6925),
-                        d3rs::color::D3Color::from_hex(0xfb9b06),
-                        d3rs::color::D3Color::from_hex(0xf7d13d),
-                        d3rs::color::D3Color::from_hex(0xfcffa4),
-                    ];
-                    super::super::utils::interpolate_colors(&colors, t)
-                }
-                Colormap::Heat => {
-                    // Blue -> White -> Red
-                    if t < 0.5 {
-                        let local_t = t * 2.0;
-                        d3rs::color::D3Color::from_hex(0x0571b0)
-                            .interpolate(&d3rs::color::D3Color::from_hex(0xf7f7f7), local_t as f32)
-                    } else {
-                        let local_t = (t - 0.5) * 2.0;
-                        d3rs::color::D3Color::from_hex(0xf7f7f7)
-                            .interpolate(&d3rs::color::D3Color::from_hex(0xca0020), local_t as f32)
-                    }
-                }
-                Colormap::Coolwarm => {
-                    let colors = [
-                        d3rs::color::D3Color::from_hex(0x3b4cc0),
-                        d3rs::color::D3Color::from_hex(0x6688ee),
-                        d3rs::color::D3Color::from_hex(0x99bbff),
-                        d3rs::color::D3Color::from_hex(0xc9d8ef),
-                        d3rs::color::D3Color::from_hex(0xf7f7f7),
-                        d3rs::color::D3Color::from_hex(0xf6cdc4),
-                        d3rs::color::D3Color::from_hex(0xee9977),
-                        d3rs::color::D3Color::from_hex(0xd6604d),
-                        d3rs::color::D3Color::from_hex(0xb40426),
-                    ];
-                    super::super::utils::interpolate_colors(&colors, t)
-                }
-            }
+            let (r, g, b) = palette.color_at(t as f32);
+            d3rs::color::D3Color { r, g, b, a: 1.0 }
         }
     }
 }
@@ -253,6 +166,13 @@ pub enum DirectivityPlane {
 
 #[allow(dead_code)]
 impl DirectivityPlane {
+    pub(crate) fn index(self) -> usize {
+        match self {
+            Self::Horizontal => 0,
+            Self::Vertical => 1,
+        }
+    }
+
     pub fn label(&self) -> &'static str {
         match self {
             Self::Horizontal => "Horizontal",

@@ -1,6 +1,7 @@
 package dev.gpui.mobile;
 
 import android.content.Context;
+import android.os.Build;
 import android.util.AttributeSet;
 import android.view.Choreographer;
 import android.view.KeyEvent;
@@ -8,6 +9,8 @@ import android.view.MotionEvent;
 import android.view.Surface;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
+
+import java.util.concurrent.TimeUnit;
 
 /**
  * Sample host for foreign-parent GPUI editors on Android.
@@ -152,6 +155,9 @@ public class GpuiForeign extends SurfaceView
         }
         int action = event.getActionMasked();
         int changed = event.getActionIndex();
+        long timestampNs = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
+                ? event.getEventTimeNanos()
+                : TimeUnit.MILLISECONDS.toNanos(event.getEventTime());
         for (int index = 0; index < event.getPointerCount(); index++) {
             int pointerAction = action;
             if ((action == MotionEvent.ACTION_POINTER_DOWN
@@ -166,7 +172,7 @@ public class GpuiForeign extends SurfaceView
                     pointerAction,
                     event.getX(index),
                     event.getY(index),
-                    event.getEventTimeNanos(),
+                    timestampNs,
                     toolCode(event.getToolType(index)),
                     event.getPressure(index));
         }

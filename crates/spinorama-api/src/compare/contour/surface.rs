@@ -364,12 +364,7 @@ pub(super) fn render(
             }
         }
     }
-    harden(
-        &image,
-        &format!("graph/{graph}/{name}"),
-        &watermark_text(source),
-        font.as_ref(),
-    )
+    attributed_webp(&image, &attribution_text(source), font.as_ref())
 }
 
 #[cfg(test)]
@@ -413,7 +408,7 @@ mod tests {
     }
 
     #[test]
-    fn surface_settings_change_the_hardened_picture() {
+    fn surface_settings_change_the_picture() {
         let text = r#"{"data":[{"type":"surface","x":[100,20000],"y":[-180,180],"z":[[-45,0],[-10,-30]],"surfacecolor":[[-30,3],[-10,-20]],"cmin":-30,"cmax":3}],"layout":{"scene":{"zaxis":{"range":[-50,0]}}}}"#;
         let light = RenderOptions::default();
         let alternative = RenderOptions::parse(

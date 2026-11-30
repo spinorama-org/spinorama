@@ -10,7 +10,7 @@
 //! - `dist-private/headphones/<name>/<origin>/<version>/` — pristine
 //!   Plotly JSON (`Frequency Response`, `Frequency Response Compensated`,
 //!   `Target Deviation`) plus v2 trace bundles under `traces/`;
-//! - `dist/headphones/<name>/<origin>/<version>/` — hardened public WebP
+//! - `dist/headphones/<name>/<origin>/<version>/` — lossless public WebP
 //!   (GPUI renderer + [`webp`]), unless `SPINORAMA_EMIT_PUBLIC_IMAGES=0`
 //!   or `--no-public-images`;
 //! - `<version>_eq_autoeq_score/` and `<version>_eq_autoeq_flat/`
@@ -50,7 +50,7 @@ const MEAN_MIN_HZ: f64 = 300.0;
 const MEAN_MAX_HZ: f64 = 3_000.0;
 /// Sample rate of the headphone EQ files (Python passes 48000).
 const EQ_SAMPLE_RATE_HZ: f64 = 48_000.0;
-/// Frequency-response file names tried per origin, in Python order.
+/// Frequency-response file names tried per version, in Python order.
 const FR_CANDIDATES: [&str; 3] = ["frequency_response.csv", "freq_response.csv", "fr.csv"];
 /// EQ variants: `(key, file stem, display name)`, in Python order.
 const EQ_VARIANTS: [(&str, &str, &str); 2] = [
@@ -68,8 +68,6 @@ struct Args {
     jobs: usize,
     force: bool,
     emit_public_images: bool,
-    webp_quality: f32,
-    webp_lossless: bool,
     webp_dir: Option<PathBuf>,
     font: Option<PathBuf>,
     render_images_bin: PathBuf,
@@ -86,8 +84,6 @@ fn parse_args() -> Result<Args> {
         jobs: 0,
         force: false,
         emit_public_images: std::env::var("SPINORAMA_EMIT_PUBLIC_IMAGES").as_deref() != Ok("0"),
-        webp_quality: 82.0,
-        webp_lossless: false,
         webp_dir: None,
         font: None,
         render_images_bin: std::env::var_os("SPINORAMA_RENDER_IMAGES")
@@ -113,12 +109,6 @@ fn parse_args() -> Result<Args> {
             "--eq-dir" => args.eq_dir = Some(PathBuf::from(value(&mut it)?)),
             "--no-public-images" => args.emit_public_images = false,
             "--render-png" | "--render-webp" => args.emit_public_images = true,
-            "--webp-quality" => {
-                args.webp_quality = value(&mut it)?
-                    .parse()
-                    .context("--webp-quality needs a number in 0..=100")?;
-            }
-            "--webp-lossless" => args.webp_lossless = true,
             "--webp-dir" => args.webp_dir = Some(PathBuf::from(value(&mut it)?)),
             "--font" => args.font = Some(PathBuf::from(value(&mut it)?)),
             "--render-images-bin" => args.render_images_bin = PathBuf::from(value(&mut it)?),
@@ -213,29 +203,42 @@ fn is_fresh(output: &Path, input: &Path, force: bool) -> bool {
 struct PendingImage {
     private_dir: PathBuf,
     public_dir: PathBuf,
-    seed_prefix: String,
+    public_api: bool,
     source: String,
-    /// Whether the figure payload was (re)written this run.
-    changed: bool,
+    /// Whether an image needs to be built from the current payload.
+    needs_image: bool,
+}
+
+fn graph_current(public: &Path, private: &Path, name: &str, inputs: &[&Path], args: &Args) -> bool {
+    let figure = private.join(format!("{name}.json"));
+    let traces = private.join("traces").join(format!("{name}.json"));
+    let image = public.join(format!("{name}.webp"));
+    inputs
+        .iter()
+        .all(|input| is_fresh(&figure, input, args.force) && is_fresh(&traces, input, args.force))
+        && spinorama_generate::render::trace_bundle::is_current(&traces)
+        && (!args.emit_public_images
+            || (is_fresh(&image, &figure, args.force) && webp::is_lossless(&image)))
 }
 
 fn write_graph(
     figure: &Figure,
     public_dir: &Path,
     private_dir: &Path,
-    seed_prefix: &str,
+    public_api: bool,
     source: &str,
     pending: &mut Vec<PendingImage>,
 ) -> Result<()> {
     std::fs::create_dir_all(public_dir)
         .with_context(|| format!("creating {}", public_dir.display()))?;
-    let (_, changed) = write_figure(private_dir, figure)?;
+    let (payload, changed) = write_figure(private_dir, figure)?;
+    let image = public_dir.join(format!("{}.webp", figure.name));
     pending.push(PendingImage {
         private_dir: private_dir.to_path_buf(),
         public_dir: public_dir.to_path_buf(),
-        seed_prefix: seed_prefix.to_owned(),
+        public_api,
         source: source.to_owned(),
-        changed,
+        needs_image: changed || !is_fresh(&image, &payload, false) || !webp::is_lossless(&image),
     });
     Ok(())
 }
@@ -256,28 +259,25 @@ fn emit_public_images(args: &Args, pending: &[PendingImage]) -> usize {
         .par_iter()
         .map(|item| {
             let item = *item;
-            let png_dir = args.png_root.clone().unwrap_or_else(|| {
-                args.data_dir.join("dist-gpui/headphones").join(
-                    item.private_dir
-                        .strip_prefix(args.data_dir.join("dist-private/headphones"))
-                        .unwrap_or(&item.private_dir),
-                )
-            });
+            let png_root = args
+                .png_root
+                .clone()
+                .unwrap_or_else(|| args.data_dir.join("dist-gpui/headphones"));
+            let relative = item
+                .private_dir
+                .strip_prefix(args.data_dir.join("dist-private/headphones"))
+                .unwrap_or(&item.private_dir);
+            let png_dir = png_root.join(relative);
             let result = render_pngs(&args.render_images_bin, &item.private_dir, &png_dir)
                 .and_then(|()| {
-                    let watermark = webp::watermark_text(&item.source);
-                    let quality = if args.webp_lossless {
-                        None
-                    } else {
-                        Some(args.webp_quality)
-                    };
-                    webp::convert_png_tree(
+                    let watermark = webp::attribution_text(&item.source);
+
+                    webp::convert_png_tree_with_access(
                         &png_dir,
                         &item.public_dir,
-                        &item.seed_prefix,
                         &watermark,
                         args.font.as_deref(),
-                        quality,
+                        !item.public_api,
                     )
                 });
             match result {
@@ -396,7 +396,7 @@ fn run(args: &Args) -> Result<usize> {
     } else {
         pending
             .into_iter()
-            .filter(|item| args.force || item.changed)
+            .filter(|item| args.force || item.needs_image)
             .collect()
     };
     let images = pool.install(|| emit_public_images(args, &pending));
@@ -423,94 +423,116 @@ fn process_headphone(
     hp_name: &str,
     hp_info: &Value,
 ) -> Result<Option<Vec<PendingImage>>> {
-    let mut pending: Vec<PendingImage> = Vec::new();
+    if args
+        .speaker
+        .as_deref()
+        .is_some_and(|wanted| wanted != hp_name)
+        || hp_info.get("skip").and_then(Value::as_bool) == Some(true)
     {
-        if let Some(wanted) = &args.speaker
-            && wanted != hp_name
-        {
-            return Ok(None);
-        }
-        if hp_info.get("skip").and_then(Value::as_bool) == Some(true) {
-            return Ok(None);
-        }
-        let (Some(brand), Some(model)) = (
-            hp_info.get("brand").and_then(Value::as_str),
-            hp_info.get("model").and_then(Value::as_str),
-        ) else {
-            return Ok(None);
+        return Ok(None);
+    }
+    let (Some(brand), Some(model)) = (
+        hp_info.get("brand").and_then(Value::as_str),
+        hp_info.get("model").and_then(Value::as_str),
+    ) else {
+        return Ok(None);
+    };
+    let shape = hp_info
+        .get("shape")
+        .and_then(Value::as_str)
+        .unwrap_or("over-ear");
+    let default = hp_info
+        .get("default_measurement")
+        .and_then(Value::as_str)
+        .unwrap_or("asr");
+    let hp_m_dir = hp_dir.join(hp_name);
+    if !hp_m_dir.is_dir() {
+        return Ok(None);
+    }
+    let measurements = hp_info
+        .get("measurements")
+        .and_then(Value::as_object)
+        .filter(|items| !items.is_empty());
+    let versions = measurements
+        .into_iter()
+        .flatten()
+        .map(|(version, entry)| {
+            let origin = entry.get("origin").and_then(Value::as_str).unwrap_or("ASR");
+            let public_api = entry.get("public_api").and_then(Value::as_bool) != Some(false);
+            (version.as_str(), origin, public_api)
+        })
+        .chain(measurements.is_none().then_some((default, "ASR", true)));
+    let title_prefix = format!("{brand} {model}");
+    let target_key = target_key_for_shape(shape);
+    let target_file = args
+        .targets_dir
+        .clone()
+        .unwrap_or_else(|| args.data_dir.join("datas/headphone_targets"))
+        .join(format!("{target_key}.csv"));
+    let eq_dir = eq_root.join(hp_name);
+    let mut pending: Vec<PendingImage> = Vec::new();
+    for (version, origin, public_api) in versions {
+        let measurement_dir = hp_m_dir.join(version);
+        let Some(fr_file) = FR_CANDIDATES
+            .iter()
+            .map(|candidate| measurement_dir.join(candidate))
+            .find(|path| path.is_file())
+        else {
+            continue;
         };
-        let shape = hp_info
-            .get("shape")
-            .and_then(Value::as_str)
-            .unwrap_or("over-ear");
-        let default_m = hp_info
-            .get("default_measurement")
-            .and_then(Value::as_str)
-            .unwrap_or("asr");
-        let hp_m_dir = hp_dir.join(hp_name);
-        if !hp_m_dir.is_dir() {
-            return Ok(None);
-        }
-        let mut fr_file: Option<PathBuf> = None;
-        'search: for origin_dir in [default_m, "asr"] {
-            for candidate in FR_CANDIDATES {
-                let path = hp_m_dir.join(origin_dir).join(candidate);
-                if path.is_file() {
-                    fr_file = Some(path);
-                    break 'search;
-                }
-            }
-        }
-        let Some(fr_file) = fr_file else {
-            return Ok(None);
-        };
-        let origin = hp_info
-            .pointer(&format!("/measurements/{default_m}/origin"))
-            .and_then(Value::as_str)
-            .unwrap_or("ASR");
-        let out_dir = dist_dir.join(hp_name).join(origin).join(default_m);
-        let private_out = private_root.join(hp_name).join(origin).join(default_m);
-        let target_key = target_key_for_shape(shape);
-        let target_file = args
-            .targets_dir
-            .clone()
-            .unwrap_or_else(|| args.data_dir.join("datas/headphone_targets"))
-            .join(format!("{target_key}.csv"));
-        let eq_dir = eq_root.join(hp_name);
+        let out_dir = dist_dir.join(hp_name).join(origin).join(version);
+        let private_out = private_root.join(hp_name).join(origin).join(version);
+        let use_eq = version == default;
         let eq_current = |key: &str, file: &Path| {
-            let dir = private_out.with_file_name(format!("{default_m}_eq_{key}"));
-            ["Frequency Response.json", "Target Deviation.json"]
-                .iter()
+            let variant = format!("{version}_eq_{key}");
+            let private = private_out.with_file_name(&variant);
+            let public = out_dir.with_file_name(&variant);
+            ["Frequency Response", "Target Deviation"]
+                .into_iter()
                 .all(|name| {
-                    let graph = dir.join(name);
-                    [&fr_file, &target_file, file]
-                        .iter()
-                        .all(|input| is_fresh(&graph, input, args.force))
+                    graph_current(
+                        &public,
+                        &private,
+                        name,
+                        &[&fr_file, &target_file, file],
+                        args,
+                    )
                 })
         };
-        if is_fresh(
-            &private_out.join("Frequency Response.json"),
-            &fr_file,
-            args.force,
-        ) && (!targets.contains_key(target_key)
-            || (is_fresh(
-                &private_out.join("Target Deviation.json"),
-                &target_file,
-                args.force,
-            ) && EQ_VARIANTS.iter().all(|(key, stem, _)| {
+        let target = targets.get(target_key);
+        let reference_current = graph_current(
+            &out_dir,
+            &private_out,
+            "Frequency Response",
+            &[&fr_file],
+            args,
+        ) && (target.is_none()
+            || ["Frequency Response Compensated", "Target Deviation"]
+                .into_iter()
+                .all(|name| {
+                    graph_current(
+                        &out_dir,
+                        &private_out,
+                        name,
+                        &[&fr_file, &target_file],
+                        args,
+                    )
+                }));
+        let presets_current = !use_eq
+            || target.is_none()
+            || EQ_VARIANTS.iter().all(|(key, stem, _)| {
                 let file = eq_dir.join(format!("{stem}.txt"));
                 !file.is_file() || eq_current(key, &file)
-            })))
-        {
-            return Ok(None);
+            });
+        if reference_current && presets_current {
+            continue;
         }
         let (freq, spl) = load_csv_curve(&fr_file)?;
         if freq.is_empty() {
-            eprintln!("warning: empty frequency response for {hp_name}");
-            return Ok(None);
+            eprintln!("warning: empty frequency response for {hp_name} {version}");
+            continue;
         }
-        let title_prefix = format!("{brand} {model}");
-        let source = source_label(origin, default_m);
+        let source = source_label(origin, version);
         let fig_fr = Figure::scatter(
             "Frequency Response",
             format!("{title_prefix} - Frequency Response"),
@@ -521,12 +543,12 @@ fn process_headphone(
             &fig_fr,
             &out_dir,
             &private_out,
-            hp_name,
+            public_api,
             &source,
             &mut pending,
         )?;
 
-        if let Some((t_freq, t_spl)) = targets.get(target_key) {
+        if let Some((t_freq, t_spl)) = target {
             let t_interp = interp_clamp(&freq, t_freq, t_spl);
             let mean_spl = mean_in_band(&freq, &spl, MEAN_MIN_HZ, MEAN_MAX_HZ);
             let mean_target = mean_in_band(&freq, &t_interp, MEAN_MIN_HZ, MEAN_MAX_HZ);
@@ -551,7 +573,7 @@ fn process_headphone(
                 &fig_comp,
                 &out_dir,
                 &private_out,
-                hp_name,
+                public_api,
                 &source,
                 &mut pending,
             )?;
@@ -580,13 +602,13 @@ fn process_headphone(
                 &fig_dev,
                 &out_dir,
                 &private_out,
-                hp_name,
+                public_api,
                 &source,
                 &mut pending,
             )?;
 
-            // EQ variants (Python: only when a target and the EQ dir exist).
-            if eq_dir.is_dir() {
+            // The catalog's model-level presets belong to its default measurement.
+            if use_eq && eq_dir.is_dir() {
                 for (eq_key, file_stem, display) in EQ_VARIANTS {
                     let eq_file = eq_dir.join(format!("{file_stem}.txt"));
                     if !eq_file.is_file() {
@@ -599,9 +621,9 @@ fn process_headphone(
                     if filters.is_empty() {
                         continue;
                     }
-                    let eq_out = PathBuf::from(format!("{}_eq_{eq_key}", out_dir.display()));
-                    let eq_private =
-                        PathBuf::from(format!("{}_eq_{eq_key}", private_out.display()));
+                    let variant = format!("{version}_eq_{eq_key}");
+                    let eq_out = out_dir.with_file_name(&variant);
+                    let eq_private = private_out.with_file_name(&variant);
                     if eq_current(eq_key, &eq_file) {
                         continue;
                     }
@@ -615,7 +637,7 @@ fn process_headphone(
                         .collect();
                     let mean_eq = mean_in_band(&freq, &spl_eq, MEAN_MIN_HZ, MEAN_MAX_HZ);
                     let spl_eq_norm: Vec<f64> = spl_eq.iter().map(|v| v - mean_eq).collect();
-                    let seed = format!("{hp_name}/{eq_key}");
+
                     let fig_eq = Figure::scatter(
                         "Frequency Response",
                         format!("{title_prefix} - Frequency Response ({display})"),
@@ -634,7 +656,14 @@ fn process_headphone(
                                 .color("#2ca02c"),
                         ],
                     );
-                    write_graph(&fig_eq, &eq_out, &eq_private, &seed, &source, &mut pending)?;
+                    write_graph(
+                        &fig_eq,
+                        &eq_out,
+                        &eq_private,
+                        public_api,
+                        &source,
+                        &mut pending,
+                    )?;
                     let dev_eq_raw: Vec<f64> = spl_eq_norm
                         .iter()
                         .zip(&target_norm)
@@ -665,7 +694,7 @@ fn process_headphone(
                         &fig_dev_eq,
                         &eq_out,
                         &eq_private,
-                        &seed,
+                        public_api,
                         &source,
                         &mut pending,
                     )?;
@@ -673,9 +702,9 @@ fn process_headphone(
                 }
             }
         }
-        println!("generated graphs for {hp_name}");
+        println!("generated graphs for {hp_name} {version}");
     }
-    Ok(Some(pending))
+    Ok((!pending.is_empty()).then_some(pending))
 }
 
 fn main() -> ExitCode {

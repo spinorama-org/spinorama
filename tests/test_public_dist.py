@@ -8,6 +8,8 @@ import importlib.util
 import pathlib
 import tempfile
 import unittest
+from unittest.mock import patch
+import xml.etree.ElementTree as ET
 
 _SCRIPT = pathlib.Path(__file__).parents[1] / "scripts" / "check_public_dist.py"
 _SPEC = importlib.util.spec_from_file_location("check_public_dist", _SCRIPT)
@@ -17,6 +19,100 @@ _SPEC.loader.exec_module(check_public_dist)
 
 
 class PublicDistTests(unittest.TestCase):
+    def test_build_publishes_only_configured_mobile_associations(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp) / "public"
+            config = root.with_name("mobile-app-signing.json")
+            signing = {"apple_app_id_prefix": None, "android_signing_sha256": []}
+            config.write_text(json.dumps(signing))
+            apple = root / check_public_dist.APPLE_ASSOCIATION
+            android = root / check_public_dist.ANDROID_ASSOCIATION
+            with patch.object(check_public_dist, "APP_SIGNING", config):
+                check_public_dist.write_app_associations(root, production=True)
+                self.assertFalse(apple.exists())
+                self.assertFalse(android.exists())
+
+                signing["apple_app_id_prefix"] = "ABCDE12345"
+                config.write_text(json.dumps(signing))
+                check_public_dist.write_app_associations(root, production=True)
+                self.assertTrue(apple.exists())
+                self.assertFalse(android.exists())
+
+                fingerprint = ":".join(["ab"] * 32)
+                signing["android_signing_sha256"] = [fingerprint]
+                config.write_text(json.dumps(signing))
+                check_public_dist.write_app_associations(root, production=True)
+                self.assertEqual(check_public_dist.find_private_data(root), [])
+                apple_app = json.loads(apple.read_text())["applinks"]["details"][0]
+                self.assertEqual(apple_app["appIDs"], ["ABCDE12345.org.spinorama.app"])
+                android_app = json.loads(android.read_text())[0]
+                self.assertEqual(android_app["target"]["package_name"], "org.spinorama.app")
+                self.assertEqual(
+                    android_app["target"]["sha256_cert_fingerprints"], [fingerprint.upper()]
+                )
+                android_rules = android_app["relation_extensions"][android_app["relation"][0]][
+                    "dynamic_app_link_components"
+                ]
+                self.assertEqual(
+                    android_rules, [*apple_app["components"], {"/": "*", "exclude": True}]
+                )
+
+                android.write_text(android.read_text().replace('"/compare.html"', '"/*"'))
+                self.assertEqual(check_public_dist.find_private_data(root), [android])
+                signing["android_signing_sha256"] = ["invalid"]
+                config.write_text(json.dumps(signing))
+                with self.assertRaisesRegex(ValueError, "android_signing_sha256"):
+                    check_public_dist.write_app_associations(root, production=True)
+                check_public_dist.write_app_associations(root, production=False)
+                self.assertFalse(apple.exists())
+                self.assertFalse(android.exists())
+
+    def test_android_app_link_filter_matches_association_routes(self) -> None:
+        manifest = (
+            _SCRIPT.parents[1]
+            / "crates/spinorama-native-ui/android/gradle/app/src/main/AndroidManifest.xml"
+        )
+        namespace = "{http://schemas.android.com/apk/res/android}"
+        parsed = ET.parse(manifest)  # noqa: S314 - Reads the checked-in Android manifest.
+        intent_filter = next(
+            entry
+            for entry in parsed.iter("intent-filter")
+            if entry.get(namespace + "autoVerify") == "true"
+        )
+        declared = {key: set() for key in ("scheme", "host", "path", "pathPrefix")}
+        for data in intent_filter.findall("data"):
+            for name, values in declared.items():
+                if value := data.get(namespace + name):
+                    values.add(value)
+        self.assertEqual(declared["scheme"], {"http", "https"})
+        self.assertEqual(declared["host"], {"www.spinorama.org"})
+        self.assertEqual(
+            declared["path"], {path for path in check_public_dist.APP_LINK_PATHS if "*" not in path}
+        )
+        self.assertEqual(
+            declared["pathPrefix"],
+            {
+                path.removesuffix("*.html")
+                for path in check_public_dist.APP_LINK_PATHS
+                if "*" in path
+            },
+        )
+
+    def test_native_catalogue_manifest_only_accepts_the_files_in_this_build(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            folder = root / "json"
+            folder.mkdir()
+            for name in check_public_dist.NATIVE_CATALOGUE_FILES:
+                (folder / name).write_text('{}\n', encoding="utf-8")
+            manifest = folder / check_public_dist.CATALOGUE_MANIFEST
+            manifest.write_text(json.dumps(check_public_dist.native_catalogue_manifest(folder)))
+            self.assertEqual(check_public_dist.find_private_data(root), [])
+
+            # A same-length change is enough to invalidate the whole release.
+            (folder / "metadata.json").write_text('{ }', encoding="utf-8")
+            self.assertEqual(check_public_dist.find_private_data(root), [manifest])
+
     def test_rejects_graph_json_bundles_and_csv(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -71,6 +167,36 @@ class PublicDistTests(unittest.TestCase):
             self.assertEqual(check_public_dist.find_private_data(root), [])
             self.assertEqual(check_public_dist.main([str(root)]), 0)
 
+    def test_headphone_catalogue_must_match_its_public_graphs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            metadata = root / "json/headphone_metadata.json"
+            metadata.parent.mkdir()
+            graphs = {"reference": ["Target Deviation"]}
+            catalogue = {
+                "Test HP": {
+                    "brand": "Test",
+                    "model": "HP",
+                    "connectivity_source": "https://example.org/specifications",
+                    "measurements": {
+                        "alt": {"origin": "Other Lab", "public_graphs": graphs},
+                        "none": {"origin": "ASR", "public_graphs": {}},
+                    },
+                }
+            }
+            metadata.write_text(json.dumps(catalogue))
+            origin = root / "headphones/Test HP/Other Lab"
+            figure = origin / "alt/Target Deviation.webp"
+            figure.parent.mkdir(parents=True)
+            (origin / "index_alt.html").write_text("<p>Gallery</p>")
+            figure.with_suffix(".html").write_text("<p>Graph</p>")
+            self.assertEqual(check_public_dist.find_private_data(root), [metadata])
+            figure.touch()
+            self.assertEqual(check_public_dist.find_private_data(root), [])
+            graphs["reference"] = ["Frequency Response"]
+            metadata.write_text(json.dumps(catalogue))
+            self.assertEqual(check_public_dist.find_private_data(root), [metadata])
+
     def test_rejects_symlink_escaping_public_root(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             base = pathlib.Path(tmp)
@@ -101,6 +227,36 @@ class PublicDistTests(unittest.TestCase):
                 path.write_bytes(b"100 80\n200 82\n")
             self.assertEqual(len(check_public_dist.find_private_data(root)), len(names))
 
+    def test_accepts_generated_speaker_metadata_with_license(self):
+        catalogue = {
+            "Test Speaker": {
+                "brand": "Test",
+                "model": "Speaker",
+                "measurements": {
+                    "asr": {
+                        "origin": "ASR",
+                        "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+                    }
+                },
+            }
+        }
+        raw = json.dumps(catalogue).encode()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp) / "dist"
+            folder = root / "json"
+            folder.mkdir(parents=True)
+            for name in ("metadata.json", "metadata-head.json", "metadata-2026.json"):
+                (folder / name).write_bytes(raw)
+                for suffix, compression in (
+                    ("zip", zipfile.ZIP_DEFLATED),
+                    ("bz2", zipfile.ZIP_BZIP2),
+                ):
+                    path = folder / f"{name}.{suffix}"
+                    with zipfile.ZipFile(path, "w", compression) as archive:
+                        archive.writestr(f"dist/json/{name}", raw)
+
+            self.assertEqual(check_public_dist.find_private_data(root), [])
+
     def test_checks_payload_schema_inside_every_supported_container(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -110,11 +266,25 @@ class PublicDistTests(unittest.TestCase):
                 "Example": {
                     "brand": "Example",
                     "model": "Synthetic",
-                    "measurements": {"test": {"origin": "Lab"}},
+                    "measurements": {
+                        "test": {
+                            "origin": "Lab",
+                            "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+                        }
+                    },
                 }
             }
             for payload, count in [
                 (valid, 0),
+                (
+                    {
+                        "Example": {
+                            **valid["Example"],
+                            "measurements": {"test": {"origin": "Lab", "license": ["a", "b"]}},
+                        }
+                    },
+                    4,
+                ),
                 (
                     {
                         "Example": {
@@ -136,6 +306,34 @@ class PublicDistTests(unittest.TestCase):
                 archive.writestr("metadata.json", json.dumps(valid))
                 archive.writestr("hidden.csv", "100,80")
             self.assertIn(folder / "metadata.json.zip", check_public_dist.find_private_data(root))
+
+    def test_speaker_plot_inventory_matches_reference_and_eq_assets(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            metadata = root / "json/metadata.json"
+            metadata.parent.mkdir()
+            plots = {"reference": [], "eq": ["Estimated In-Room Response Normalized"]}
+            data = {
+                "Test / One": {
+                    "brand": "Test",
+                    "model": "One",
+                    "measurements": {"r1": {"origin": "Vendors-Lab #2", "plot_images": plots}},
+                }
+            }
+            relative = metadata.relative_to(root)
+            metadata.write_text(json.dumps(data))
+            self.assertFalse(check_public_dist.valid_json(metadata, relative))
+            gallery = root / "speakers/Test _ One/Lab #2"
+            measurement = gallery / "r1_eq"
+            measurement.mkdir(parents=True)
+            (gallery / "index_r1_eq.html").touch()
+            (measurement / "Estimated In-Room Response Normalized.webp").touch()
+            self.assertFalse(check_public_dist.valid_json(metadata, relative))
+            (measurement / "Estimated In-Room Response Normalized.html").touch()
+            self.assertTrue(check_public_dist.valid_json(metadata, relative))
+            plots["eq"].append("../hidden")
+            metadata.write_text(json.dumps(data))
+            self.assertFalse(check_public_dist.valid_json(metadata, relative))
 
     def test_accepts_only_the_exact_approved_documentation_archive(self):
         source = _SCRIPT.parents[1] / "datas/private-support/docs/template Spinorama.tar"

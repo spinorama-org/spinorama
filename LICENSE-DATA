@@ -20,12 +20,15 @@ You may share and adapt the data for noncommercial purposes provided you:
 - Do not impose additional legal or technological restrictions on the rights
   granted by the license.
 
-Copyright remains with the respective rights holders. Measurement-specific
-licenses (including LICENSE.txt or LICENSE.md supplied with a measurement) and
-source notices take precedence over this default. This default does not override
-third-party rights. Public-domain material and uses permitted by applicable
-exceptions or limitations are unaffected. The full legal terms govern; this
-notice summarizes them.
+Any applicable copyright and similar rights remain with their respective
+holders. Nothing in this notice asserts copyright over factual measurement data
+that is not protected under applicable law.
+
+Measurement-specific licenses (including LICENSE.txt or LICENSE.md supplied
+with a measurement) and source notices take precedence over this default.
+This default does not override third-party rights. Public-domain material and
+uses permitted by applicable exceptions or limitations are unaffected. The full
+legal terms govern; this notice summarizes them.
 
 This notice applies to measurement data. The software is licensed separately
 under the GNU GPL; see LICENSE.

@@ -3,7 +3,7 @@
 set -eu
 
 DEV_NGINX_HOST=${DEV_NGINX_HOST:-web01.local}
-REPO_ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+REPO_ROOT=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 stage=$(ssh -o BatchMode=yes -o ConnectTimeout=10 "$DEV_NGINX_HOST" 'mktemp -d /tmp/spinorama-nginx-dev.XXXXXX')
 trap 'ssh -o BatchMode=yes -o ConnectTimeout=10 "$DEV_NGINX_HOST" "rm -rf -- $stage"' EXIT
 
@@ -42,6 +42,12 @@ for relative in $configs; do
 done
 # The live ban list is deliberately preserved.
 sudo -n nginx -t
+socket=/home/spin/run/api-proxy/api.sock
+# The API creates mode 0660 sockets. Inherit nginx's group on every bind.
+sudo -n install -d -m 2750 -o spin -g www-data "${socket%/*}"
+if sudo -n test -S "$socket"; then
+    sudo -n chgrp -h www-data "$socket"
+fi
 sudo -n systemctl reload nginx
 trap - EXIT
 echo 'Installed dev nginx configuration and reloaded nginx.'

@@ -56,6 +56,14 @@ fn onaxis_phase_has_degree_axis_and_connects_wraps() {
         trace["y"],
         serde_json::json!([-170.0, 170.0, 10.0, -170.0, 170.0])
     );
+    let variants = &trace["meta"]["spinorama_phase"];
+    assert_eq!(variants["freq"], trace["x"]);
+    assert_eq!(
+        variants["measured"],
+        serde_json::json!([-170.0, -190.0, -350.0, -530.0, -550.0])
+    );
+    assert_eq!(variants["measured"], variants["corrected"]);
+    assert!(variants["delay_seconds"].is_null());
     assert_eq!(
         plot["layout"]["yaxis2"]["range"],
         serde_json::json!([-180.0, 360.0])
@@ -104,6 +112,13 @@ fn onaxis_phase_removes_high_frequency_delay() {
                 .iter()
                 .all(|v| (v.as_f64().unwrap() - 37.0).abs() < 1e-8)
         );
+        let variants = &trace["meta"]["spinorama_phase"];
+        assert!((variants["delay_seconds"].as_f64().unwrap() - 0.0002).abs() < 1e-12);
+        for (i, &f) in freq.iter().enumerate() {
+            let raw = variants["measured"][i].as_f64().unwrap();
+            let corrected = variants["corrected"][i].as_f64().unwrap();
+            assert!((corrected - raw - 360.0 * f * 0.0002).abs() < 1e-8);
+        }
         assert!(
             plot["layout"]["yaxis2"]["title"]["text"]
                 .as_str()
@@ -241,11 +256,11 @@ fn group_delay_graph_uses_milliseconds_and_preserves_values() {
     assert_eq!(bundle["traces"].as_array().unwrap().len(), 1);
     assert_eq!(bundle["y_range"], serde_json::json!(graph.y_range.unwrap()));
     assert_eq!(
-        bundle["traces"][0]["y_values"].as_array().unwrap().len(),
-        1024
+        bundle["traces"][0]["x_values"],
+        serde_json::json!(graph.traces[0].x.as_ref().unwrap_or(&graph.freq))
     );
-    assert!(
-        (bundle["traces"][0]["y_values"][0].as_f64().unwrap() - graph.traces[0].values[0]).abs()
-            < 1e-9
+    assert_eq!(
+        bundle["traces"][0]["y_values"],
+        serde_json::json!(graph.traces[0].values)
     );
 }

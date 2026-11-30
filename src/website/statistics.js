@@ -81,6 +81,10 @@ function extent(values, positiveOnly = false) {
     return [lo, hi];
 }
 
+function fitsAxis(value, scale) {
+    return Number.isFinite(value) && (scale !== 'log' || value > 0);
+}
+
 export function newPlot(divname, data, layout) {
     const target = document.getElementById(divname);
     if (!target) return;
@@ -191,19 +195,37 @@ export function newPlot(divname, data, layout) {
 
     if (isHistogram) {
         const allX = data.flatMap((t) => t.x || []);
-        const [dataLo, dataHi] = layout.xaxis?.range ? [...layout.xaxis.range] : extent(allX);
+        const [dataLo, dataHi] = layout.xaxis?.range ?? extent(allX);
         const first = data[0] || {};
-        let binEdges;
-        if (first.xbins?.size) {
-            const start = first.xbins.start ?? dataLo;
-            const end = first.xbins.end ?? dataHi;
-            binEdges = [];
-            for (let v = start; v < end; v += first.xbins.size) binEdges.push(v);
-            binEdges.push(end);
-        } else {
-            const nbins = first.nbinsx || 20;
-            binEdges = Array.from({ length: nbins + 1 }, (_, i) => dataLo + ((dataHi - dataLo) * i) / nbins);
+        const start = first.xbins?.start ?? dataLo;
+        const end = first.xbins?.end ?? (dataHi === dataLo ? dataHi + Math.max(Math.abs(dataLo), 1) * 0.01 : dataHi);
+        const binSize = first.xbins?.size;
+        const requestedCount = first.nbinsx ?? 20;
+        if (!Number.isFinite(dataLo) || !Number.isFinite(dataHi)) {
+            target.textContent = 'No samples match these filters.';
+            return;
         }
+        if (!Number.isInteger(requestedCount) || requestedCount < 1 || requestedCount > 200) {
+            target.textContent = 'Enter a whole number between 1 and 200 bins.';
+            return;
+        }
+        if (binSize != null && (!Number.isFinite(binSize) || binSize <= 0)) {
+            target.textContent = 'Bin width must be positive.';
+            return;
+        }
+        const span = end - start;
+        if (!Number.isFinite(span) || span <= 0) {
+            target.textContent = 'The last bin edge must be above the first.';
+            return;
+        }
+        const count = binSize == null ? requestedCount : Math.ceil(span / binSize);
+        if (count < 1 || count > 200) {
+            target.textContent = 'Choose between 1 and 200 histogram bins.';
+            return;
+        }
+        const width = binSize ?? span / count;
+        const binEdges = Array.from({ length: count }, (_, i) => start + i * width);
+        binEdges.push(end);
         const counts = data.map((trace) => {
             const bins = Array.from({ length: binEdges.length - 1 }, () => 0);
             for (const v of trace.x || []) {
@@ -233,7 +255,8 @@ export function newPlot(divname, data, layout) {
                     fill: color,
                     'fill-opacity': trace.opacity ?? 0.6,
                 });
-                rect.appendChild(svgEl('title', {}, `${trace.name || ''}: ${count} in [${fmtTick(binEdges[bi])}, ${fmtTick(binEdges[bi + 1])})`));
+                const lowerBracket = bi === 0 ? '[' : '(';
+                rect.appendChild(svgEl('title', {}, `${trace.name || ''}: ${count} in ${lowerBracket}${fmtTick(binEdges[bi])}, ${fmtTick(binEdges[bi + 1])}]`));
                 svg.appendChild(rect);
             });
             if (trace.name) drawLegend.push({ name: trace.name, color });
@@ -473,115 +496,57 @@ getMetadata()
             newPlot('visScoreDistributionWsub', data, layout, { responsive: true });
         }
 
-        function computeParetoFrontier(points) {
-            const sorted = points.filter((p) => p.price > 0 && p.score > 0).sort((a, b) => a.price - b.price);
-            const pareto = [];
-            let maxScore = -Infinity;
-            for (const p of sorted) {
-                if (p.score > maxScore) {
-                    pareto.push(p);
-                    maxScore = p.score;
+        function computeParetoFrontier(points, maximize) {
+            const direction = maximize ? 1 : -1;
+            const sorted = [...points].sort((a, b) => a.x - b.x || direction * (b.y - a.y));
+            const frontier = [];
+            for (const point of sorted) {
+                const group = frontier[frontier.length - 1];
+                const previous = group?.[0];
+                if (!previous || direction * (point.y - previous.y) > 0) {
+                    frontier.push([point]);
+                } else if (point.x === previous.x && point.y === previous.y) {
+                    group.push(point);
                 }
             }
-            return pareto;
+            return frontier;
         }
 
         function computeLinearRegression(xValues, yValues, options = {}) {
             const { logX = false, logY = false } = options;
-            const n = xValues.length;
-            if (n < 2) return null;
-
-            const validPairs = [];
-            for (let i = 0; i < n; i++) {
-                const x = logX ? (xValues[i] > 0 ? Math.log10(xValues[i]) : NaN) : xValues[i];
-                const y = logY ? (yValues[i] > 0 ? Math.log10(yValues[i]) : NaN) : yValues[i];
-                if (!isNaN(x) && !isNaN(y)) {
-                    validPairs.push({ x, y, origX: xValues[i] });
-                }
-            }
-
-            if (validPairs.length < 2) return null;
-
-            const validX = validPairs.map((p) => p.x);
-            const validY = validPairs.map((p) => p.y);
-            const origXValues = validPairs.map((p) => p.origX);
-
-            const sumX = validX.reduce((a, b) => a + b, 0);
-            const sumY = validY.reduce((a, b) => a + b, 0);
-            const sumXY = validX.reduce((acc, x, i) => acc + x * validY[i], 0);
-            const sumX2 = validX.reduce((acc, x) => acc + x * x, 0);
-
-            const slope = (validX.length * sumXY - sumX * sumY) / (validX.length * sumX2 - sumX * sumX);
-            const intercept = (sumY - slope * sumX) / validX.length;
-
-            const minX = Math.min(...origXValues);
-            const maxX = Math.max(...origXValues);
-
-            let yMin, yMax;
-            if (logX) {
-                yMin = Math.pow(10, slope * Math.log10(minX) + intercept);
-                yMax = Math.pow(10, slope * Math.log10(maxX) + intercept);
-            } else {
-                yMin = slope * minX + intercept;
-                yMax = slope * maxX + intercept;
-            }
-
-            if (logY) {
-                yMin = Math.pow(10, yMin);
-                yMax = Math.pow(10, yMax);
-            }
-
+            const [minX, maxX] = extent(xValues);
+            if (!(maxX > minX)) return null;
+            const scaledX = logX ? xValues.map(Math.log10) : xValues;
+            const scaledY = logY ? yValues.map(Math.log10) : yValues;
+            const meanX = scaledX.reduce((sum, x) => sum + x, 0) / scaledX.length;
+            const meanY = scaledY.reduce((sum, y) => sum + y, 0) / scaledY.length;
+            const variance = scaledX.reduce((sum, x) => sum + (x - meanX) ** 2, 0);
+            if (variance === 0) return null;
+            const covariance = scaledX.reduce((sum, x, i) => sum + (x - meanX) * (scaledY[i] - meanY), 0);
+            const slope = covariance / variance;
             return {
-                slope,
-                intercept,
                 x: [minX, maxX],
-                y: [yMin, yMax],
-            };
-        }
-
-        function computeParetoCurveForData(xValues, yValues, options = {}) {
-            const { direction = 'max' } = options;
-            const points = xValues.map((x, i) => ({ x, y: yValues[i] }));
-            const sorted = points
-                .filter((p) => p.x !== null && p.y !== null && !isNaN(p.x) && !isNaN(p.y))
-                .sort((a, b) => a.x - b.x);
-
-            const pareto = [];
-            if (direction === 'max') {
-                let maxY = -Infinity;
-                for (const p of sorted) {
-                    if (p.y > maxY) {
-                        pareto.push(p);
-                        maxY = p.y;
-                    }
-                }
-            } else {
-                let minY = Infinity;
-                for (const p of sorted) {
-                    if (p.y < minY) {
-                        pareto.push(p);
-                        minY = p.y;
-                    }
-                }
-            }
-            return {
-                x: pareto.map((p) => p.x),
-                y: pareto.map((p) => p.y),
+                y: [minX, maxX].map((x) => {
+                    const position = logX ? Math.log10(x) : x;
+                    const y = meanY + slope * (position - meanX);
+                    return logY ? 10 ** y : y;
+                }),
             };
         }
 
         function plotValueChart(prices, scores, names, divname) {
-            const points = prices.map((p, i) => ({ price: p, score: scores[i], name: names[i] }));
-            const pareto = computeParetoFrontier(points);
-            const paretoSet = new Set(pareto.map((p) => p.name));
+            const points = prices.map((x, i) => ({ x, y: scores[i], name: names[i] }));
+            const pareto = computeParetoFrontier(points.filter((p) => p.x > 0 && p.y > 0), true);
+            const paretoSet = new Set(pareto.flat());
+            const rest = points.filter((point) => !paretoSet.has(point));
 
             const nonPareto = {
-                x: points.filter((p) => !paretoSet.has(p.name)).map((p) => p.price),
-                y: points.filter((p) => !paretoSet.has(p.name)).map((p) => p.score),
+                x: rest.map((p) => p.x),
+                y: rest.map((p) => p.y),
                 mode: 'markers',
                 type: 'scatter',
                 name: 'Other speakers',
-                text: points.filter((p) => !paretoSet.has(p.name)).map((p) => p.name),
+                text: rest.map((p) => p.name),
                 marker: {
                     size: 8,
                     color: 'rgba(100, 100, 100, 0.5)',
@@ -589,12 +554,12 @@ getMetadata()
             };
 
             const paretoTrace = {
-                x: pareto.map((p) => p.price),
-                y: pareto.map((p) => p.score),
+                x: pareto.map(([p]) => p.x),
+                y: pareto.map(([p]) => p.y),
                 mode: 'markers',
                 type: 'scatter',
                 name: 'Best Value (Pareto)',
-                text: pareto.map((p) => p.name),
+                text: pareto.map((group) => group.map((p) => p.name).sort().join(', ')),
                 marker: {
                     size: 12,
                     color: 'red',
@@ -606,8 +571,8 @@ getMetadata()
             };
 
             const paretoLine = {
-                x: pareto.map((p) => p.price),
-                y: pareto.map((p) => p.score),
+                x: paretoTrace.x,
+                y: paretoTrace.y,
                 mode: 'lines',
                 type: 'scatter',
                 name: 'Pareto Frontier',
@@ -675,12 +640,7 @@ getMetadata()
                 brand: params.get('brand') || '',
                 shape: params.get('shape') || '',
                 power: params.get('power') || '',
-                quality: params.get('quality')
-                    ? params
-                          .get('quality')
-                          .split(',')
-                          .filter((v) => v !== '')
-                    : [],
+                quality: qualityFilter(params.get('quality') || ''),
                 priceMin: parseFloat(params.get('priceMin')) || 0,
                 priceMax: parseFloat(params.get('priceMax')) || Infinity,
                 scoreMin: parseFloat(params.get('scoreMin')) || 0,
@@ -688,23 +648,19 @@ getMetadata()
             };
         }
 
+        function qualityFilter(value) {
+            return value.split(',').map((quality) => quality.trim().toLowerCase()).filter(Boolean);
+        }
+
         function matchesFilter(speaker, filter) {
-            if (filter.brand && speaker.brand.toLowerCase() !== filter.brand.toLowerCase()) {
-                return false;
-            }
-            if (filter.shape && speaker.shape !== filter.shape) {
-                return false;
-            }
-            if (filter.power && speaker.type !== filter.power) {
-                return false;
-            }
-            if (filter.quality.length > 0) {
-                const msr = speaker.measurements[speaker.default_measurement];
-                if (!msr || !filter.quality.includes(msr.quality?.toLowerCase())) {
-                    return false;
-                }
-            }
-            return true;
+            const categories = [
+                [filter.brand, speaker.brand],
+                [filter.shape, speaker.shape],
+                [filter.power, speaker.type],
+            ];
+            if (categories.some(([wanted, actual]) => wanted && wanted.toLowerCase() !== actual?.toLowerCase())) return false;
+            const quality = getFieldValue(speaker, 'quality');
+            return filter.quality.length === 0 || filter.quality.includes(quality?.toLowerCase());
         }
 
         function stats() {
@@ -807,7 +763,7 @@ getMetadata()
         }
 
         function getFieldValue(speaker, field) {
-            const msr = speaker.measurements[speaker.default_measurement];
+            const msr = speaker.measurements?.[speaker.default_measurement];
             switch (field) {
                 case 'brand':
                     return speaker.brand;
@@ -856,79 +812,99 @@ getMetadata()
             }
         }
 
-        function getUniqueBrands() {
-            const brands = new Set();
-            metadata.forEach((s) => {
-                if (s.brand) brands.add(s.brand);
-            });
-            return Array.from(brands).sort();
+        const filterControls = [
+            ['brand', 'filterBrand', 'brand'],
+            ['shape', 'filterShape', 'shape'],
+            ['power', 'filterPower', 'type'],
+            ['quality', 'filterQuality', 'quality'],
+        ];
+        const chartControls = [
+            ...filterControls,
+            ...['chartType', 'xAxis', 'yAxis', 'xScale', 'yScale', 'colorBy', 'numBins', 'binSize', 'binStart',
+                'binEnd', 'showTrendLine', 'showParetoCurve'].map((id) => [id, id]),
+        ];
+
+        function addOption(select, value) {
+            const option = document.createElement('option');
+            option.value = value;
+            option.textContent = value;
+            select.add(option);
         }
 
         function populateFilterOptions() {
-            const brandSelect = document.getElementById('filterBrand');
-            if (brandSelect) {
-                const brands = getUniqueBrands();
-                brands.forEach((b) => {
-                    const opt = document.createElement('option');
-                    opt.value = b;
-                    opt.textContent = b;
-                    brandSelect.appendChild(opt);
+            for (const [, id, field] of filterControls) {
+                const select = document.getElementById(id);
+                const existing = new Set(Array.from(select.options, (option) => option.value));
+                const values = new Set();
+                metadata.forEach((speaker) => {
+                    const value = getFieldValue(speaker, field);
+                    if (value) values.add(value);
                 });
-            }
-            const shapeSelect = document.getElementById('filterShape');
-            if (shapeSelect) {
-                const shapes = getUniqueShapes();
-                shapes.forEach((s) => {
-                    const opt = document.createElement('option');
-                    opt.value = s;
-                    opt.textContent = s;
-                    shapeSelect.appendChild(opt);
-                });
+                for (const value of [...values].sort()) {
+                    if (!existing.has(value)) addOption(select, value);
+                }
             }
         }
 
-        function getUniqueShapes() {
-            const shapes = new Set();
-            metadata.forEach((s) => {
-                if (s.shape) shapes.add(s.shape);
-            });
-            return Array.from(shapes).sort();
+        function restoreCustomControls(params) {
+            for (const [key, id, field] of chartControls) {
+                const wanted = params.get(key);
+                if (wanted === null) continue;
+                const control = document.getElementById(id);
+                if (control.type === 'checkbox') {
+                    control.checked = wanted === 'true';
+                } else if (control.tagName === 'SELECT') {
+                    const matching = Array.from(control.options).find((option) => field
+                        ? option.value.toLowerCase() === wanted.toLowerCase() : option.value === wanted);
+                    if (matching) {
+                        control.value = matching.value;
+                    } else if (field) {
+                        addOption(control, wanted);
+                        control.value = wanted;
+                    }
+                } else {
+                    control.value = wanted;
+                }
+            }
+            updateHistogramOptions();
         }
 
         function renderCustomChart() {
             const chartType = document.getElementById('chartType').value;
+            const supportsCurves = chartType === 'scatter' || chartType === 'bar';
             const xField = document.getElementById('xAxis').value;
             const yField = document.getElementById('yAxis').value;
-            const xScale = document.getElementById('xScale').value;
-            const yScale = document.getElementById('yScale').value;
+            const xScale = supportsCurves ? document.getElementById('xScale').value : 'linear';
+            const yScale = chartType === 'histogram' ? 'linear' : document.getElementById('yScale').value;
             const colorField = document.getElementById('colorBy').value;
-            const filterBrand = document.getElementById('filterBrand').value;
-            const filterShape = document.getElementById('filterShape').value;
+            const filter = Object.fromEntries(filterControls.map(([key, id]) => [key, document.getElementById(id).value]));
+            filter.quality = qualityFilter(filter.quality);
             const showTrendLine = document.getElementById('showTrendLine')?.checked ?? false;
             const showParetoCurve = document.getElementById('showParetoCurve')?.checked ?? false;
 
-            const supportsCurves = chartType === 'scatter' || chartType === 'bar';
-
+            const numberInput = (id) => {
+                const input = document.getElementById(id);
+                return input.value === '' ? null : input.valueAsNumber;
+            };
+            const histogramBinCount = numberInput('numBins') ?? 20;
             const histogramOptions = {
-                nbins: parseInt(document.getElementById('numBins').value) || 20,
-                binSize: parseFloat(document.getElementById('binSize').value) || null,
-                start: parseFloat(document.getElementById('binStart').value) || null,
-                end: parseFloat(document.getElementById('binEnd').value) || null,
+                size: numberInput('binSize'),
+                start: numberInput('binStart'),
+                end: numberInput('binEnd'),
             };
 
             const data = [];
             const groups = new Map();
 
             metadata.forEach((speaker) => {
-                if (filterBrand && speaker.brand !== filterBrand) return;
-                if (filterShape && speaker.shape !== filterShape) return;
+                if (!matchesFilter(speaker, filter)) return;
 
                 const xVal = getFieldValue(speaker, xField);
                 const yVal = getFieldValue(speaker, yField);
 
-                if (xVal === null || yVal === null) return;
+                if (!fitsAxis(xVal, xScale) || !fitsAxis(yVal, yScale)) return;
 
-                const groupKey = colorField !== 'none' ? getFieldValue(speaker, colorField) : 'all';
+                const groupKey = colorField === 'none' ? 'all' : getFieldValue(speaker, colorField) || 'Unknown';
 
                 if (!groups.has(groupKey)) {
                     groups.set(groupKey, { x: [], y: [], text: [] });
@@ -937,6 +913,11 @@ getMetadata()
                 groups.get(groupKey).y.push(yVal);
                 groups.get(groupKey).text.push(speaker.brand + ' ' + speaker.model);
             });
+
+            if (groups.size === 0) {
+                document.getElementById('visCustomChart').textContent = 'No samples match these filters.';
+                return;
+            }
 
             const colors = [
                 '#1f77b4',
@@ -967,18 +948,8 @@ getMetadata()
                 } else if (chartType === 'histogram') {
                     trace.type = 'histogram';
                     trace.marker = { color: colors[colorIdx % colors.length] };
-                    if (histogramOptions.nbins) {
-                        trace.nbinsx = histogramOptions.nbins;
-                    }
-                    if (histogramOptions.binSize) {
-                        trace.xbins = {
-                            start: histogramOptions.start,
-                            end: histogramOptions.end,
-                            size: histogramOptions.binSize,
-                        };
-                    } else if (histogramOptions.start !== null || histogramOptions.end !== null) {
-                        trace.xbins = { start: histogramOptions.start, end: histogramOptions.end };
-                    }
+                    trace.nbinsx = histogramBinCount;
+                    trace.xbins = histogramOptions;
                 } else if (chartType === 'box') {
                     trace.type = 'box';
                     trace.marker = { color: colors[colorIdx % colors.length] };
@@ -994,14 +965,10 @@ getMetadata()
                 colorIdx++;
             });
 
-            if (supportsCurves) {
+            if (supportsCurves && (showTrendLine || showParetoCurve)) {
+                const allX = Array.from(groups.values()).flatMap((group) => group.x);
+                const allY = Array.from(groups.values()).flatMap((group) => group.y);
                 if (showTrendLine) {
-                    const allX = [];
-                    const allY = [];
-                    groups.forEach((group) => {
-                        allX.push(...group.x);
-                        allY.push(...group.y);
-                    });
                     const regression = computeLinearRegression(allX, allY, {
                         logX: xScale === 'log',
                         logY: yScale === 'log',
@@ -1024,40 +991,20 @@ getMetadata()
                 }
 
                 if (showParetoCurve) {
-                    const allX = [];
-                    const allY = [];
-                    groups.forEach((group) => {
-                        allX.push(...group.x);
-                        allY.push(...group.y);
-                    });
-
-                    const paretoBest = computeParetoCurveForData(allX, allY, { direction: 'max' });
-                    if (paretoBest.x.length > 0) {
+                    const points = allX.map((x, i) => ({ x, y: allY[i] }));
+                    for (const [maximize, name, color] of [
+                        [true, 'Pareto (Best Value)', 'red'],
+                        [false, 'Pareto (Worst Value)', 'gray'],
+                    ]) {
+                        const frontier = computeParetoFrontier(points, maximize);
                         data.push({
-                            x: paretoBest.x,
-                            y: paretoBest.y,
+                            x: frontier.map(([p]) => p.x),
+                            y: frontier.map(([p]) => p.y),
                             mode: 'lines',
                             type: 'scatter',
-                            name: 'Pareto (Best Value)',
+                            name,
                             line: {
-                                color: 'red',
-                                width: 2,
-                                dash: 'dash',
-                            },
-                            hoverinfo: 'skip',
-                        });
-                    }
-
-                    const paretoWorst = computeParetoCurveForData(allX, allY, { direction: 'min' });
-                    if (paretoWorst.x.length > 0) {
-                        data.push({
-                            x: paretoWorst.x,
-                            y: paretoWorst.y,
-                            mode: 'lines',
-                            type: 'scatter',
-                            name: 'Pareto (Worst Value)',
-                            line: {
-                                color: 'gray',
+                                color,
                                 width: 2,
                                 dash: 'dash',
                             },
@@ -1103,32 +1050,100 @@ getMetadata()
             }
         }
 
-        document.getElementById('chartType')?.addEventListener('change', updateHistogramOptions);
+        const statisticsTabs = Array.from(document.querySelectorAll('#navtab [data-statistics-view]'));
+        const fixedChartLinks = Array.from(document.querySelectorAll('[data-statistics-plot]'));
+
+        function statisticsViewUrl(view) {
+            const url = new URL(window.location.href);
+            if (view === 'value') url.searchParams.delete('view');
+            else url.searchParams.set('view', view);
+            url.searchParams.delete('subwoofer');
+            url.searchParams.delete('component');
+            return url;
+        }
+
+        function updateFixedChartLinks() {
+            for (const link of fixedChartLinks) {
+                const { component, subwoofer } = link.dataset;
+                const url = statisticsViewUrl(component ? 'components' : 'distribution');
+                if (component) url.searchParams.set('component', component);
+                else url.searchParams.set('subwoofer', subwoofer);
+                link.href = url;
+            }
+        }
+
+        function scrollToFixedChart(link) {
+            document.getElementById(link.dataset.statisticsPlot)?.scrollIntoView({ block: 'nearest' });
+        }
+
+        function renderAndShareCustomChart() {
+            renderCustomChart();
+            const url = statisticsViewUrl('custom');
+            for (const [key, id] of chartControls) {
+                const control = document.getElementById(id);
+                let value = control.value;
+                if (control.type === 'checkbox') value = control.checked ? 'true' : '';
+                if (control.type === 'number' && Number.isFinite(control.valueAsNumber)) value = String(control.valueAsNumber);
+                if (value === '') url.searchParams.delete(key);
+                else url.searchParams.set(key, value);
+            }
+            window.history.replaceState(window.history.state, '', url);
+            updateFixedChartLinks();
+        }
 
         function resetCustomChart() {
-            document.getElementById('chartType').value = 'scatter';
-            document.getElementById('xAxis').value = 'score';
-            document.getElementById('yAxis').value = 'score';
-            document.getElementById('xScale').value = 'linear';
-            document.getElementById('yScale').value = 'linear';
-            document.getElementById('colorBy').value = 'none';
-            document.getElementById('filterBrand').value = '';
-            document.getElementById('filterShape').value = '';
-            document.getElementById('numBins').value = 20;
-            document.getElementById('binSize').value = '';
-            document.getElementById('binStart').value = '';
-            document.getElementById('binEnd').value = '';
-            document.getElementById('showTrendLine').checked = false;
-            document.getElementById('showParetoCurve').checked = false;
+            for (const [, id] of chartControls) {
+                const control = document.getElementById(id);
+                if (control.type === 'checkbox') {
+                    control.checked = control.defaultChecked;
+                } else if (control.tagName === 'SELECT') {
+                    control.selectedIndex = Math.max(0, Array.from(control.options).findIndex((option) => option.defaultSelected));
+                } else {
+                    control.value = control.defaultValue;
+                }
+            }
             updateHistogramOptions();
-            document.getElementById('visCustomChart').innerHTML = '';
+            renderAndShareCustomChart();
         }
 
         populateFilterOptions();
-
-        document.getElementById('renderCustomChart')?.addEventListener('click', renderCustomChart);
+        document.getElementById('chartType')?.addEventListener('change', updateHistogramOptions);
+        document.getElementById('renderCustomChart')?.addEventListener('click', renderAndShareCustomChart);
         document.getElementById('resetCustomChart')?.addEventListener('click', resetCustomChart);
-
+        const params = new URLSearchParams(window.location.search);
+        const view = params.get('view');
+        statisticsTabs.find((tab) => tab.dataset.statisticsView === view)?.click();
+        if (view === 'custom') {
+            restoreCustomControls(params);
+            renderCustomChart();
+        }
         stats();
+        updateFixedChartLinks();
+        const linkedChart = fixedChartLinks.find(({ dataset }) =>
+            (view === 'distribution' && dataset.subwoofer === params.get('subwoofer'))
+            || (view === 'components' && dataset.component === params.get('component')));
+        if (linkedChart) scrollToFixedChart(linkedChart);
+
+        for (const tab of statisticsTabs) {
+            const destination = tab.dataset.statisticsView;
+            if (destination === 'custom') {
+                tab.addEventListener('click', renderAndShareCustomChart);
+                continue;
+            }
+            tab.addEventListener('click', () => {
+                const previous = new URLSearchParams(window.location.search).get('view');
+                window.history.replaceState(window.history.state, '', statisticsViewUrl(destination));
+                if (previous === 'custom') stats();
+                updateFixedChartLinks();
+            });
+        }
+        for (const link of fixedChartLinks) {
+            link.addEventListener('click', (event) => {
+                if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+                event.preventDefault();
+                window.history.replaceState(window.history.state, '', link.href);
+                scrollToFixedChart(link);
+            });
+        }
     })
     .catch((err) => console.log(err.message));

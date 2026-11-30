@@ -13,9 +13,23 @@ server {
     client_header_timeout 5s;
     client_body_timeout 5s;
 
-    # No static root is configured: every request is proxied to the
-    # spinorama-api binary, which alone reads the private data tree
-    # outside /var/www and enforces keys on registered data routes.
+    # Authenticated native-app API (licence-restricted measurements):
+    # never cached, responses are `private, no-store`.
+    location /v1/app/ {
+        limit_req zone=spin_api_clients burst=10 nodelay;
+        limit_req_status 429;
+        proxy_set_header Host $host;
+        proxy_set_header X-Request-ID $request_id;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_request_buffering on;
+        proxy_cache off;
+        add_header Cache-Control "private, no-store" always;
+        proxy_redirect off;
+        proxy_pass http://app_server;
+    }
+
+    # The API serves eligible measurements from outside the web root.
     location / {
         limit_req zone=spin_api_clients burst=10 nodelay;
         limit_req_status 429;
@@ -23,9 +37,11 @@ server {
         proxy_set_header X-Request-ID $request_id;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
-        proxy_set_header Authorization $http_authorization;
         proxy_request_buffering on;
-        proxy_cache off;
+        proxy_cache spin_compare_cache;
+        proxy_cache_key "$host$request_uri";
+        proxy_cache_valid 200 5m;
+        proxy_cache_lock on;
         proxy_redirect off;
         proxy_pass http://app_server;
     }

@@ -5,7 +5,7 @@
 //! file except `iir.txt` as a 48 kHz IIR/REW EQ, builds the
 //! `plot_eqs` figure (200-point log grid, 20 Hz to 20 kHz), writes the
 //! private Plotly JSON under `dist-private/speakers/<Brand Model>/`
-//! and, unless `SPINORAMA_EMIT_PUBLIC_IMAGES=0`, a hardened public WebP
+//! and, unless `SPINORAMA_EMIT_PUBLIC_IMAGES=0`, a lossless public WebP
 //! under `dist/speakers/<Brand Model>/` via the GPUI renderer.
 //! Never spawns Python.
 
@@ -42,7 +42,7 @@ const FREQ_MAX_HZ: f64 = 20_000.0;
 const ALIGN_MIN_HZ: f64 = 80.0;
 /// Band over which Python aligns multiple EQ curves, upper edge.
 const ALIGN_MAX_HZ: f64 = 3_000.0;
-/// Source label burned into the public watermark (Python `write_public_webp`).
+/// Source label on public graph images (Python `write_public_webp`).
 const WEBP_SOURCE: &str = "Generated EQ";
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -390,6 +390,9 @@ struct SpeakerJob {
     brand: String,
     model: String,
     dir_name: String,
+    /// Default measurement's `public_api` flag (the EQ comparison
+    /// derives from it); restricted exports monochrome.
+    public_api: bool,
 }
 
 fn process_speaker(args: &Args, job: &SpeakerJob, metadata_json: &Path) -> Result<bool> {
@@ -417,7 +420,9 @@ fn process_speaker(args: &Args, job: &SpeakerJob, metadata_json: &Path) -> Resul
     };
     let mut dependencies = files.clone();
     dependencies.push(metadata_json.to_path_buf());
-    if !needs_update(cache_output, &dependencies, args.force) {
+    if !needs_update(cache_output, &dependencies, args.force)
+        && (!emit_public || webp::is_lossless(cache_output))
+    {
         log(
             Level::Info,
             args.level,
@@ -475,13 +480,11 @@ fn process_speaker(args: &Args, job: &SpeakerJob, metadata_json: &Path) -> Resul
         let png_path = stage_png_dir.join("eq_compare.png");
         let png_bytes = std::fs::read(&png_path)
             .with_context(|| format!("reading rendered {}", png_path.display()))?;
-        let seed = format!("{} {}/eq_compare", job.brand, job.model);
-        let webp_bytes = webp::harden_png_to_webp(
+        let webp_bytes = webp::attributed_webp_with_access(
             &png_bytes,
-            &seed,
-            &webp::watermark_text(WEBP_SOURCE),
+            &webp::attribution_text(WEBP_SOURCE),
             args.font.as_deref(),
-            Some(webp::SPEAKER_QUALITY),
+            !job.public_api,
         )?;
         write_atomic(&public_path, &webp_bytes)?;
         log(
@@ -528,10 +531,17 @@ fn run(args: &Args) -> Result<()> {
         if !args.speaker.is_empty() && args.speaker != *name {
             continue;
         }
+        let public_api = data["default_measurement"]
+            .as_str()
+            .and_then(|def| data["measurements"].get(def))
+            .and_then(|measurement| measurement.get("public_api"))
+            .and_then(serde_json::Value::as_bool)
+            != Some(false);
         jobs.push(SpeakerJob {
             brand: brand.to_owned(),
             model: model.to_owned(),
             dir_name: format!("{} {}", sanitize_filename(brand), sanitize_filename(model)),
+            public_api,
         });
     }
 
