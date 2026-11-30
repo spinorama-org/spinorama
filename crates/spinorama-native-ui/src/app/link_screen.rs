@@ -184,11 +184,9 @@ impl SpinoramaApp {
         })
     }
 
-    fn speaker_plot_help(&self) -> HelpTopic {
-        let graph = self
-            .speaker_graph_index()
-            .and_then(|index| GRAPH_CATALOG.get(index));
-        let (title, explanation) = match graph {
+    /// Per-graph help title and explanation for every catalog entry.
+    fn graph_help(graph: Option<&crate::types::GraphDef>) -> (&'static str, &'static str) {
+        match graph {
             Some(graph) if matches!(graph.measurement, "CEA2034" | "CEA2034 Normalized") => (
                 "Read a Spinorama",
                 "On Axis shows the response straight ahead. Listening Window averages nearby angles. Sound Power summarizes radiation in all directions. The DI curves compare the Listening Window with Early Reflections or Sound Power.",
@@ -216,15 +214,62 @@ impl SpinoramaApp {
                 "Read group delay",
                 "The speaker curve shows delay in milliseconds. The warning and alarm lines use bounds from a pink-impulse listening test. Dashed sections extend the endpoint values below 500 Hz and above 4 kHz.",
             ),
+            Some(graph) if graph.measurement.starts_with("Frequency Response") => (
+                "Read the headphone response",
+                "This curve shows the headphone level at each frequency as measured on the fixture, against its reference target when one is shown. Peaks above the target sound emphasized; dips sound recessed.",
+            ),
+            Some(graph) if graph.measurement == "Target Deviation" => (
+                "Read the target deviation",
+                "Zero dB matches the reference target. Positive values are frequencies louder than the target and negative values are quieter, so a curve hugging zero follows the target closely.",
+            ),
             Some(graph) if graph.measurement == "On Axis" => (
                 "Read the on-axis response",
                 "On Axis shows the measured level directly in front of the speaker at each frequency. Read level and phase against their own axes when both are shown.",
+            ),
+            Some(graph) if graph.renderer == GraphRenderer::PolarChart => (
+                "Read the polar plot",
+                "Each curve shows level versus angle at one frequency (a radar) or the score components of this speaker (the spider). Distance from the center is level; angle is direction, with 0° straight ahead.",
+            ),
+            Some(graph) if graph.renderer == GraphRenderer::BarChart => (
+                "Read the EQ histogram",
+                "Each bar counts how much correction the auto EQ applies in that band, before (histogram of the raw deviation) or after equalisation. Taller bars mean more of the band needed that much correction.",
+            ),
+            Some(graph) if graph.renderer == GraphRenderer::Subplot => (
+                "Read the auto EQ summary",
+                "Each mini chart shows one step of the automatic EQ: the measured response, the filters it computed, and the corrected result. Compare the before and after curves against the target line.",
+            ),
+            Some(graph) if graph.measurement.starts_with("filters_") => (
+                "Read the EQ comparison",
+                "Curves compare the response without EQ and with the automatic EQ applied, for the curve named in the graph title (spinorama, on-axis, listening window, or predicted in-room). Flatter is closer to the target.",
+            ),
+            Some(graph) if graph.measurement.starts_with("Estimated In-Room Response") => (
+                "Read the predicted in-room response",
+                "This curve estimates what the speaker sounds like in a typical room, combining the direct sound with early reflections. A gently falling slope with frequency is expected; normalized versions are referenced to the on-axis level.",
+            ),
+            Some(graph) if graph.measurement.contains("Reflections") => (
+                "Read the reflections curves",
+                "These curves group the sound that reaches the listener after bouncing off the named surfaces (floor, ceiling, walls), plus their total. Compare them with the direct sound to judge room influence.",
+            ),
+            Some(graph) if graph.measurement.contains("Directivity") => (
+                "Read the directivity summary",
+                "The curve summarizes how output falls off-axis with frequency. Higher and smoother means the speaker concentrates sound forward more evenly.",
+            ),
+            Some(graph) if graph.measurement == "eq_compare" => (
+                "Compare reference and EQ",
+                "The reference response and the equalised response are shown together so you can judge what the published EQ preset changes at each frequency.",
             ),
             _ => (
                 "Read the selected plot",
                 "Use the axis titles, units and legend to identify the measured quantities and curves. The measurement version and origin identify the source.",
             ),
-        };
+        }
+    }
+
+    fn speaker_plot_help(&self) -> HelpTopic {
+        let graph = self
+            .speaker_graph_index()
+            .and_then(|index| GRAPH_CATALOG.get(index));
+        let (title, explanation) = Self::graph_help(graph);
         let controls = if self.pictures_only() {
             "Use Zoom image to enlarge the axes and legend on the published plot."
         } else if self.supports_frequency_inspection() {
@@ -695,6 +740,19 @@ impl SpinoramaApp {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn every_catalog_graph_has_specific_help() {
+        for graph in crate::types::GRAPH_CATALOG {
+            let (title, explanation) = SpinoramaApp::graph_help(Some(graph));
+            assert_ne!(
+                title, "Read the selected plot",
+                "{} has no specific help",
+                graph.label
+            );
+            assert!(!explanation.is_empty(), "{}", graph.label);
+        }
+    }
+
     use super::*;
     use crate::preferences::LocalState;
     use gpui::{
