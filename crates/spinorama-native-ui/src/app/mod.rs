@@ -87,6 +87,7 @@ mod navigation;
 mod picture_viewer;
 mod plot_preferences;
 mod published_picture;
+mod room_fit;
 mod saved_views;
 mod session;
 mod settings;

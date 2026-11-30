@@ -209,6 +209,7 @@ pub struct SpinoramaApp {
     /// Last applied screen-capture protection state (restricted
     /// measurement on screen); see `crate::secure_window`.
     capture_protected: bool,
+    pub(super) room_fit_ui: super::room_fit::RoomFitUi,
     pub(super) palette_open: bool,
     pub(super) palette_query: String,
     pub(super) palette_selected: usize,
@@ -518,6 +519,7 @@ impl SpinoramaApp {
             speaker_plot_tasks: Vec::new(),
             page: Page::Speaker,
             capture_protected: false,
+            room_fit_ui: super::room_fit::RoomFitUi::default(),
             palette_open: false,
             palette_query: String::new(),
             palette_selected: 0,
@@ -2693,6 +2695,7 @@ impl Render for SpinoramaApp {
                 | Page::HeadphoneFilters(_)
                 | Page::HeadphoneDetail
                 | Page::LocalMeasurement
+                | Page::RoomFit
                 | Page::Settings
                 | Page::Help
                 | Page::OpenLink
@@ -2706,6 +2709,7 @@ impl Render for SpinoramaApp {
                 Page::SpeakerInfo => self.render_speaker_info(cx),
                 Page::GraphGallery => self.render_gallery(cx),
                 Page::LocalMeasurement => self.render_local_measurement(cx),
+                Page::RoomFit => self.render_room_fit(cx),
                 Page::Explore => self.render_explore_menu(cx),
                 Page::Settings => self.render_settings(cx),
                 Page::Help => self.render_help(cx),

@@ -172,7 +172,10 @@ impl SpinoramaApp {
                             .font_weight(FontWeight::BOLD)
                             .child(entry.name.clone()),
                     )
-                    .child(
+                    .children({
+                        #[cfg(not(target_family = "wasm"))]
+                        {
+                            Some(
                         Button::new(
                             "generate-room-eq",
                             if self.eq.generating {
@@ -193,7 +196,13 @@ impl SpinoramaApp {
                             };
                             app.generate_room_eq(&entry, window, cx);
                         })),
-                    )
+                            )
+                        }
+                        #[cfg(target_family = "wasm")]
+                        {
+                            None::<Button>
+                        }
+                    })
                     .child(
                         Button::new("delete-local-measurement", "Delete")
                             .variant(ButtonVariant::Destructive)

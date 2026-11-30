@@ -38,6 +38,7 @@ mod published_catalog;
 mod render;
 #[cfg(all(target_os = "macos", feature = "capture-bench"))]
 mod render_images;
+mod room_fit;
 mod secure_window;
 mod speaker_search;
 mod spinorama_section;

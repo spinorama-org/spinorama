@@ -118,6 +118,7 @@ pub(super) enum Page {
     Help,
     OpenLink,
     LocalMeasurement,
+    RoomFit,
 }
 
 #[derive(Clone, Copy)]
@@ -195,6 +196,11 @@ const HEADPHONE_EQ: NavigationItem = NavigationItem {
     text: crate::strings::Text::HeadphoneEq,
     destination: Destination::Equalizer(EqKind::Headphone),
 };
+const ROOM_FIT: NavigationItem = NavigationItem::page(
+    "explore-room-fit",
+    crate::strings::Text::RoomFit,
+    Page::RoomFit,
+);
 const HELP: NavigationItem = NavigationItem::page(
     "explore-help",
     crate::strings::Text::HelpAndLinks,
@@ -586,6 +592,7 @@ impl SpinoramaApp {
                             RANKING,
                             STATISTICS,
                             PARETO,
+                            ROOM_FIT,
                             SPEAKER_EQ,
                             HEADPHONES,
                             HEADPHONE_RANKING,
@@ -1329,6 +1336,7 @@ impl SpinoramaApp {
             },
             Page::HeadphoneDetail => named(self.headphones.back),
             Page::LocalMeasurement => ("Explore", Page::Explore),
+            Page::RoomFit => ("Explore", Page::Explore),
             Page::HeadphoneFilters(list) => match list {
                 HeadphoneList::Browse => ("Headphones", Page::HeadphoneBrowse),
                 HeadphoneList::Ranking => ("Ranking", Page::HeadphoneRanking),
@@ -1459,6 +1467,7 @@ impl SpinoramaApp {
             Page::SpeakerInfo => "Data & EQ".into(),
             Page::GraphGallery => "Graph gallery".into(),
             Page::LocalMeasurement => "Local measurement".into(),
+            Page::RoomFit => "Room fit".into(),
             Page::Compare if self.compare.saved_panel => "Saved comparisons".into(),
             Page::Compare if self.compare.expanded => self.compare.graph.into(),
             Page::Compare => "Compare".into(),
