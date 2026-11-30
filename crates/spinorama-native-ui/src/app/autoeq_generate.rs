@@ -144,6 +144,68 @@ pub(super) fn generate_speaker_preset(
     Ok(peq_to_preset(&peq, "Generated on this device"))
 }
 
+/// Room EQ from an in-room measurement: cut-only peaking filters
+/// below the transition region against the curve's own tilt line,
+/// so tonality is preserved while modal peaks are tamed.
+pub(super) fn generate_room_eq_preset(
+    freq: Vec<f64>,
+    spl: Vec<f64>,
+    maxeval: usize,
+) -> Result<Preset, String> {
+    if freq.len() != spl.len() || freq.len() < 16 {
+        return Err("The measurement has too few points for room EQ.".into());
+    }
+    // Tilt line: least-squares fit of level vs log frequency over
+    // 100 Hz-1 kHz, with the slope clamped to a natural room tilt.
+    let fit: Vec<(f64, f64)> = freq
+        .iter()
+        .zip(&spl)
+        .filter(|(f, _)| (100.0..=1000.0).contains(*f))
+        .map(|(f, s)| ((f / 100.0).log10(), *s))
+        .collect();
+    if fit.len() < 4 {
+        return Err("The measurement does not cover 100 Hz-1 kHz.".into());
+    }
+    let n = fit.len() as f64;
+    let (sx, sy) = fit
+        .iter()
+        .fold((0.0, 0.0), |(x, y), (fx, sy)| (x + fx, y + sy));
+    let (mx, my) = (sx / n, sy / n);
+    let slope = (fit.iter().map(|(x, y)| (x - mx) * (y - my)).sum::<f64>()
+        / fit.iter().map(|(x, _)| (x - mx).powi(2)).sum::<f64>())
+    .clamp(-4.0, 0.0);
+    let target: Vec<f64> = freq
+        .iter()
+        .map(|f| my + slope * ((f / 100.0).log10() - mx))
+        .collect();
+
+    let mut config = OptimizationConfig::speaker_defaults();
+    config.num_filters = 8;
+    config.loss = LossType::SpeakerFlat;
+    config.peq_model = PeqModel::Pk;
+    config.min_q = 0.5;
+    config.max_q = 8.0;
+    config.min_db = -12.0;
+    config.max_db = 0.0;
+    config.min_freq = 20.0;
+    config.max_freq = 500.0;
+    config.sample_rate = SAMPLE_RATE;
+    config.maxeval = maxeval;
+    config.population = 80;
+    config.seed = Some(42);
+    config.algo = "autoeq:de".to_owned();
+    let params = OptimParams::from(&config);
+    let input = make_curve(&freq, &spl);
+    let target_curve = make_curve(&freq, &target);
+    let deviation_spl: Vec<f64> = target.iter().zip(&spl).map(|(t, m)| t - m).collect();
+    let deviation = make_curve(&freq, &deviation_spl);
+    let (objective, _) = setup_objective_data(&params, &input, &target_curve, &deviation, &None)
+        .map_err(|error| format!("{error}"))?;
+    let x = perform_optimization(&params, &objective).map_err(|error| format!("{error}"))?;
+    let peq = x2peq(&x, SAMPLE_RATE, PeqModel::Pk);
+    Ok(peq_to_preset(&peq, "Room EQ (generated)"))
+}
+
 /// Optimizes a headphone preset for the Harman score against the
 /// embedded 2019 target for the headphone shape.
 pub(super) fn generate_headphone_preset(
@@ -274,6 +336,52 @@ impl SpinoramaApp {
 
     /// Persists a generated preset and merges it into the loaded
     /// library under the `generated` key.
+    /// Generates a room EQ preset from an imported measurement and
+    /// opens it in the EQ library.
+    pub(super) fn generate_room_eq(
+        &mut self,
+        entry: &crate::preferences::ImportedMeasurement,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.eq.generating {
+            return;
+        }
+        let product = entry.name.clone();
+        let freq: Vec<f64> = entry.points.iter().map(|point| point.0).collect();
+        let spl: Vec<f64> = entry.points.iter().map(|point| point.1).collect();
+        self.eq.generating = true;
+        self.eq.generation_status = Some("Generating room EQ on this device…".into());
+        cx.notify();
+        let task = cx
+            .background_executor()
+            .spawn(async move { generate_room_eq_preset(freq, spl, 8_000) });
+        cx.spawn_in(window, async move |app, cx| {
+            let result = task.await;
+            let _ = app.update(cx, |app, cx| {
+                app.eq.generating = false;
+                match result {
+                    Ok(preset) => {
+                        app.store_generated_preset_keyed(
+                            EqKind::Speaker,
+                            product.clone(),
+                            "room-eq",
+                            preset,
+                            cx,
+                        );
+                        app.open_eq(EqKind::Speaker, Some(product), cx);
+                    }
+                    Err(error) => {
+                        app.eq.generation_status =
+                            Some(format!("Room EQ generation failed. {error}"));
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
     fn store_generated_preset(
         &mut self,
         kind: EqKind,
@@ -281,22 +389,37 @@ impl SpinoramaApp {
         preset: Preset,
         cx: &mut Context<Self>,
     ) {
+        self.store_generated_preset_keyed(kind, product, "generated", preset, cx);
+    }
+
+    fn store_generated_preset_keyed(
+        &mut self,
+        kind: EqKind,
+        product: String,
+        key: &str,
+        preset: Preset,
+        cx: &mut Context<Self>,
+    ) {
         let entry = crate::preferences::GeneratedEq {
             kind: kind.key().to_owned(),
             product: product.clone(),
-            key: "generated".to_owned(),
+            key: key.to_owned(),
             preset: preset.clone(),
         };
         let _ = self.local_state.update(|preferences| {
             preferences.generated_eq.retain(|existing| {
-                !(existing.kind == entry.kind && existing.product == entry.product)
+                !(existing.kind == entry.kind
+                    && existing.product == entry.product
+                    && existing.key == entry.key)
             });
             preferences.generated_eq.push(entry.clone());
             Ok(())
         });
-        self.eq
-            .generated
-            .retain(|existing| !(existing.kind == entry.kind && existing.product == entry.product));
+        self.eq.generated.retain(|existing| {
+            !(existing.kind == entry.kind
+                && existing.product == entry.product
+                && existing.key == entry.key)
+        });
         self.eq.generated.push(entry);
         self.eq.merge_generated(kind);
         cx.notify();
@@ -340,6 +463,31 @@ mod tests {
         let response = preset.response_db(&freq, SAMPLE_RATE);
         let at_bump = response[60];
         assert!(at_bump < -1.0, "expected a cut near 1 kHz, got {at_bump}");
+    }
+
+    #[test]
+    fn room_eq_cuts_only_below_transition() {
+        let freq: Vec<f64> = (0..=120)
+            .map(|i| 20.0 * 1000f64.powf(f64::from(i) / 120.0))
+            .collect();
+        // Flat with a +9 dB modal peak at 60 Hz.
+        let spl: Vec<f64> = freq
+            .iter()
+            .map(|f| 85.0 + 9.0 * (-((f.ln() - 60f64.ln()).powi(2)) / 0.02).exp())
+            .collect();
+        let preset = generate_room_eq_preset(freq.clone(), spl, 300).expect("room eq runs");
+        assert!(!preset.peq.is_empty());
+        assert!(
+            preset.peq.iter().all(|filter| filter.gain <= 0.01),
+            "room EQ must only cut: {:?}",
+            preset.peq.iter().map(|f| f.gain).collect::<Vec<_>>()
+        );
+        assert!(
+            preset.peq.iter().all(|filter| filter.freq <= 500.0),
+            "room EQ stays below the transition region"
+        );
+        let corrected = preset.response_db(&[60.0], 48_000.0)[0];
+        assert!(corrected < -1.5, "peak should be cut, response {corrected}");
     }
 
     #[test]

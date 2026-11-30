@@ -173,6 +173,28 @@ impl SpinoramaApp {
                             .child(entry.name.clone()),
                     )
                     .child(
+                        Button::new(
+                            "generate-room-eq",
+                            if self.eq.generating {
+                                "Generating…"
+                            } else {
+                                "Generate room EQ"
+                            },
+                        )
+                        .on_click_event(cx.listener(move |app, _, window, cx| {
+                            let Some(entry) = app
+                                .local_state
+                                .values()
+                                .imported_measurements
+                                .get(index)
+                                .cloned()
+                            else {
+                                return;
+                            };
+                            app.generate_room_eq(&entry, window, cx);
+                        })),
+                    )
+                    .child(
                         Button::new("delete-local-measurement", "Delete")
                             .variant(ButtonVariant::Destructive)
                             .on_click_event(cx.listener(move |app, _, _, cx| {
