@@ -75,6 +75,8 @@ pub(super) struct HeadphoneSearch {
     pub(super) scroll: UniformListScrollHandle,
     /// Current result page, 1-based (0 is treated as 1).
     pub(super) page: usize,
+    /// Product pictures for the catalogue gallery.
+    pub(super) pictures: super::navigation::ProductPictures,
 }
 
 /// Headphones per page, matching the website list pagination.
@@ -340,18 +342,8 @@ impl Headphones {
 }
 
 impl SpinoramaApp {
-    pub(super) fn headphone_plot_title(&self) -> String {
-        let name = &self.headphones.selection.name;
-        if name.is_empty() {
-            "Headphone plot".into()
-        } else {
-            name.clone()
-        }
-    }
-
     pub(super) fn headphone_frequency_active(&self) -> bool {
-        matches!(self.page, Page::HeadphoneDetail | Page::HeadphonePlot)
-            && matches!(self.headphones.plot, Plot::Interactive(_))
+        self.page == Page::HeadphoneDetail && matches!(self.headphones.plot, Plot::Interactive(_))
     }
 
     pub(super) fn headphone_curve_list(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
@@ -390,7 +382,7 @@ impl SpinoramaApp {
     ) {
         match result {
             Ok(catalog) => {
-                let detail = matches!(self.page, Page::HeadphoneDetail | Page::HeadphonePlot);
+                let detail = self.page == Page::HeadphoneDetail;
                 let previous = detail.then(|| self.headphone_graph()).flatten();
                 let previous_public = self.headphone_plot_publication();
                 self.headphones.catalog = Some(catalog);
@@ -464,23 +456,19 @@ impl SpinoramaApp {
     fn show_headphone(
         &mut self,
         selection: Selection,
-        full: bool,
+        exact: bool,
         back: Page,
         cx: &mut Context<Self>,
     ) {
         self.headphones.selection = selection;
-        if !full {
+        if !exact {
             self.prefer_public_headphone_plot();
         }
         self.headphones.back = back;
         self.headphones.reset_plot_view();
         self.headphones.display = PlotOverrides::default();
         self.headphones.details_open = false;
-        self.page = if full {
-            Page::HeadphonePlot
-        } else {
-            Page::HeadphoneDetail
-        };
+        self.page = Page::HeadphoneDetail;
         self.load_eq(EqKind::Headphone, cx);
         self.load_headphone_plot(cx);
     }
@@ -649,11 +637,11 @@ impl SpinoramaApp {
     pub(super) fn render_headphones(&mut self, cx: &mut Context<Self>) -> Div {
         let theme = cx.theme();
         let design = cx.design();
-        let detail = matches!(self.page, Page::HeadphoneDetail | Page::HeadphonePlot);
-        let full_values = self.page == Page::HeadphonePlot && self.frequency_values_open();
+        let detail = self.page == Page::HeadphoneDetail;
+        let full_values = self.frequency_values_open();
         let body = match &self.headphones.load {
             LoadState::Loaded => match self.page {
-                Page::HeadphoneDetail | Page::HeadphonePlot => self.render_headphone_detail(cx),
+                Page::HeadphoneDetail => self.render_headphone_detail(cx),
                 Page::HeadphoneFilters(list) => self.render_headphone_filters(list, cx),
                 _ => self.render_headphone_list(cx),
             },
@@ -685,10 +673,7 @@ impl SpinoramaApp {
             .child(self.render_navigation(cx))
             .child(
                 div()
-                    .id((
-                        "headphones-body",
-                        usize::from(self.page == Page::HeadphonePlot),
-                    ))
+                    .id("headphones-body")
                     .when(self.headphone_frequency_active(), |el| {
                         self.bind_frequency_inputs(el, cx)
                     })
@@ -702,10 +687,7 @@ impl SpinoramaApp {
                     .p(px(design.spacing.card_padding))
                     .when(
                         self.headphones.catalog.is_some()
-                            && !matches!(
-                                self.page,
-                                Page::HeadphonePlot | Page::HeadphoneFilters(_)
-                            ),
+                            && !matches!(self.page, Page::HeadphoneFilters(_)),
                         |el| {
                             el.children(self.catalog_notice(
                                 self.headphones.freshness,
@@ -866,6 +848,170 @@ impl SpinoramaApp {
                     .cloned()
                     .collect();
                 let page_count = page_rows.len();
+                let el = if ranking {
+                    el
+                } else {
+                    // Card gallery like the speaker catalogue and the
+                    // website headphone index.
+                    let design = cx.design();
+                    let gap = design.spacing.control_gap;
+                    let available =
+                        (self.content_width - 2.0 * design.spacing.card_padding).max(160.0);
+                    let min_card = if self.sidebar_visible { 208.0 } else { 164.0 };
+                    let columns =
+                        (((available + gap) / (min_card + gap)).floor() as usize).clamp(1, 6);
+                    let card_w = (available - gap * (columns - 1) as f32) / columns as f32;
+                    let picture_h = (card_w * 1.5).min(400.0);
+                    let row_h = picture_h + 84.0 + gap;
+                    let grid_rows = page_rows.len().div_ceil(columns);
+                    let names: std::rc::Rc<[String]> =
+                        page_rows.iter().map(|(name, _, _)| name.clone()).collect();
+                    let cards: std::rc::Rc<[(String, String, String)]> =
+                        page_rows.iter().cloned().collect();
+                    let pictures = search.pictures.loaded.clone();
+                    let app_entity = cx.entity().downgrade();
+                    let visible = super::navigation::VisibleProductCards {
+                        app: cx.entity().downgrade(),
+                        names,
+                        columns,
+                        target: super::navigation::ProductGallery::Headphones,
+                    };
+                    let theme = cx.theme();
+                    return el
+                        .child(
+                            uniform_list(
+                                "headphone-results",
+                                grid_rows,
+                                move |range, _, _cx| {
+                                    range
+                                        .map(|grid_row| {
+                                            let first = grid_row * columns;
+                                            div()
+                                                .h(px(row_h))
+                                                .flex()
+                                                .gap(px(gap))
+                                                .pb(px(gap))
+                                                .children((first..(first + columns).min(cards.len())).map(|index| {
+                                                    let (name, label, summary) = &cards[index];
+                                                    let name = name.clone();
+                                                    let picture = pictures.get(&name);
+                                                    let app = app_entity.clone();
+                                                    let opened = name.clone();
+                                                    let brand = name
+                                                        .split_once(' ')
+                                                        .map_or(name.as_str(), |(brand, _)| brand)
+                                                        .to_owned();
+                                                    div()
+                                                        .id(gpui::ElementId::NamedInteger(
+                                                            "headphone-result".into(),
+                                                            (index + index_offset) as u64,
+                                                        ))
+                                                        .debug_selector(move || {
+                                                            format!("headphone-result-{}", index + index_offset)
+                                                        })
+                                                        .role(Role::Button)
+                                                        .aria_label(format!("{label}. {summary}"))
+                                                        .tab_index(0)
+                                                        .w(px(card_w))
+                                                        .flex_none()
+                                                        .flex()
+                                                        .flex_col()
+                                                        .overflow_hidden()
+                                                        .rounded_md()
+                                                        .border_1()
+                                                        .border_color(theme.border)
+                                                        .bg(theme.surface)
+                                                        .cursor_pointer()
+                                                        .hover(|el| el.bg(theme.surface_hover))
+                                                        .focus(|el| el.border_color(theme.focus_ring))
+                                                        .on_click(move |_, window, cx| {
+                                                            dismiss_text_input(window, cx);
+                                                            let _ = app.update(cx, |app, cx| {
+                                                                app.open_headphone(opened.clone(), cx);
+                                                            });
+                                                        })
+                                                        .child(
+                                                            div()
+                                                                .w_full()
+                                                                .h(px(picture_h))
+                                                                .flex()
+                                                                .items_center()
+                                                                .justify_center()
+                                                                .bg(theme.surface_hover)
+                                                                .text_color(theme.text_secondary)
+                                                                .when(matches!(picture, Some(super::navigation::ProductPicture::Loading)), |el| {
+                                                                    el.child(Spinner::new().size(SpinnerSize::Sm))
+                                                                })
+                                                                .when(!matches!(picture, Some(super::navigation::ProductPicture::Ready(_)) | Some(super::navigation::ProductPicture::Loading)), |el| {
+                                                                    el.child(brand.clone())
+                                                                })
+                                                                .when_some(
+                                                                    match picture {
+                                                                        Some(super::navigation::ProductPicture::Ready(image)) => Some(image.clone()),
+                                                                        _ => None,
+                                                                    },
+                                                                    |el, image| {
+                                                                        el.child(gpui::img(image).size_full().object_fit(gpui::ObjectFit::Cover))
+                                                                    },
+                                                                ),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .flex()
+                                                                .flex_col()
+                                                                .gap_1()
+                                                                .p_2()
+                                                                .child(
+                                                                    div()
+                                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                                        .truncate()
+                                                                        .child(label.clone()),
+                                                                )
+                                                                .child(
+                                                                    div()
+                                                                        .text_sm()
+                                                                        .truncate()
+                                                                        .text_color(theme.text_secondary)
+                                                                        .child(summary.clone()),
+                                                                ),
+                                                        )
+                                                }))
+                                        })
+                                        .collect()
+                                },
+                            )
+                            .track_scroll(&search.scroll)
+                            .with_decoration(visible)
+                            .flex_1()
+                            .min_h_0(),
+                        )
+                        .when(total_pages > 1, |el| {
+                            let app = cx.entity().clone();
+                            el.child(
+                                div()
+                                    .id("headphone-pagination-area")
+                                    .debug_selector(|| "headphone-pagination".into())
+                                    .flex()
+                                    .justify_center()
+                                    .child(
+                                        gpui_ui_kit::Pagination::new("headphone-pagination")
+                                            .page(page)
+                                            .total_pages(total_pages)
+                                            .siblings(1)
+                                            .size(gpui_ui_kit::PaginationSize::Sm)
+                                            .aria_label("Headphone pages")
+                                            .on_change(move |next, _, cx| {
+                                                app.update(cx, |app, cx| {
+                                                    let search = app.headphone_search_mut();
+                                                    search.page = next;
+                                                    search.scroll.scroll_to_item_strict(0, ScrollStrategy::Top);
+                                                    cx.notify();
+                                                });
+                                            }),
+                                    ),
+                            )
+                        });
+                };
                 let el = el.child(
                     uniform_list("headphone-results", page_count, move |range, _, cx| {
                         range
@@ -1284,22 +1430,27 @@ impl SpinoramaApp {
 
     fn render_headphone_detail(&self, cx: &mut Context<Self>) -> Div {
         let theme = cx.theme();
-        let full = self.page == Page::HeadphonePlot;
-        let full_values = full && self.frequency_values_open();
-        let gap = cx.design().spacing.control_gap;
+        let full_values = self.frequency_values_open();
+        // Short landscape windows use the compact composition of the
+        // former full-screen plot: controls, plot, then info.
+        let compact = self.content_height < 360.0;
         let selection = &self.headphones.selection;
-        let body = div().flex().flex_col().gap(px(gap)).when(!full, |el| {
-            el.gap_3().child(
-                div()
-                    .id("headphone-detail-model")
-                    .role(Role::Heading)
-                    .aria_level(2)
-                    .aria_label(selection.name.clone())
-                    .text_xl()
-                    .font_weight(FontWeight::BOLD)
-                    .child(selection.name.clone()),
-            )
-        });
+        let body = div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .when(!full_values && !compact, |el| {
+                el.child(
+                    div()
+                        .id("headphone-detail-model")
+                        .role(Role::Heading)
+                        .aria_level(2)
+                        .aria_label(selection.name.clone())
+                        .text_xl()
+                        .font_weight(FontWeight::BOLD)
+                        .child(selection.name.clone()),
+                )
+            });
         let Some(headphone) = self
             .headphones
             .catalog
@@ -1347,7 +1498,7 @@ impl SpinoramaApp {
         let quick_links: Vec<_> = pins
             .iter()
             .copied()
-            .filter(|&kind| !full && graph_available(kind))
+            .filter(|&kind| graph_available(kind))
             .map(|kind| {
                 let label = kind.label();
                 let id = format!("headphone-pinned-{label}");
@@ -1389,7 +1540,7 @@ impl SpinoramaApp {
             .gap_2()
             .child(picker)
             .children(pin_button);
-        let body = body.when(!full, |el| {
+        let body = body.when(!full_values && !compact, |el| {
             let mut model = Facet::Category.display(&headphone.shape);
             if !headphone.connectivity.is_empty() {
                 let connection = Facet::Connectivity.display(&headphone.connectivity);
@@ -1537,7 +1688,7 @@ impl SpinoramaApp {
             source_name(&graph.origin),
             graph.version,
             headphone.target(),
-            if full && self.headphones.freshness.is_saved() {
+            if self.headphones.freshness.is_saved() {
                 " · Saved headphone catalog"
             } else {
                 ""
@@ -1575,7 +1726,7 @@ impl SpinoramaApp {
                 .child(Spinner::new().size(SpinnerSize::Sm))
                 .child("Loading plot…"),
             Plot::Interactive(plot) => {
-                self.render_interactive_headphone_plot(plot, &graph, full, cx)
+                self.render_interactive_headphone_plot(plot, &graph, compact, cx)
             }
             Plot::Picture(image) => {
                 let caption = if image.saved {
@@ -1584,7 +1735,7 @@ impl SpinoramaApp {
                     "Published measurement image"
                 };
                 div()
-                    .when(full, |el| {
+                    .map(|el| {
                         let title = format!(
                             "{} · {} · {}",
                             graph.name,
@@ -1658,16 +1809,18 @@ impl SpinoramaApp {
                 },
             )
         });
-        let body = if full {
-            let body = body
+        if full_values || compact {
+            return body
+                .flex_1()
+                .min_h_0()
+                .gap_1()
                 .child(
                     graph_controls
                         .h(px(HEADPHONE_PLOT_HEADER_HEIGHT))
                         .flex_shrink_0(),
                 )
-                .child(plot);
-            if full_values {
-                return body.flex_1().min_h_0().gap_1().child(
+                .child(plot)
+                .child(
                     div()
                         .flex()
                         .flex_shrink_0()
@@ -1676,36 +1829,11 @@ impl SpinoramaApp {
                         .child(measurement_info.flex_1().min_w_0())
                         .children(share),
                 );
-            }
-            body.child(measurement_info)
-        } else {
-            body.child(measurement_info)
-                .child(graph_controls)
-                .when(
-                    is_public != Some(false)
-                        || can_fetch_data
-                        || matches!(
-                            self.headphones.plot,
-                            Plot::Picture(_) | Plot::Interactive(_)
-                        ),
-                    |el| {
-                        el.child(
-                            Self::plot_control(
-                                "headphone-full-plot",
-                                Button::new("headphone-full-plot", "Full-screen plot"),
-                                "Full-screen plot",
-                                cx,
-                                |app| {
-                                    app.graph_dropdown_open = false;
-                                    app.page = Page::HeadphonePlot;
-                                },
-                            )
-                            .w_full(),
-                        )
-                    },
-                )
-                .child(plot)
-        };
+        }
+        let body = body
+            .child(measurement_info)
+            .child(graph_controls)
+            .child(plot);
         body.children(share)
     }
 }
@@ -1948,7 +2076,7 @@ mod tests {
                     "spinorama://open/headphones/Acme%20Buds/Review%20A/old/Target%20Deviation.html",
                     cx,
                 );
-                assert_eq!(app.page, Page::HeadphonePlot);
+                assert_eq!(app.page, Page::HeadphoneDetail);
                 assert_eq!(app.headphones.selection.version, "old");
             })
             .unwrap();
@@ -1968,7 +2096,7 @@ mod tests {
         click(&mut phone, "paste-website-link");
         let saved = window
             .update(&mut phone, |app, _, _| {
-                assert_eq!(app.page, Page::HeadphonePlot);
+                assert_eq!(app.page, Page::HeadphoneDetail);
                 assert_eq!(app.headphones.selection.version, "new");
                 app.activity_session().unwrap().encode().unwrap()
             })
@@ -1981,10 +2109,8 @@ mod tests {
             assert_eq!(ranking.facets[2], "wireless");
             assert_eq!(ranking.sort, Sort::ScoreEq);
         };
-        click(&mut phone, "navigation-back");
         window
             .update(&mut phone, |app, _, _| {
-                assert_eq!(app.page, Page::HeadphoneDetail);
                 assert_eq!(app.headphones.back, Page::HeadphoneRanking);
             })
             .unwrap();
@@ -2000,17 +2126,19 @@ mod tests {
             app.headphones.load = LoadState::Loaded;
             let session = crate::app::session::ActivitySession::decode(&saved).unwrap();
             app.restore_activity_session(session, cx);
-            assert_eq!(app.page, Page::HeadphonePlot);
-            assert_eq!(app.headphones.selection.version, "new");
             app
         });
         cx.simulate_window_resize(restored.into(), size(px(390.0), px(700.0)));
         let mut recreated = VisualTestContext::from_window(restored.into(), cx);
         recreated.run_until_parked();
-        click(&mut recreated, "navigation-back");
         restored
             .update(&mut recreated, |app, _, _| {
                 assert_eq!(app.page, Page::HeadphoneDetail);
+                assert_eq!(app.headphones.selection.version, "new");
+            })
+            .unwrap();
+        restored
+            .update(&mut recreated, |app, _, _| {
                 assert_eq!(app.headphones.back, Page::HeadphoneRanking);
             })
             .unwrap();
@@ -2125,6 +2253,44 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn headphone_catalogue_is_a_card_gallery(cx: &mut TestAppContext) {
+        cx.set_global(gpui_ui_kit::theme::ThemeState::new());
+        cx.set_global(gpui_design::DesignSystemState::new());
+        let window = cx.add_window(|_, cx| {
+            let mut catalog: serde_json::Value = serde_json::from_str(CATALOG).unwrap();
+            let headphone = catalog["Acme Buds"].clone();
+            for index in 1..=3 {
+                catalog[format!("Acme Buds {index:02}")] = headphone.clone();
+            }
+            let mut app = SpinoramaApp::new_offline(cx);
+            app.headphones.catalog = Some(serde_json::from_value(catalog).unwrap());
+            app.headphones.load = LoadState::Loaded;
+            app.page = Page::HeadphoneBrowse;
+            app
+        });
+        cx.simulate_window_resize(window.into(), size(px(1200.0), px(900.0)));
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        cx.run_until_parked();
+        let search = cx.debug_bounds("headphone-search").unwrap();
+        let first = cx.debug_bounds("headphone-result-0").unwrap();
+        let second = cx.debug_bounds("headphone-result-1").unwrap();
+        assert!(search.bottom() <= first.top(), "{search:?} vs {first:?}");
+        assert_eq!(first.top(), second.top());
+        assert!(second.left() > first.right(), "{first:?} vs {second:?}");
+        assert!(first.size.height > first.size.width, "{first:?}");
+        // Tapping a card opens the headphone on the merged detail page.
+        let at = first.center();
+        cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+        window
+            .update(&mut cx, |app, _, _| {
+                assert_eq!(app.page, Page::HeadphoneDetail);
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
     async fn headphone_picker_guides_users_to_published_plots(cx: &mut TestAppContext) {
         cx.set_global(gpui_ui_kit::theme::ThemeState::new());
         cx.set_global(gpui_design::DesignSystemState::new());
@@ -2189,8 +2355,14 @@ mod tests {
         assert!(cx.debug_bounds("headphone-graph-share").is_none());
 
         let picker = "headphone-graph-picker-trigger";
-        let trigger = cx.debug_bounds(picker).expect("full-screen graph picker");
-        assert!(trigger.top() < px(150.0));
+        let trigger = cx.debug_bounds(picker).expect("graph picker");
+        cx.simulate_event(gpui::ScrollWheelEvent {
+            position: trigger.center(),
+            delta: gpui::ScrollDelta::Lines(gpui::Point::new(0.0, -20.0)),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds(picker).unwrap().top() < px(500.0));
         click(&mut cx, picker);
         if std::env::var("GPUI_A11Y_ACTIVE").as_deref() == Ok("1") {
             let tree = window
@@ -2208,7 +2380,7 @@ mod tests {
         assert!(cx.debug_bounds("headphone-graph-share").is_some());
         window
             .update(&mut cx, |app, _, _| {
-                assert_eq!(app.page, Page::HeadphonePlot)
+                assert_eq!(app.page, Page::HeadphoneDetail)
             })
             .unwrap();
     }
@@ -2289,7 +2461,6 @@ mod tests {
                 assert!(matches!(app.headphones.plot, Plot::Unavailable));
             })
             .unwrap();
-        click(&mut cx, "headphone-full-plot");
         click(&mut cx, picker);
         assert_labels(&mut cx, deviation, frequency);
         cx.simulate_keystrokes("down enter");
@@ -2299,7 +2470,6 @@ mod tests {
                 assert!(matches!(&app.headphones.plot, Plot::Picture(image) if image.saved));
             })
             .unwrap();
-        click(&mut cx, "navigation-back");
         click(&mut cx, "hp-version-old");
         click(&mut cx, picker);
         assert_labels(&mut cx, frequency, deviation);
@@ -2398,7 +2568,7 @@ mod tests {
                 ..gpui::Edges::default()
             });
             app.local_state = crate::preferences::LocalState::open(Some(directory.path()));
-            app.page = Page::HeadphonePlot;
+            app.page = Page::HeadphoneDetail;
             app.headphones.catalog = Some(serde_json::from_str(CATALOG).unwrap());
             app.headphones.load = LoadState::Loaded;
             app.headphones.selection = Selection {
@@ -2556,6 +2726,14 @@ mod tests {
         assert_eq!(range(&mut cx), whole);
         click(&mut cx, "plot-inspect-toggle");
         click(&mut cx, "plot-values-toggle");
+        // The merged detail page scrolls; bring the values list into view.
+        let toggle = cx.debug_bounds("plot-values-toggle").unwrap();
+        cx.simulate_event(gpui::ScrollWheelEvent {
+            position: toggle.center(),
+            delta: gpui::ScrollDelta::Lines(gpui::Point::new(0.0, -20.0)),
+            ..Default::default()
+        });
+        cx.run_until_parked();
         assert!(cx.debug_bounds("plot-values-list").is_some());
         cx.simulate_window_resize(window.into(), size(px(620.0), px(320.0)));
         cx.run_until_parked();
@@ -2622,11 +2800,25 @@ mod tests {
         click(&mut cx, "display-curves");
         assert!(cx.debug_bounds("headphone-legend-trigger").is_some());
         click(&mut cx, "headphone-display");
+        // The merged detail page scrolls; bring the plot controls up.
+        cx.simulate_event(gpui::ScrollWheelEvent {
+            position: gpui::Point::new(px(160.0), px(300.0)),
+            delta: gpui::ScrollDelta::Lines(gpui::Point::new(0.0, -30.0)),
+            ..Default::default()
+        });
+        cx.run_until_parked();
         click(&mut cx, "plot-values-toggle");
         click(&mut cx, "headphone-display");
         click(&mut cx, "display-curves");
         click(&mut cx, "plot-curve-0");
         click(&mut cx, "close-plot-curves");
+        let curves = cx.debug_bounds("plot-values-toggle").unwrap();
+        cx.simulate_event(gpui::ScrollWheelEvent {
+            position: curves.center(),
+            delta: gpui::ScrollDelta::Lines(gpui::Point::new(0.0, -20.0)),
+            ..Default::default()
+        });
+        cx.run_until_parked();
         assert!(cx.debug_bounds("plot-values-list").is_some());
         click(&mut cx, "plot-values-toggle");
         cx.simulate_window_resize(window.into(), size(px(390.0), px(844.0)));

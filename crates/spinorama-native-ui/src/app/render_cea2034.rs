@@ -1,322 +1,339 @@
 impl SpinoramaApp {
-fn render_cea2034_plot(&mut self, cx: &mut Context<Self>) -> Div {
-    let theme = cx.theme();
-    let ds = cx.design();
-    let mut colors = cea2034_colors();
-    // Static rendering: prefer the trace colors from the source payload
-    // so generated images match the site palette (lines and legend).
-    for (name, color) in &self.trace_colors {
-        if let Some(key) = colors.keys().find(|key| **key == name.as_str()).copied() {
-            colors.insert(key, *color);
+    fn render_cea2034_plot(&mut self, cx: &mut Context<Self>) -> Div {
+        let theme = cx.theme();
+        let ds = cx.design();
+        let mut colors = cea2034_colors();
+        // Static rendering: prefer the trace colors from the source payload
+        // so generated images match the site palette (lines and legend).
+        for (name, color) in &self.trace_colors {
+            if let Some(key) = colors.keys().find(|key| **key == name.as_str()).copied() {
+                colors.insert(key, *color);
+            }
         }
-    }
-    // Options-bar palette overrides the view colours (DI curves keep
-    // their parent curve's colour, as in `cea2034_colors`).
-    let display = self.speaker_display();
-    for (index, name) in [
-        "On Axis",
-        "Listening Window",
-        "Early Reflections",
-        "Sound Power",
-    ]
-    .iter()
-    .enumerate()
-    {
-        if let Some(color) = display.palette.color(index)
-            && let Some(key) = colors.keys().find(|key| **key == *name).copied()
+        // Options-bar palette overrides the view colours (DI curves keep
+        // their parent curve's colour, as in `cea2034_colors`).
+        let display = self.speaker_display();
+        for (index, name) in [
+            "On Axis",
+            "Listening Window",
+            "Early Reflections",
+            "Sound Power",
+        ]
+        .iter()
+        .enumerate()
         {
-            colors.insert(key, color);
-        }
-    }
-    for (di, parent) in [
-        ("Early Reflections DI", "Early Reflections"),
-        ("Sound Power DI", "Sound Power"),
-    ] {
-        if let (Some(key), Some(color)) = (
-            colors.keys().find(|key| **key == di).copied(),
-            colors.get(parent).copied(),
-        ) {
-            colors.insert(key, color);
-        }
-    }
-    // Trend/zone/annotation overlays ride in the full CEA payload;
-    // `apply_display_options` has already gated them on the
-    // Trend/Zones/Notes toggles.
-    let display_plot = self
-        .cea_plot
-        .as_ref()
-        .map(|plot| crate::types::apply_display_options(plot, &display));
-    let unmeasured: Vec<_> = display_plot
-        .iter()
-        .flat_map(|plot| &plot.traces)
-        .filter(|trace| trace.visible && !self.chart_only)
-        .filter_map(crate::types::GenericTrace::unmeasured_band)
-        .collect();
-    let overlay_curves = display_plot.as_ref().map_or_else(Vec::new, |plot| {
-        cea_overlay_curves(plot, &colors, &self.hidden_cea2034_curves)
-    });
-    let (mut zone_curves, mut trend_curves): (Vec<PlotCurve>, Vec<PlotCurve>) =
-        overlay_curves.into_iter().partition(|curve| curve.fill.is_some());
-    // The public demo API serves only the six measured curves, so
-    // synthesize the same helpers from the typed curves there.
-    if trend_curves.is_empty() && display.trend {
-        trend_curves = cea_derived_trends(
-            &self.cea2034_curves,
-            &colors,
-            &self.hidden_cea2034_curves,
-        );
-        for curve in &mut trend_curves {
-            curve.stroke_width *= display.line_width.scale();
-        }
-    }
-    if zone_curves.is_empty() && display.zones {
-        zone_curves = cea_derived_zones(&self.cea2034_curves, &colors, &self.hidden_cea2034_curves);
-    }
-    let smooth = display.smooth.octaves();
-    let curve_name_index = |name: &str| -> usize {
-        [
-            "On Axis",
-            "Listening Window",
-            "Early Reflections",
-            "Sound Power",
-            "Early Reflections DI",
-            "Sound Power DI",
-        ]
-        .iter()
-        .position(|known| *known == name)
-        .unwrap_or(0)
-    };
-    let marker_for = |this: &Self, name: &str, index: usize| {
-        if let Some(symbol) = this.cea_marker_symbols.get(name) {
-            let size = this.cea_marker_sizes.get(name).copied().unwrap_or(7.0);
-            Some((*symbol, size))
-        } else if display.markers {
-            const SYMBOLS: [d3rs::shape::SymbolType; 6] = [
-                d3rs::shape::SymbolType::Circle,
-                d3rs::shape::SymbolType::Square,
-                d3rs::shape::SymbolType::Diamond,
-                d3rs::shape::SymbolType::Triangle,
-                d3rs::shape::SymbolType::Cross,
-                d3rs::shape::SymbolType::Star,
-            ];
-            Some((SYMBOLS[index % SYMBOLS.len()], 7.0))
-        } else {
-            None
-        }
-    };
-
-    let (aspect_height, height_fraction) = if self.chart_only {
-        (0.5, 0.78)
-    } else if self.page == navigation::Page::Plot {
-        // Use more vertical space in the full-screen portrait view.
-        (0.72, 0.72)
-    } else {
-        (0.5, 0.6)
-    };
-    let panel = self.frequency_panel(aspect_height, height_fraction, &ds);
-    let chart_width = panel.legend.plot_width;
-    let chart_height = panel.height;
-
-    // Separate DI curves from SPL curves
-    let spl_curve_names = [
-        "On Axis",
-        "Listening Window",
-        "Early Reflections",
-        "Sound Power",
-    ];
-    let di_curve_names = ["Early Reflections DI", "Sound Power DI"];
-
-    // Build PlotCurve list for SPL curves (primary axis), with
-    // recommended zones underneath the measured curves.
-    let mut plot_curves: Vec<PlotCurve> = zone_curves;
-    plot_curves.extend(spl_curve_names
-        .iter()
-        .filter(|&&name| !self.hidden_cea2034_curves.contains(name))
-        .filter_map(|&name| {
-            let curve = self.cea2034_curves.get(name)?;
-            let color = colors
-                .get(name)
-                .copied()
-                .unwrap_or(D3Color::rgb(128, 128, 128));
-            let smoothed =
-                crate::types::smooth_octaves_xy(curve.freq.as_slice().unwrap_or(&[]), curve.spl.as_slice().unwrap_or(&[]), smooth);
-            let points: Vec<LinePoint> = curve
-                .freq
-                .iter()
-                .zip(smoothed.iter())
-                .filter(|&(&f, _)| (20.0..=20000.0).contains(&f))
-                .map(|(&f, &spl)| LinePoint::new(f, spl))
-                .collect();
-            if points.is_empty() {
-                return None;
+            if let Some(color) = display.palette.color(index)
+                && let Some(key) = colors.keys().find(|key| **key == *name).copied()
+            {
+                colors.insert(key, color);
             }
-            let mut curve = PlotCurve::new(points, color).name(name);
-            curve.stroke_width *= display.line_width.scale();
-            if let Some((symbol, size)) = marker_for(self, name, curve_name_index(name)) {
-                curve = curve.marker(symbol, size);
+        }
+        for (di, parent) in [
+            ("Early Reflections DI", "Early Reflections"),
+            ("Sound Power DI", "Sound Power"),
+        ] {
+            if let (Some(key), Some(color)) = (
+                colors.keys().find(|key| **key == di).copied(),
+                colors.get(parent).copied(),
+            ) {
+                colors.insert(key, color);
             }
-            Some(curve)
-        })
-        .collect::<Vec<_>>());
-
-    // Add DI curves (secondary axis)
-    let di_curves: Vec<PlotCurve> = di_curve_names
-        .iter()
-        .filter(|&&name| !self.hidden_cea2034_curves.contains(name))
-        .filter_map(|&name| {
-            let curve = self.cea2034_curves.get(name)?;
-            let color = colors
-                .get(name)
-                .copied()
-                .unwrap_or(D3Color::rgb(128, 128, 128));
-            let smoothed =
-                crate::types::smooth_octaves_xy(curve.freq.as_slice().unwrap_or(&[]), curve.spl.as_slice().unwrap_or(&[]), smooth);
-            let points: Vec<LinePoint> = curve
-                .freq
-                .iter()
-                .zip(smoothed.iter())
-                .filter(|&(&f, _)| (20.0..=20000.0).contains(&f))
-                .map(|(&f, &spl)| LinePoint::new(f, spl))
-                .collect();
-            if points.is_empty() {
-                return None;
-            }
-            let mut curve = PlotCurve::new(points, color).name(name).secondary_axis();
-            curve.stroke_width *= display.line_width.scale();
-            if let Some((symbol, size)) = marker_for(self, name, curve_name_index(name)) {
-                curve = curve.marker(symbol, size);
-            }
-            Some(curve)
-        })
-        .collect();
-    plot_curves.extend(di_curves);
-    plot_curves.extend(trend_curves);
-
-    // Configure secondary axis for DI curves
-    // Note: Only include tick values up to 20 for labels (full domain is -5 to 45)
-    let secondary_axis = Some(SecondaryAxisConfig {
-        domain: self.di_domain,
-        title: "DI (dB)",
-        tick_values: vec![-5.0, 0.0, 5.0, 10.0, 15.0, 20.0], // Only show labels up to 20
-    });
-
-    // Create the chart. Website `splrange` forces the span
-    // (top-anchored) unless the user brushed a zoom.
-    let mut spl_domain = self.freq_spl_zoom.y_domain();
-    if spl_domain == self.freq_spl_zoom.original_y_domain()
-        && let Some(span) = display.spl_range.span_db()
-    {
-        spl_domain = (spl_domain.1 - span, spl_domain.1);
-    }
-    let mut cea_annotations: Vec<crate::types::Annotation> = if display.annotations {
-        display_plot
+        }
+        // Trend/zone/annotation overlays ride in the full CEA payload;
+        // `apply_display_options` has already gated them on the
+        // Trend/Zones/Notes toggles.
+        let display_plot = self
+            .cea_plot
             .as_ref()
-            .map_or_else(Vec::new, |plot| plot.layout.annotations.clone())
-    } else {
-        Vec::new()
-    };
-    if cea_annotations.is_empty() && display.annotations {
-        // The placement solver is far too slow to rerun per repaint.
-        let mut hidden_key: Vec<String> = self.hidden_cea2034_curves.iter().cloned().collect();
-        hidden_key.sort();
-        let color_key: Vec<D3Color> = [
-            "On Axis",
-            "Listening Window",
-            "Early Reflections",
-            "Sound Power",
-            "Early Reflections DI",
-            "Sound Power DI",
-        ]
-        .iter()
-        .filter_map(|name| colors.get(name).copied())
-        .collect();
-        let key = (spl_domain, self.di_domain, hidden_key, color_key);
-        let cached = self
-            .cea_annotation_cache
-            .borrow()
-            .as_ref()
-            .filter(|cache| cache.key == key)
-            .map(|cache| cache.annotations.clone());
-        cea_annotations = cached.unwrap_or_else(|| {
-            let solved = cea_derived_annotations(
-                &self.cea2034_curves,
-                &colors,
-                &self.hidden_cea2034_curves,
-                spl_domain,
-                self.di_domain,
-            );
-            *self.cea_annotation_cache.borrow_mut() = Some(spinorama_app::CeaAnnotationCache {
-                key,
-                annotations: solved.clone(),
-            });
-            solved
+            .map(|plot| crate::types::apply_display_options(plot, &display));
+        let unmeasured: Vec<_> = display_plot
+            .iter()
+            .flat_map(|plot| &plot.traces)
+            .filter(|trace| trace.visible && !self.chart_only)
+            .filter_map(crate::types::GenericTrace::unmeasured_band)
+            .collect();
+        let overlay_curves = display_plot.as_ref().map_or_else(Vec::new, |plot| {
+            cea_overlay_curves(plot, &colors, &self.hidden_cea2034_curves)
         });
-    }
-    let title = self.title_override.clone().unwrap_or_else(|| {
-        format!("CEA2034 - {}", self.selected_speaker.as_deref().unwrap_or("Unknown"))
-    });
-    let has_notes = !self.chart_only && frequency_interaction::has_chart_notes(&cea_annotations);
-    let showing_notes = has_notes && self.chart_notes_open();
-    let action = has_notes.then(|| {
-        Self::chart_notes_button("cea-notes-toggle", showing_notes, cx).into_any_element()
-    });
-    let header = self.frequency_header(&panel, title, action, showing_notes, cx);
-    if self.frequency_values_open() {
-        return self.render_frequency_values(
-            header,
-            plot_curves.iter().filter(|curve| CEA2034_CURVES.contains(&curve.name.as_str())),
-            cx,
+        let (mut zone_curves, mut trend_curves): (Vec<PlotCurve>, Vec<PlotCurve>) = overlay_curves
+            .into_iter()
+            .partition(|curve| curve.fill.is_some());
+        // The public demo API serves only the six measured curves, so
+        // synthesize the same helpers from the typed curves there.
+        if trend_curves.is_empty() && display.trend {
+            trend_curves =
+                cea_derived_trends(&self.cea2034_curves, &colors, &self.hidden_cea2034_curves);
+            for curve in &mut trend_curves {
+                curve.stroke_width *= display.line_width.scale();
+            }
+        }
+        if zone_curves.is_empty() && display.zones {
+            zone_curves =
+                cea_derived_zones(&self.cea2034_curves, &colors, &self.hidden_cea2034_curves);
+        }
+        let smooth = display.smooth.octaves();
+        let curve_name_index = |name: &str| -> usize {
+            [
+                "On Axis",
+                "Listening Window",
+                "Early Reflections",
+                "Sound Power",
+                "Early Reflections DI",
+                "Sound Power DI",
+            ]
+            .iter()
+            .position(|known| *known == name)
+            .unwrap_or(0)
+        };
+        let marker_for = |this: &Self, name: &str, index: usize| {
+            if let Some(symbol) = this.cea_marker_symbols.get(name) {
+                let size = this.cea_marker_sizes.get(name).copied().unwrap_or(7.0);
+                Some((*symbol, size))
+            } else if display.markers {
+                const SYMBOLS: [d3rs::shape::SymbolType; 6] = [
+                    d3rs::shape::SymbolType::Circle,
+                    d3rs::shape::SymbolType::Square,
+                    d3rs::shape::SymbolType::Diamond,
+                    d3rs::shape::SymbolType::Triangle,
+                    d3rs::shape::SymbolType::Cross,
+                    d3rs::shape::SymbolType::Star,
+                ];
+                Some((SYMBOLS[index % SYMBOLS.len()], 7.0))
+            } else {
+                None
+            }
+        };
+
+        let (aspect_height, height_fraction) = if self.chart_only {
+            (0.5, 0.78)
+        } else if self.page == navigation::Page::Speaker {
+            // Use more vertical space in the full-screen portrait view.
+            (0.72, 0.72)
+        } else {
+            (0.5, 0.6)
+        };
+        let panel = self.frequency_panel(aspect_height, height_fraction, &ds);
+        let chart_width = panel.legend.plot_width;
+        let chart_height = panel.height;
+
+        // Separate DI curves from SPL curves
+        let spl_curve_names = [
+            "On Axis",
+            "Listening Window",
+            "Early Reflections",
+            "Sound Power",
+        ];
+        let di_curve_names = ["Early Reflections DI", "Sound Power DI"];
+
+        // Build PlotCurve list for SPL curves (primary axis), with
+        // recommended zones underneath the measured curves.
+        let mut plot_curves: Vec<PlotCurve> = zone_curves;
+        plot_curves.extend(
+            spl_curve_names
+                .iter()
+                .filter(|&&name| !self.hidden_cea2034_curves.contains(name))
+                .filter_map(|&name| {
+                    let curve = self.cea2034_curves.get(name)?;
+                    let color = colors
+                        .get(name)
+                        .copied()
+                        .unwrap_or(D3Color::rgb(128, 128, 128));
+                    let smoothed = crate::types::smooth_octaves_xy(
+                        curve.freq.as_slice().unwrap_or(&[]),
+                        curve.spl.as_slice().unwrap_or(&[]),
+                        smooth,
+                    );
+                    let points: Vec<LinePoint> = curve
+                        .freq
+                        .iter()
+                        .zip(smoothed.iter())
+                        .filter(|&(&f, _)| (20.0..=20000.0).contains(&f))
+                        .map(|(&f, &spl)| LinePoint::new(f, spl))
+                        .collect();
+                    if points.is_empty() {
+                        return None;
+                    }
+                    let mut curve = PlotCurve::new(points, color).name(name);
+                    curve.stroke_width *= display.line_width.scale();
+                    if let Some((symbol, size)) = marker_for(self, name, curve_name_index(name)) {
+                        curve = curve.marker(symbol, size);
+                    }
+                    Some(curve)
+                })
+                .collect::<Vec<_>>(),
         );
-    }
-    if showing_notes {
-        let height = chart_height
-            + crate::render::freq_spl_bottom_axis_height(
-                chart_width,
-                self.freq_spl_text_scale(chart_width),
-            );
-        return div()
-            .w_full()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(header)
-            .child(Self::render_chart_notes(
-                "cea-notes-list",
-                frequency_interaction::chart_notes(&cea_annotations, ["SPL (dB)", "DI (dB)"], None),
-                height,
-                display.text_size.scale(),
+
+        // Add DI curves (secondary axis)
+        let di_curves: Vec<PlotCurve> = di_curve_names
+            .iter()
+            .filter(|&&name| !self.hidden_cea2034_curves.contains(name))
+            .filter_map(|&name| {
+                let curve = self.cea2034_curves.get(name)?;
+                let color = colors
+                    .get(name)
+                    .copied()
+                    .unwrap_or(D3Color::rgb(128, 128, 128));
+                let smoothed = crate::types::smooth_octaves_xy(
+                    curve.freq.as_slice().unwrap_or(&[]),
+                    curve.spl.as_slice().unwrap_or(&[]),
+                    smooth,
+                );
+                let points: Vec<LinePoint> = curve
+                    .freq
+                    .iter()
+                    .zip(smoothed.iter())
+                    .filter(|&(&f, _)| (20.0..=20000.0).contains(&f))
+                    .map(|(&f, &spl)| LinePoint::new(f, spl))
+                    .collect();
+                if points.is_empty() {
+                    return None;
+                }
+                let mut curve = PlotCurve::new(points, color).name(name).secondary_axis();
+                curve.stroke_width *= display.line_width.scale();
+                if let Some((symbol, size)) = marker_for(self, name, curve_name_index(name)) {
+                    curve = curve.marker(symbol, size);
+                }
+                Some(curve)
+            })
+            .collect();
+        plot_curves.extend(di_curves);
+        plot_curves.extend(trend_curves);
+
+        // Configure secondary axis for DI curves
+        // Note: Only include tick values up to 20 for labels (full domain is -5 to 45)
+        let secondary_axis = Some(SecondaryAxisConfig {
+            domain: self.di_domain,
+            title: "DI (dB)",
+            tick_values: vec![-5.0, 0.0, 5.0, 10.0, 15.0, 20.0], // Only show labels up to 20
+        });
+
+        // Create the chart. Website `splrange` forces the span
+        // (top-anchored) unless the user brushed a zoom.
+        let mut spl_domain = self.freq_spl_zoom.y_domain();
+        if spl_domain == self.freq_spl_zoom.original_y_domain()
+            && let Some(span) = display.spl_range.span_db()
+        {
+            spl_domain = (spl_domain.1 - span, spl_domain.1);
+        }
+        let mut cea_annotations: Vec<crate::types::Annotation> = if display.annotations {
+            display_plot
+                .as_ref()
+                .map_or_else(Vec::new, |plot| plot.layout.annotations.clone())
+        } else {
+            Vec::new()
+        };
+        if cea_annotations.is_empty() && display.annotations {
+            // The placement solver is far too slow to rerun per repaint.
+            let mut hidden_key: Vec<String> = self.hidden_cea2034_curves.iter().cloned().collect();
+            hidden_key.sort();
+            let color_key: Vec<D3Color> = [
+                "On Axis",
+                "Listening Window",
+                "Early Reflections",
+                "Sound Power",
+                "Early Reflections DI",
+                "Sound Power DI",
+            ]
+            .iter()
+            .filter_map(|name| colors.get(name).copied())
+            .collect();
+            let key = (spl_domain, self.di_domain, hidden_key, color_key);
+            let cached = self
+                .cea_annotation_cache
+                .borrow()
+                .as_ref()
+                .filter(|cache| cache.key == key)
+                .map(|cache| cache.annotations.clone());
+            cea_annotations = cached.unwrap_or_else(|| {
+                let solved = cea_derived_annotations(
+                    &self.cea2034_curves,
+                    &colors,
+                    &self.hidden_cea2034_curves,
+                    spl_domain,
+                    self.di_domain,
+                );
+                *self.cea_annotation_cache.borrow_mut() = Some(spinorama_app::CeaAnnotationCache {
+                    key,
+                    annotations: solved.clone(),
+                });
+                solved
+            });
+        }
+        let title = self.title_override.clone().unwrap_or_else(|| {
+            format!(
+                "CEA2034 - {}",
+                self.selected_speaker.as_deref().unwrap_or("Unknown")
+            )
+        });
+        let has_notes =
+            !self.chart_only && frequency_interaction::has_chart_notes(&cea_annotations);
+        let showing_notes = has_notes && self.chart_notes_open();
+        let action = has_notes.then(|| {
+            Self::chart_notes_button("cea-notes-toggle", showing_notes, cx).into_any_element()
+        });
+        let header = self.frequency_header(&panel, title, action, showing_notes, cx);
+        if self.frequency_values_open() {
+            return self.render_frequency_values(
+                header,
+                plot_curves
+                    .iter()
+                    .filter(|curve| CEA2034_CURVES.contains(&curve.name.as_str())),
                 cx,
-            ));
+            );
+        }
+        if showing_notes {
+            let height = chart_height
+                + crate::render::freq_spl_bottom_axis_height(
+                    chart_width,
+                    self.freq_spl_text_scale(chart_width),
+                );
+            return div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(header)
+                .child(Self::render_chart_notes(
+                    "cea-notes-list",
+                    frequency_interaction::chart_notes(
+                        &cea_annotations,
+                        ["SPL (dB)", "DI (dB)"],
+                        None,
+                    ),
+                    height,
+                    display.text_size.scale(),
+                    cx,
+                ));
+        }
+        let chart = render_freq_spl_plot(
+            plot_curves,
+            &cea_annotations,
+            &unmeasured,
+            self.freq_spl_zoom.x_domain(), // Frequency domain (zoomed)
+            spl_domain,                    // SPL domain (zoomed / splrange)
+            self.cea_grid_tickvals.as_ref(),
+            secondary_axis,
+            chart_width,
+            chart_height,
+            self.freq_spl_brush
+                .current_selection()
+                .map(|sel| BrushOverlay { selection: sel }),
+            &theme,
+            display.grid,
+            self.freq_spl_text_scale(chart_width),
+            !self.chart_only,
+            self.compact_frequency_plot(),
+            self.speaker_frequency_cursor(),
+        );
+
+        // Wrap with interactive handlers
+        let interactive_chart = self.wrap_frequency_chart(chart, cx);
+
+        let legend = display
+            .legend
+            .then(|| self.render_legend(&colors, panel.legend.is_side(), &ds, &theme, cx));
+        self.finish_frequency_panel(panel, header, interactive_chart, legend, &theme, &ds)
     }
-    let chart = render_freq_spl_plot(
-        plot_curves,
-        &cea_annotations,
-        &unmeasured,
-        self.freq_spl_zoom.x_domain(), // Frequency domain (zoomed)
-        spl_domain,                    // SPL domain (zoomed / splrange)
-        self.cea_grid_tickvals.as_ref(),
-        secondary_axis,
-        chart_width,
-        chart_height,
-        self.freq_spl_brush
-            .current_selection()
-            .map(|sel| BrushOverlay { selection: sel }),
-        &theme,
-        display.grid,
-        self.freq_spl_text_scale(chart_width),
-        !self.chart_only,
-        self.compact_frequency_plot(),
-        self.speaker_frequency_cursor(),
-    );
-
-    // Wrap with interactive handlers
-    let interactive_chart = self.wrap_frequency_chart(chart, cx);
-
-    let legend = display.legend.then(|| {
-        self.render_legend(&colors, panel.legend.is_side(), &ds, &theme, cx)
-    });
-    self.finish_frequency_panel(panel, header, interactive_chart, legend, &theme, &ds)
-}
 }
 
 /// Parent CEA curve for a slope or recommended-zone trace.
@@ -457,7 +474,12 @@ fn cea_derived_zones(
     let bounds: [(&str, f64, f64, &str); 4] = [
         ("On Axis", 0.0, 0.4167 * limited - 0.5, "ON"),
         ("Listening Window", 0.3333 * limited - 0.65, 0.0, "LW"),
-        ("Sound Power", -0.2083 * limited - 0.95, -0.0833 * limited - 0.80, "SP"),
+        (
+            "Sound Power",
+            -0.2083 * limited - 0.95,
+            -0.0833 * limited - 0.80,
+            "SP",
+        ),
         (
             "Sound Power DI",
             (slope_di + 0.15).min(1.2).mul_add(1.0, -0.3).max(0.0),
@@ -510,7 +532,14 @@ fn cea_derived_annotations(
     di_domain: (f64, f64),
 ) -> Vec<crate::types::Annotation> {
     let params: [CeaAnnotationSpec<'_>; 6] = [
-        ("On Axis", 2000.0, 100, &["top", "upper", "middle"], "above", false),
+        (
+            "On Axis",
+            2000.0,
+            100,
+            &["top", "upper", "middle"],
+            "above",
+            false,
+        ),
         (
             "Listening Window",
             16000.0,
@@ -642,13 +671,16 @@ fn cea_derived_annotations(
         Vec::new(),
         cea_segments(curves, width, height, spl_domain, di_domain),
     );
-    let fallback = requests.iter().zip(&placements).any(|(r, (center, hidden))| {
-        let secondary = r.3 == "y2";
-        *hidden
-            || center.is_none_or(|c| {
-                (c.0 - x_pixel(r.1)).hypot(c.1 - y_pixel(r.2, secondary)) > 260.0
-            })
-    });
+    let fallback = requests
+        .iter()
+        .zip(&placements)
+        .any(|(r, (center, hidden))| {
+            let secondary = r.3 == "y2";
+            *hidden
+                || center.is_none_or(|c| {
+                    (c.0 - x_pixel(r.1)).hypot(c.1 - y_pixel(r.2, secondary)) > 260.0
+                })
+        });
     requests
         .iter()
         .zip(placements)
@@ -719,16 +751,19 @@ fn cea_segments(
                 .step_by(4)
                 .map(|&(&f, &y)| (x_pixel(f), y_pixel(y)));
             segments.extend(
-                points.clone().zip(points.skip(1)).map(|((x0, y0), (x1, y1))| {
-                    (
-                        x0,
-                        y0,
-                        x1,
-                        y1,
-                        if secondary { "y2" } else { "y" }.to_string(),
-                        Some(name.clone()),
-                    )
-                }),
+                points
+                    .clone()
+                    .zip(points.skip(1))
+                    .map(|((x0, y0), (x1, y1))| {
+                        (
+                            x0,
+                            y0,
+                            x1,
+                            y1,
+                            if secondary { "y2" } else { "y" }.to_string(),
+                            Some(name.clone()),
+                        )
+                    }),
             );
         }
     }

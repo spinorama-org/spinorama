@@ -337,7 +337,7 @@ impl SpinoramaApp {
     fn active_inspection(&self) -> &FrequencyInspection {
         match self.page {
             Page::Compare => &self.compare.inspection,
-            Page::HeadphoneDetail | Page::HeadphonePlot => &self.headphones.inspection,
+            Page::HeadphoneDetail => &self.headphones.inspection,
             _ => &self.frequency_inspection,
         }
     }
@@ -345,7 +345,7 @@ impl SpinoramaApp {
     fn active_inspection_mut(&mut self) -> &mut FrequencyInspection {
         match self.page {
             Page::Compare => &mut self.compare.inspection,
-            Page::HeadphoneDetail | Page::HeadphonePlot => &mut self.headphones.inspection,
+            Page::HeadphoneDetail => &mut self.headphones.inspection,
             _ => &mut self.frequency_inspection,
         }
     }
@@ -357,16 +357,14 @@ impl SpinoramaApp {
     }
 
     fn uses_data_viewport(&self) -> bool {
-        matches!(
-            self.page,
-            Page::Compare | Page::HeadphoneDetail | Page::HeadphonePlot
-        ) || self.current_section == PlotSection::FrequencyChart
+        matches!(self.page, Page::Compare | Page::HeadphoneDetail)
+            || self.current_section == PlotSection::FrequencyChart
     }
 
     pub(super) fn reset_active_frequency_view(&mut self) {
         match self.page {
             Page::Compare => self.compare.inspection.reset_view(),
-            Page::HeadphoneDetail | Page::HeadphonePlot => self.headphones.reset_plot_view(),
+            Page::HeadphoneDetail => self.headphones.reset_plot_view(),
             _ => self.reset_plot_view(),
         }
     }
@@ -376,7 +374,7 @@ impl SpinoramaApp {
     }
 
     pub(super) fn supports_frequency_inspection(&self) -> bool {
-        self.page == Page::Plot
+        self.page == Page::Speaker
             && !self.chart_only
             && !self.pictures_only()
             && match self.current_section {
@@ -487,10 +485,11 @@ impl SpinoramaApp {
             && self
                 .frequency_viewport()
                 .is_some_and(|view| view.visible != view.original);
-        let speaker_full_plot = self.page == Page::Plot;
         let inspection = self.active_inspection_mut();
         if matches!(contact, Contact::Touch(_)) {
-            inspection.suppress_touch_scroll = hit.is_some() && speaker_full_plot;
+            // The main speaker page scrolls, so a touch only captures
+            // after the horizontal-drag threshold below is crossed.
+            inspection.suppress_touch_scroll = false;
         }
         inspection.drag = hit.map(|(field, _)| Drag {
             contact,
@@ -589,7 +588,7 @@ impl SpinoramaApp {
         let width = f64::from(f32::from(bounds.size.width));
         let dx = f64::from(f32::from(position.x - drag.last.x));
         let dy = f64::from(f32::from(position.y - drag.last.y));
-        if self.page != Page::Plot && matches!(contact, Contact::Touch(_)) && !drag.moved {
+        if matches!(contact, Contact::Touch(_)) && !drag.moved {
             if dy.abs() >= 3.0 && dy.abs() > dx.abs() {
                 // Let vertical swipes scroll pages that include the plot.
                 self.active_inspection_mut().drag = None;
@@ -640,8 +639,7 @@ impl SpinoramaApp {
         }))
         .on_pointer_up(cx.listener(|app, event: &gpui::PointerEvent, _, cx| {
             let drag = app.end_frequency_drag(Contact::Touch(event.pointer_id));
-            if app.page != Page::Plot
-                && let Some(drag) = drag.filter(|drag| !drag.moved)
+            if let Some(drag) = drag.filter(|drag| !drag.moved)
                 && app.pick_frequency(drag.field, event.position)
             {
                 cx.notify();
@@ -652,9 +650,6 @@ impl SpinoramaApp {
         }))
         .capture_pinch(cx.listener(|app, event: &gpui::PinchEvent, _, cx| {
             app.active_inspection_mut().drag = None;
-            if app.page == Page::HeadphoneDetail {
-                return;
-            }
             let Some((_, bounds)) = app.frequency_field_at(event.position) else {
                 return;
             };
@@ -1047,7 +1042,7 @@ impl SpinoramaApp {
                 .when_some(active, |el, frequency| {
                     let label = if values_open {
                         "Show plot".into()
-                    } else if self.page == Page::HeadphonePlot && self.content_width < 320.0 {
+                    } else if self.page == Page::HeadphoneDetail && self.content_width < 320.0 {
                         // Leave room for both zoom buttons and Reset in the same row.
                         "Values".into()
                     } else {
@@ -1164,7 +1159,7 @@ impl SpinoramaApp {
                         sample,
                     });
                 }
-                let name = if self.page == Page::Plot {
+                let name = if self.page == Page::Speaker {
                     crate::types::LegendLabels::Full.format(&trace.name)
                 } else {
                     &trace.name
@@ -1191,8 +1186,8 @@ impl SpinoramaApp {
         let mut readings = readings.peekable();
         let title = format!("{frequency:.1} Hz");
         let stepper_ids = match self.page {
-            Page::Plot => Some(["speaker-lower-frequency", "speaker-higher-frequency"]),
-            Page::HeadphoneDetail | Page::HeadphonePlot => {
+            Page::Speaker => Some(["speaker-lower-frequency", "speaker-higher-frequency"]),
+            Page::HeadphoneDetail => {
                 Some(["headphone-lower-frequency", "headphone-higher-frequency"])
             }
             _ => None,
@@ -1324,7 +1319,7 @@ mod tests {
         cx.set_global(gpui_design::DesignSystemState::new());
         let window = cx.add_window(move |_, cx| {
             let mut app = SpinoramaApp::new_offline(cx);
-            app.page = Page::Plot;
+            app.page = Page::Speaker;
             app.current_section = PlotSection::FrequencyChart;
             app.selected_speaker = Some("Group Delay fixture".into());
             app.selected_graph_index = crate::types::GRAPH_CATALOG
@@ -1460,7 +1455,7 @@ mod tests {
         cx.set_global(gpui_design::DesignSystemState::new());
         let window = cx.add_window(move |_, cx| {
             let mut app = SpinoramaApp::new_offline(cx);
-            app.page = Page::Plot;
+            app.page = Page::Speaker;
             app.current_section = PlotSection::FrequencyChart;
             app.selected_speaker = Some("On Axis fixture".into());
             app.selected_graph_index = crate::types::GRAPH_CATALOG
@@ -1578,7 +1573,7 @@ mod tests {
         cx.set_global(gpui_design::DesignSystemState::new());
         let window = cx.add_window(|_, cx| {
             let mut app = SpinoramaApp::new_offline(cx);
-            app.page = Page::Plot;
+            app.page = Page::Speaker;
             app.current_section = PlotSection::FrequencyChart;
             app.selected_speaker = Some("KEF R3".into());
             app.selected_version = Some("asr".into());
@@ -1717,6 +1712,7 @@ mod tests {
             .unwrap();
 
         cx.simulate_window_resize(window.into(), size(px(780.0), px(360.0)));
+        cx.run_until_parked();
         for legend in crate::types::LegendPosition::ALL {
             window
                 .update(&mut cx, |app, _, cx| {

@@ -52,7 +52,7 @@ impl Text {
 
     const fn english(self) -> &'static str {
         match self {
-            Self::Browse => "Browse",
+            Self::Browse => "Catalogue",
             Self::Compare => "Compare",
             Self::Speakers => "Speakers",
             Self::SimilarSpeakers => "Similar speakers",
@@ -62,7 +62,7 @@ impl Text {
             Self::Statistics => "Statistics",
             Self::ParetoValueChart => "Pareto value chart",
             Self::Headphones => "Headphones",
-            Self::HeadphoneCatalog => "Headphone catalog",
+            Self::HeadphoneCatalog => "Catalogue",
             Self::HeadphoneRanking => "Headphone ranking",
             Self::HeadphoneEq => "Headphone EQ",
             Self::Settings => "Settings",
@@ -80,7 +80,7 @@ impl Text {
 
     const fn french(self) -> &'static str {
         match self {
-            Self::Browse => "Parcourir",
+            Self::Browse => "Catalogue",
             Self::Compare => "Comparer",
             Self::Speakers => "Enceintes",
             Self::SimilarSpeakers => "Enceintes similaires",
@@ -90,7 +90,7 @@ impl Text {
             Self::Statistics => "Statistiques",
             Self::ParetoValueChart => "Graphique de Pareto",
             Self::Headphones => "Casques",
-            Self::HeadphoneCatalog => "Catalogue casques",
+            Self::HeadphoneCatalog => "Catalogue",
             Self::HeadphoneRanking => "Classement des casques",
             Self::HeadphoneEq => "Égalisation casques",
             Self::Settings => "Réglages",
@@ -108,7 +108,7 @@ impl Text {
 
     const fn german(self) -> &'static str {
         match self {
-            Self::Browse => "Durchsuchen",
+            Self::Browse => "Katalog",
             Self::Compare => "Vergleichen",
             Self::Speakers => "Lautsprecher",
             Self::SimilarSpeakers => "Ähnliche Lautsprecher",
@@ -118,7 +118,7 @@ impl Text {
             Self::Statistics => "Statistik",
             Self::ParetoValueChart => "Pareto-Diagramm",
             Self::Headphones => "Kopfhörer",
-            Self::HeadphoneCatalog => "Kopfhörer-Katalog",
+            Self::HeadphoneCatalog => "Katalog",
             Self::HeadphoneRanking => "Kopfhörer-Rangliste",
             Self::HeadphoneEq => "Kopfhörer-EQ",
             Self::Settings => "Einstellungen",
@@ -136,7 +136,7 @@ impl Text {
 
     const fn spanish(self) -> &'static str {
         match self {
-            Self::Browse => "Explorar",
+            Self::Browse => "Catálogo",
             Self::Compare => "Comparar",
             Self::Speakers => "Altavoces",
             Self::SimilarSpeakers => "Altavoces similares",
@@ -146,7 +146,7 @@ impl Text {
             Self::Statistics => "Estadísticas",
             Self::ParetoValueChart => "Gráfico de Pareto",
             Self::Headphones => "Auriculares",
-            Self::HeadphoneCatalog => "Catálogo de auriculares",
+            Self::HeadphoneCatalog => "Catálogo",
             Self::HeadphoneRanking => "Clasificación de auriculares",
             Self::HeadphoneEq => "EQ de auriculares",
             Self::Settings => "Ajustes",
@@ -164,7 +164,7 @@ impl Text {
 
     const fn japanese(self) -> &'static str {
         match self {
-            Self::Browse => "ブラウズ",
+            Self::Browse => "カタログ",
             Self::Compare => "比較",
             Self::Speakers => "スピーカー",
             Self::SimilarSpeakers => "似たスピーカー",
@@ -174,7 +174,7 @@ impl Text {
             Self::Statistics => "統計",
             Self::ParetoValueChart => "パレート図",
             Self::Headphones => "ヘッドホン",
-            Self::HeadphoneCatalog => "ヘッドホンカタログ",
+            Self::HeadphoneCatalog => "カタログ",
             Self::HeadphoneRanking => "ヘッドホンランキング",
             Self::HeadphoneEq => "ヘッドホンEQ",
             Self::Settings => "設定",
@@ -227,9 +227,12 @@ mod tests {
             for language in Language::all() {
                 assert!(!text.get(*language).is_empty(), "{text:?} in {language:?}");
             }
-            assert_ne!(text.get(Language::French), text.get(Language::English));
+            // "Catalogue" is spelled the same in English and French.
+            if !matches!(text, Text::Browse | Text::HeadphoneCatalog) {
+                assert_ne!(text.get(Language::French), text.get(Language::English));
+            }
         }
-        assert_eq!(Text::Browse.get(Language::French), "Parcourir");
+        assert_eq!(Text::Browse.get(Language::French), "Catalogue");
         assert_eq!(Text::Settings.get(Language::Japanese), "設定");
     }
 }

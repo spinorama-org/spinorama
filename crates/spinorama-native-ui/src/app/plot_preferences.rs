@@ -186,7 +186,7 @@ impl SpinoramaApp {
     }
 
     pub(super) fn has_full_plot_picker(&self) -> bool {
-        self.page == Page::Plot
+        self.page == Page::Speaker
             && !self.chart_only
             && !cfg!(target_family = "wasm")
             && self.selected_version.is_some()
@@ -298,7 +298,9 @@ impl SpinoramaApp {
                     .flex()
                     .flex_wrap()
                     .gap_2()
-                    .child(self.render_graph_dropdown(cx))
+                    .when(!self.has_full_plot_picker(), |el| {
+                        el.child(self.render_graph_dropdown(cx))
+                    })
                     .when(self.selected_published_plot().is_some(), |el| {
                         el.child(Self::plot_control_action(
                             "open-graph-gallery",
@@ -391,7 +393,7 @@ mod tests {
             let payload =
                 serde_json::from_str(include_str!("../../tests/fixtures/kef-r3-asr-cea2034.json"))
                     .unwrap();
-            app.page = Page::Plot;
+            app.page = Page::Speaker;
             app.selected_speaker = Some("KEF R3".into());
             app.selected_version = Some("asr".into());
             app.data_load_state = LoadState::Loaded;
@@ -522,7 +524,7 @@ mod tests {
         cx.set_global(gpui_design::DesignSystemState::new());
         let window = cx.add_window(|_, cx| {
             let mut app = SpinoramaApp::new_offline(cx);
-            app.page = Page::Plot;
+            app.page = Page::Speaker;
             app.selected_speaker = Some("KEF R3".into());
             app.selected_version = Some("asr".into());
             app.current_section = PlotSection::HorizontalSPL;
@@ -602,7 +604,7 @@ mod tests {
         let window = cx.add_window(|_, cx| {
             let mut app =
                 SpinoramaApp::with_local_state(LocalState::open(Some(directory.path())), cx);
-            app.page = Page::Plot;
+            app.page = Page::Speaker;
             app.selected_speaker = Some("A Pair".into());
             app.selected_version = Some("reference".into());
             app.data_load_state = LoadState::Loaded;
@@ -677,7 +679,7 @@ mod tests {
         cx.set_global(gpui_design::DesignSystemState::new());
         let window = cx.add_window(|_, cx| {
             let mut app = SpinoramaApp::new_offline(cx);
-            app.page = Page::Plot;
+            app.page = Page::Speaker;
             app.current_section = PlotSection::PolarDirectivity;
             app.selected_speaker = Some("KEF R3".into());
             app.selected_version = Some("asr".into());
@@ -718,7 +720,7 @@ mod tests {
             cx.set_global(gpui_design::DesignSystemState::with_system(design));
             let window = cx.add_window(|_, cx| {
                 let mut app = SpinoramaApp::new_offline(cx);
-                app.page = Page::Plot;
+                app.page = Page::Speaker;
                 app.selected_speaker = Some("KEF R3".into());
                 app.selected_version = Some("asr".into());
                 app.data_load_state = LoadState::Loaded;
@@ -771,7 +773,7 @@ mod tests {
         let initial = window
             .update(&mut cx, |app, _, _| {
                 assert!(app.pictures_only());
-                assert_eq!(app.page, Page::Plot);
+                assert_eq!(app.page, Page::Speaker);
                 assert_eq!(app.current_section, PlotSection::CEA2034);
                 app.selected_published_plot().unwrap()
             })
@@ -784,7 +786,7 @@ mod tests {
         click(&mut cx, "copy-speaker-link");
         window
             .update(&mut cx, |app, _, _| {
-                assert_eq!(app.page, Page::Plot);
+                assert_eq!(app.page, Page::Speaker);
                 assert_eq!(app.selected_published_plot(), Some(initial.clone()));
                 assert_eq!(app.current_section, PlotSection::FrequencyChart);
                 assert_eq!(app.picture_measurement(), "On Axis");
@@ -800,7 +802,7 @@ mod tests {
         cx.run_until_parked();
         window
             .update(&mut cx, |app, _, _| {
-                assert_eq!(app.page, Page::Plot);
+                assert_eq!(app.page, Page::Speaker);
                 assert_eq!(app.selected_published_plot(), Some(initial.clone()));
                 assert_eq!(app.current_section, PlotSection::CEA2034);
             })

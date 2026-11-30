@@ -209,6 +209,8 @@ pub struct SpinoramaApp {
     /// Last applied screen-capture protection state (restricted
     /// measurement on screen); see `crate::secure_window`.
     capture_protected: bool,
+    /// One-shot back target: a graph opened from the gallery returns there.
+    pub(super) gallery_return: bool,
     /// Shell language (miniapp i18n), persisted in preferences.
     pub(super) language: gpui_ui_kit::i18n::Language,
     pub(super) links: Links,
@@ -216,7 +218,6 @@ pub struct SpinoramaApp {
     pub(super) online_requests: bool,
     pub(super) browse: SpeakerListState,
     pub(super) gallery: Gallery,
-    pub(super) plot_back: Page,
     pub(super) compare: Compare,
     pub(super) similar: Similar,
     pub(super) analysis: Analysis,
@@ -341,7 +342,7 @@ impl SpinoramaApp {
         header_height: f32,
         options_height: f32,
     ) -> (f32, f32, f32, f32, f32, f32) {
-        let content_min = if self.page == Page::Plot && !self.chart_only {
+        let content_min = if self.page == Page::Speaker && !self.chart_only {
             0.0
         } else {
             300.0
@@ -508,6 +509,7 @@ impl SpinoramaApp {
             speaker_plot_tasks: Vec::new(),
             page: Page::Speaker,
             capture_protected: false,
+            gallery_return: false,
             language: local_state
                 .values()
                 .language
@@ -519,7 +521,6 @@ impl SpinoramaApp {
             online_requests: false,
             browse: SpeakerListState::default(),
             gallery: Gallery::default(),
-            plot_back: Page::Speaker,
             compare: Compare::new(cx),
             similar: Similar::default(),
             analysis: Analysis::default(),
@@ -1547,11 +1548,24 @@ impl SpinoramaApp {
             container = container.overflow_y_scroll();
         }
 
+        // In short windows and contour workspaces the plot owns the
+        // viewport (the old full-plot behaviour); the header and
+        // speaker actions return when there is room for them.
+        let compact_chrome = self.content_height < 360.0 || self.contour_view().is_some();
         container
-            .when(self.is_native_speaker_detail(), |el| {
-                el.child(self.render_speaker_actions(cx))
-                    .child(self.render_speaker_graphs(cx))
+            .when(!self.chart_only && !compact_chrome, |el| {
+                el.child(self.render_header(cx))
             })
+            .when(
+                !compact_chrome
+                    && self.is_native_speaker_detail()
+                    && !self.frequency_values_open()
+                    && !self.contour_values_open(),
+                |el| {
+                    el.child(self.render_speaker_actions(cx))
+                        .child(self.render_speaker_graphs(cx))
+                },
+            )
             .child(content)
             // Close dropdowns when clicking on content area
             .on_click(cx.listener(|this, _, _window, cx| {
@@ -1607,7 +1621,7 @@ impl SpinoramaApp {
                 self.ensure_public_picture(&url, published_image, cx);
                 self.render_public_picture(
                     &url,
-                    (self.page == Page::Plot).then_some(&zoom_title),
+                    (self.page == Page::Speaker).then_some(&zoom_title),
                     cx,
                 )
             }
@@ -2434,7 +2448,7 @@ impl SpinoramaApp {
 
     fn report_cea_startup_frame(&mut self, window: &Window) {
         if self.mobile_startup.is_none()
-            || self.page != Page::Plot
+            || self.page != Page::Speaker
             || self.current_section != PlotSection::CEA2034
             || self.chart_only
             || self.pictures_only()
@@ -2471,7 +2485,7 @@ impl SpinoramaApp {
     /// Whether a licence-restricted (`public_api = false`)
     /// measurement is on screen in colour right now.
     fn displays_restricted_measurement(&self) -> bool {
-        let on_headphone_page = matches!(self.page, Page::HeadphoneDetail | Page::HeadphonePlot);
+        let on_headphone_page = self.page == Page::HeadphoneDetail;
         if on_headphone_page && self.headphones.displayed_is_restricted() {
             return true;
         }
@@ -2603,7 +2617,6 @@ impl Render for SpinoramaApp {
         self.sidebar_visible = !self.chart_only
             && win_w >= super::navigation::SIDEBAR_MIN_WIDTH
             && win_h >= super::navigation::SIDEBAR_MIN_HEIGHT
-            && !matches!(self.page, Page::Plot | Page::HeadphonePlot)
             && !(self.page == Page::Statistics && self.analysis.statistics_expanded)
             && !(self.page == Page::Compare && self.compare.expanded);
         let win_w = if self.sidebar_visible {
@@ -2629,7 +2642,6 @@ impl Render for SpinoramaApp {
                 | Page::HeadphoneRanking
                 | Page::HeadphoneFilters(_)
                 | Page::HeadphoneDetail
-                | Page::HeadphonePlot
                 | Page::Settings
                 | Page::Help
                 | Page::OpenLink
@@ -2650,8 +2662,7 @@ impl Render for SpinoramaApp {
                 Page::HeadphoneBrowse
                 | Page::HeadphoneRanking
                 | Page::HeadphoneFilters(_)
-                | Page::HeadphoneDetail
-                | Page::HeadphonePlot => self.render_headphones(cx),
+                | Page::HeadphoneDetail => self.render_headphones(cx),
                 _ => self.render_explore(cx),
             };
             return self
@@ -2659,28 +2670,14 @@ impl Render for SpinoramaApp {
                 .into_any_element();
         }
 
-        let full_plot = self.page == Page::Plot && !self.chart_only;
         let navigation_h = if self.chart_only || cfg!(target_family = "wasm") {
             0.0
         } else {
             super::navigation::TOOLBAR_HEIGHT
         };
-        let header_h = if self.chart_only {
-            0.0_f32
-        } else if full_plot {
-            navigation_h
-        } else if win_w < 700.0 {
-            180.0 + navigation_h
-        } else {
-            60.0 + navigation_h
-        }
-        .max(if self.chart_only {
-            0.0
-        } else {
-            ds.typography.base_size
-                + ds.spacing.control_padding_y * 2.0
-                + ds.spacing.grid_unit * 2.0
-        });
+        // The speaker/version/plot header scrolls with the content
+        // (render_content), so the fixed shell slot is navigation only.
+        let header_h = navigation_h;
         let padding = ds.spacing.card_padding * 2.0;
         let plot_picker = self.has_full_plot_picker();
         let phone_display = super::use_phone_display(win_w - padding);
@@ -2699,15 +2696,8 @@ impl Render for SpinoramaApp {
         };
         let (header_w, header_h, options_w, options_h, content_w, content_h) =
             self.solve_shell_layout(win_w, win_h, header_h, options_h);
-        self.content_width = (content_w
-            - padding
-            - if win_w < 700.0 || self.chart_only || full_plot {
-                0.0
-            } else {
-                120.0
-            })
-        .max(200.0);
-        self.content_height = (content_h - padding).max(if full_plot { 0.0 } else { 300.0 });
+        self.content_width = (content_w - padding - 0.0).max(200.0);
+        self.content_height = (content_h - padding).max(0.0);
 
         let body = div()
             .id("main-container")
@@ -2733,8 +2723,7 @@ impl Render for SpinoramaApp {
                         .flex_col()
                         .when(navigation_h > 0.0, |el| {
                             el.child(self.render_navigation(cx))
-                        })
-                        .when(!full_plot, |el| el.child(self.render_header(cx))),
+                        }),
                 )
             })
             .when(options_h > 0.0, |el| {
@@ -2783,7 +2772,7 @@ mod frequency_layout_tests {
                 bottom: px(24.0),
                 ..Edges::default()
             });
-            app.page = Page::Plot;
+            app.page = Page::Speaker;
             app.current_section = PlotSection::FrequencyChart;
             app.selected_speaker = Some("KEF R3".into());
             app.selected_version = Some("asr".into());
@@ -3013,7 +3002,7 @@ mod frequency_layout_tests {
                     "name":"N/A", "mode":"none", "fill":"toself",
                     "x":[20,125,125,20], "y":[-45,-45,5,5]
                 }));
-            app.page = Page::Plot;
+            app.page = Page::Speaker;
             app.selected_speaker = Some("KEF R3".into());
             app.selected_version = Some("asr".into());
             app.catalog = Some(
@@ -3145,7 +3134,7 @@ mod frequency_layout_tests {
             let payload =
                 serde_json::from_str(include_str!("../../tests/fixtures/kef-r3-asr-contour.json"))
                     .unwrap();
-            app.page = Page::Plot;
+            app.page = Page::Speaker;
             app.current_section = PlotSection::FrequencyChart;
             app.selected_speaker = Some("KEF R3".into());
             app.selected_version = Some("asr".into());
@@ -3462,7 +3451,7 @@ mod display_tests {
                     "spinorama://open/speakers/Other%20One/ASR/asr/On%20Axis.html",
                     cx,
                 );
-                assert_eq!(app.page, Page::Plot);
+                assert_eq!(app.page, Page::Speaker);
                 assert_eq!(app.generic_load_state, LoadState::Loading);
                 assert_eq!(app.data_load_state, LoadState::Idle);
                 assert_eq!(
@@ -3565,7 +3554,7 @@ mod display_tests {
                 .position(|graph| graph.measurement == "On Axis")
                 .unwrap();
             app.show_speaker_graph(on_axis, cx);
-            app.page = Page::Plot;
+            app.page = Page::Speaker;
             app
         });
         let mut cx = VisualTestContext::from_window(window.into(), cx);
@@ -3573,7 +3562,7 @@ mod display_tests {
         window
             .update(&mut cx, |app, _, _| {
                 assert!(app.pictures_only());
-                assert_eq!(app.page, Page::Plot);
+                assert_eq!(app.page, Page::Speaker);
                 assert_eq!(app.selected_published_plot().unwrap().version, "alt_eq");
                 assert_eq!(app.picture_measurement(), "On Axis");
                 assert!(app.generic_plot.is_none());

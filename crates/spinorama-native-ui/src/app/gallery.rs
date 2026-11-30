@@ -121,8 +121,10 @@ impl UniformListDecoration for VisibleGraphs {
 
 impl SpinoramaApp {
     pub(super) fn open_full_plot(&mut self) {
-        self.plot_back = self.page;
-        self.page = Page::Plot;
+        if self.page == Page::GraphGallery {
+            self.gallery_return = true;
+        }
+        self.page = Page::Speaker;
         self.options_menu_open = None;
     }
 
@@ -624,7 +626,7 @@ mod tests {
                     "https://www.spinorama.org/speakers/KEF%20R3/ASR/asr/CEA2034.html",
                     cx,
                 );
-                assert_eq!(app.page, Page::Plot);
+                assert_eq!(app.page, Page::Speaker);
                 assert_eq!(app.picture_measurement(), "CEA2034");
             })
             .unwrap();
@@ -787,7 +789,7 @@ mod tests {
         assert!(cx.debug_bounds("speaker-picture-zoom").is_some());
         window
             .update(&mut cx, |app, _, cx| {
-                assert_eq!(app.page, Page::Plot);
+                assert_eq!(app.page, Page::Speaker);
                 assert_eq!(app.picture_measurement(), "On Axis");
                 app.open_website_link(
                     "https://www.spinorama.org/speakers/KEF%20R3/ASR/asr_eq/On%20Axis.html",
@@ -862,7 +864,7 @@ mod tests {
         click(&mut cx, "gallery-graph-2");
         window
             .update(&mut cx, |app, _, _| {
-                assert_eq!(app.page, Page::Plot);
+                assert_eq!(app.page, Page::Speaker);
                 assert_eq!(app.picture_measurement(), "On Axis");
                 assert_eq!(app.selected_published_plot(), Some(measurement));
             })

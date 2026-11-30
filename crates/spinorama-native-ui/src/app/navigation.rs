@@ -102,7 +102,6 @@ pub(super) enum Page {
     Speaker,
     SpeakerInfo,
     GraphGallery,
-    Plot,
     Compare,
     Similar,
     Explore,
@@ -115,7 +114,6 @@ pub(super) enum Page {
     HeadphoneRanking,
     HeadphoneFilters(HeadphoneList),
     HeadphoneDetail,
-    HeadphonePlot,
     Settings,
     Help,
     OpenLink,
@@ -244,7 +242,7 @@ pub(super) struct SpeakerListState {
     /// Current gallery page, 1-based (0 is treated as 1).
     pub(super) page: usize,
     /// Product pictures for the Browse gallery (unused by other lists).
-    pub(super) pictures: BrowsePictures,
+    pub(super) pictures: ProductPictures,
 }
 
 /// Speakers per gallery page, matching the website home page.
@@ -252,7 +250,7 @@ pub(super) const BROWSE_PAGE_SIZE: usize = 21;
 
 /// One product picture in the Browse gallery.
 #[derive(Clone)]
-enum BrowsePicture {
+pub(super) enum ProductPicture {
     Loading,
     Ready(Arc<Image>),
     Unavailable,
@@ -261,19 +259,27 @@ enum BrowsePicture {
 /// Bounded picture cache for the Browse gallery: only visible cards
 /// load, at most a few at a time (mirrors the graph gallery).
 #[derive(Default)]
-pub(super) struct BrowsePictures {
+pub(super) struct ProductPictures {
     visible: Vec<String>,
-    loaded: Rc<HashMap<String, BrowsePicture>>,
+    pub(super) loaded: Rc<HashMap<String, ProductPicture>>,
     in_flight: usize,
 }
 
-struct VisibleBrowseCards {
-    app: WeakEntity<SpinoramaApp>,
-    names: Rc<[String]>,
-    columns: usize,
+/// Which catalogue gallery a picture cache belongs to.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum ProductGallery {
+    Speakers,
+    Headphones,
 }
 
-impl UniformListDecoration for VisibleBrowseCards {
+pub(super) struct VisibleProductCards {
+    pub(super) app: WeakEntity<SpinoramaApp>,
+    pub(super) names: Rc<[String]>,
+    pub(super) columns: usize,
+    pub(super) target: ProductGallery,
+}
+
+impl UniformListDecoration for VisibleProductCards {
     fn compute(
         &self,
         rows: Range<usize>,
@@ -288,15 +294,18 @@ impl UniformListDecoration for VisibleBrowseCards {
         let end = (rows.end * self.columns).min(self.names.len());
         let names = self.names[start..end].to_vec();
         let app = self.app.clone();
+        let target = self.target;
         cx.defer(move |cx| {
-            let _ = app.update(cx, |app, cx| app.update_browse_visibility(names, cx));
+            let _ = app.update(cx, |app, cx| {
+                app.update_product_visibility(target, names, cx)
+            });
         });
         div().size_0().into_any_element()
     }
 }
 
 /// Website product picture (`pictures/<Brand Model>.webp`).
-fn speaker_picture_url(name: &str) -> String {
+pub(super) fn speaker_picture_url(name: &str) -> String {
     let sanitized: String = name
         .chars()
         .map(|ch| {
@@ -736,33 +745,56 @@ impl SpinoramaApp {
             .collect())
     }
 
-    fn update_browse_visibility(&mut self, names: Vec<String>, cx: &mut Context<Self>) {
-        if self.page != Page::Browse || self.browse.pictures.visible == names {
-            return;
+    pub(super) fn product_pictures(&mut self, target: ProductGallery) -> &mut ProductPictures {
+        match target {
+            ProductGallery::Speakers => &mut self.browse.pictures,
+            ProductGallery::Headphones => &mut self.headphones.browse.pictures,
         }
-        self.browse.pictures.visible = names;
-        Rc::make_mut(&mut self.browse.pictures.loaded).retain(|name, picture| {
-            matches!(picture, BrowsePicture::Loading) || self.browse.pictures.visible.contains(name)
-        });
-        self.load_visible_browse_pictures(cx);
     }
 
-    fn load_visible_browse_pictures(&mut self, cx: &mut Context<Self>) {
+    fn product_gallery_active(&self, target: ProductGallery) -> bool {
+        match target {
+            ProductGallery::Speakers => self.page == Page::Browse,
+            ProductGallery::Headphones => self.page == Page::HeadphoneBrowse,
+        }
+    }
+
+    pub(super) fn update_product_visibility(
+        &mut self,
+        target: ProductGallery,
+        names: Vec<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.product_gallery_active(target) || self.product_pictures(target).visible == names {
+            return;
+        }
+        self.product_pictures(target).visible = names;
+        let visible = self.product_pictures(target).visible.clone();
+        Rc::make_mut(&mut self.product_pictures(target).loaded).retain(|name, picture| {
+            matches!(picture, ProductPicture::Loading) || visible.contains(name)
+        });
+        self.load_visible_product_pictures(target, cx);
+    }
+
+    pub(super) fn load_visible_product_pictures(
+        &mut self,
+        target: ProductGallery,
+        cx: &mut Context<Self>,
+    ) {
         const MAX_IN_FLIGHT: usize = 4;
-        while self.browse.pictures.in_flight < MAX_IN_FLIGHT {
-            let Some(name) = self
-                .browse
-                .pictures
+        while self.product_pictures(target).in_flight < MAX_IN_FLIGHT {
+            let cache = self.product_pictures(target);
+            let Some(name) = cache
                 .visible
                 .iter()
-                .find(|name| !self.browse.pictures.loaded.contains_key(*name))
+                .find(|name| !cache.loaded.contains_key(*name))
                 .cloned()
             else {
                 break;
             };
-            Rc::make_mut(&mut self.browse.pictures.loaded)
-                .insert(name.clone(), BrowsePicture::Loading);
-            self.browse.pictures.in_flight += 1;
+            Rc::make_mut(&mut self.product_pictures(target).loaded)
+                .insert(name.clone(), ProductPicture::Loading);
+            self.product_pictures(target).in_flight += 1;
             let assets = self.public_assets();
             let url = speaker_picture_url(&name);
             let task = self.data_task(
@@ -771,20 +803,21 @@ impl SpinoramaApp {
             );
             cx.spawn(async move |app: WeakEntity<Self>, cx| {
                 let picture = match task.await {
-                    Ok(image) => BrowsePicture::Ready(image),
-                    Err(_) => BrowsePicture::Unavailable,
+                    Ok(image) => ProductPicture::Ready(image),
+                    Err(_) => ProductPicture::Unavailable,
                 };
                 let _ = app.update(cx, |app, cx| {
-                    app.browse.pictures.in_flight -= 1;
-                    let store = Rc::make_mut(&mut app.browse.pictures.loaded);
-                    if app.browse.pictures.visible.contains(&name) {
+                    app.product_pictures(target).in_flight -= 1;
+                    let visible = app.product_pictures(target).visible.contains(&name);
+                    let store = Rc::make_mut(&mut app.product_pictures(target).loaded);
+                    if visible {
                         store.insert(name, picture);
                         cx.notify();
                     } else {
                         store.remove(&name);
                     }
-                    if app.page == Page::Browse {
-                        app.load_visible_browse_pictures(cx);
+                    if app.product_gallery_active(target) {
+                        app.load_visible_product_pictures(target, cx);
                     }
                 });
             })
@@ -952,10 +985,11 @@ impl SpinoramaApp {
                         let names: Rc<[String]> =
                             rows.iter().map(|row| row.name.clone()).collect();
                         let pictures = self.browse.pictures.loaded.clone();
-                        let visible = VisibleBrowseCards {
+                        let visible = VisibleProductCards {
                             app: app.clone(),
                             names,
                             columns,
+                            target: ProductGallery::Speakers,
                         };
                         el.child(
                             uniform_list("browse-results", grid_rows, move |range, _, _app_context| {
@@ -1038,7 +1072,7 @@ impl SpinoramaApp {
                                                                 .bg(theme.surface_hover)
                                                                 .text_color(theme.text_secondary)
                                                                 .when(
-                                                                    matches!(picture, Some(BrowsePicture::Loading)),
+                                                                    matches!(picture, Some(ProductPicture::Loading)),
                                                                     |el| {
                                                                         el.child(
                                                                             Spinner::new().size(SpinnerSize::Sm),
@@ -1048,14 +1082,14 @@ impl SpinoramaApp {
                                                                 .when(
                                                                     !matches!(
                                                                         picture,
-                                                                        Some(BrowsePicture::Ready(_))
-                                                                            | Some(BrowsePicture::Loading)
+                                                                        Some(ProductPicture::Ready(_))
+                                                                            | Some(ProductPicture::Loading)
                                                                     ),
                                                                     |el| el.child(row.brand.clone()),
                                                                 )
                                                                 .when_some(
                                                                     match picture {
-                                                                        Some(BrowsePicture::Ready(image)) => {
+                                                                        Some(ProductPicture::Ready(image)) => {
                                                                             Some(image.clone())
                                                                         }
                                                                         _ => None,
@@ -1155,7 +1189,7 @@ impl SpinoramaApp {
     fn parent_navigation(&self, page: Page) -> (&'static str, Page) {
         let named = |target| {
             let label = match target {
-                Page::Browse => "Browse",
+                Page::Browse => self.tr(crate::strings::Text::Browse),
                 Page::Compare => "Compare",
                 Page::Explore => "Explore",
                 Page::HeadphoneBrowse => "Headphones",
@@ -1171,11 +1205,11 @@ impl SpinoramaApp {
             (label, target)
         };
         match page {
-            Page::Plot if self.plot_back == Page::GraphGallery => ("Gallery", Page::GraphGallery),
-            Page::GraphGallery | Page::Plot => ("Details", Page::Speaker),
+            Page::Speaker if self.gallery_return => ("Gallery", Page::GraphGallery),
+            Page::GraphGallery => ("Details", Page::Speaker),
             Page::SpeakerInfo => ("Speaker", Page::Speaker),
             Page::SpeakerFilters(list) => match list {
-                SpeakerList::Browse => ("Browse", Page::Browse),
+                SpeakerList::Browse => (self.tr(crate::strings::Text::Browse), Page::Browse),
                 SpeakerList::Ranking => ("Ranking", Page::Ranking),
                 SpeakerList::Equalizer => ("Presets", Page::EqLibrary),
             },
@@ -1197,13 +1231,14 @@ impl SpinoramaApp {
                 HeadphoneList::Ranking => ("Ranking", Page::HeadphoneRanking),
                 HeadphoneList::Equalizer => ("Presets", Page::EqLibrary),
             },
-            Page::HeadphonePlot => ("Details", Page::HeadphoneDetail),
             Page::Help => ("Back", self.links.help_back),
             Page::OpenLink => ("Back", self.links.back),
             Page::Speaker => named(self.speaker_back),
             Page::Compare => named(self.compare.back()),
             Page::Similar => named(self.similar.back),
-            Page::Browse | Page::Explore | Page::Settings => ("Browse", Page::Browse),
+            Page::Browse | Page::Explore | Page::Settings => {
+                (self.tr(crate::strings::Text::Browse), Page::Browse)
+            }
         }
     }
 
@@ -1222,10 +1257,8 @@ impl SpinoramaApp {
             visited.push(page);
             let (_, parent) = self.parent_navigation(page);
             let measurement_detail = match page {
-                Page::Speaker | Page::SpeakerInfo | Page::Plot | Page::GraphGallery => {
-                    Some(Page::Speaker)
-                }
-                Page::HeadphoneDetail | Page::HeadphonePlot => Some(Page::HeadphoneDetail),
+                Page::Speaker | Page::SpeakerInfo | Page::GraphGallery => Some(Page::Speaker),
+                Page::HeadphoneDetail => Some(Page::HeadphoneDetail),
                 _ => None,
             };
             // These pages share the selection replaced by the link.
@@ -1240,7 +1273,7 @@ impl SpinoramaApp {
     fn back_destination(&self) -> Option<(&'static str, Page)> {
         Some(match self.page {
             Page::Browse => return None,
-            Page::Plot if self.contour_values_open() => ("Plot", Page::Plot),
+            Page::Speaker if self.contour_values_open() => ("Plot", Page::Speaker),
             Page::Compare if self.compare.saved_panel => ("Chart", Page::Compare),
             Page::Compare if self.compare.expanded => ("Compare", Page::Compare),
             Page::Statistics if self.analysis.statistics_members_open() => {
@@ -1279,8 +1312,11 @@ impl SpinoramaApp {
                 self.analysis.close_statistics_view();
             }
             Page::OpenLink => self.links.status = None,
-            Page::Plot if self.contour_values_open() => self.close_contour_values(),
-            Page::Plot => self.frequency_inspection.reset(),
+            Page::Speaker if self.contour_values_open() => self.close_contour_values(),
+            Page::Speaker => {
+                self.gallery_return = false;
+                self.frequency_inspection.reset();
+            }
             _ => {}
         }
         self.page = target;
@@ -1336,11 +1372,10 @@ impl SpinoramaApp {
             Page::HeadphoneFilters(HeadphoneList::Equalizer) => "Headphone EQ filters".into(),
             Page::HeadphoneFilters(_) => "Headphone filters".into(),
             Page::HeadphoneDetail => "Headphone details".into(),
-            Page::HeadphonePlot => self.headphone_plot_title(),
             Page::Settings => "Settings".into(),
             Page::Help => "Help".into(),
             Page::OpenLink => "Open link".into(),
-            Page::Speaker | Page::Plot => self.selected_speaker.clone().unwrap_or_default(),
+            Page::Speaker => self.selected_speaker.clone().unwrap_or_default(),
         };
 
         div()
@@ -1392,7 +1427,7 @@ impl SpinoramaApp {
                 )
             })
             .when(
-                matches!(self.page, Page::Speaker | Page::SpeakerInfo | Page::Plot),
+                matches!(self.page, Page::Speaker | Page::SpeakerInfo),
                 |el| el.children(self.speaker_link_button(compact_plot_toolbar, cx)),
             )
             .children(self.display_panel_button(cx))
@@ -1435,20 +1470,6 @@ impl SpinoramaApp {
                         .map(|item| self.navigation_item(item, ButtonVariant::Primary, false, cx)),
                 )
             })
-            .when(
-                self.page == Page::Speaker && self.selected_version.is_some(),
-                |el| {
-                    el.child(Self::plot_control(
-                        "open-full-plot",
-                        Button::new("open-full-plot", "Full-screen plot"),
-                        "Full-screen plot",
-                        cx,
-                        |app| {
-                            app.open_full_plot();
-                        },
-                    ))
-                },
-            )
             .when(frequency_plot, |el| {
                 let size = if compact_plot_toolbar {
                     ButtonSize::Sm
@@ -1792,7 +1813,6 @@ mod tests {
         click(&mut cx, "browse-search");
         cx.simulate_input("r3 kef");
         cx.simulate_keystrokes("enter");
-        click(&mut cx, "open-full-plot");
         let (page, center) = window
             .update(&mut cx, |app, _, _| {
                 let center = app
@@ -1804,7 +1824,7 @@ mod tests {
                 (app.page, center)
             })
             .expect("read full plot");
-        assert_eq!(page, Page::Plot);
+        assert_eq!(page, Page::Speaker);
         cx.simulate_mouse_move(center, None, Modifiers::default());
         cx.simulate_event(PinchEvent {
             position: center,
@@ -1923,7 +1943,6 @@ mod tests {
         assert!(after.0 < before.0 && after.1 < before.1);
         assert!(((after.1 / after.0) - (before.1 / before.0)).abs() < 1e-7);
 
-        click(&mut cx, "navigation-back");
         click(&mut cx, "navigation-back");
         let (page, query) = window
             .update(&mut cx, |app, _, _| (app.page, app.browse.query.clone()))

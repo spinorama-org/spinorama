@@ -212,6 +212,50 @@ pub(crate) struct Summary<'a> {
 }
 
 impl Summary<'_> {
+    /// Website ranking-table cells: review origins plus, per
+    /// measurement version, -3dB / flatness / scores. The boolean
+    /// marks the default measurement (bold on the website).
+    pub(crate) fn ranking_cells(self, meaningful: bool) -> (Vec<String>, Vec<(bool, [String; 6])>) {
+        let number = |value: Option<f64>| {
+            value.map_or_else(|| "—".to_string(), |value| format!("{value:.1}"))
+        };
+        let score = |value: Option<f64>| {
+            if meaningful {
+                number(value)
+            } else {
+                "—".to_string()
+            }
+        };
+        let mut reviews = Vec::new();
+        let versions = self
+            .speaker
+            .measurements
+            .iter()
+            .map(|(version, measurement)| {
+                if measurement.review.is_some() {
+                    reviews.push(measurement.origin.clone());
+                }
+                let estimates = measurement.estimates.as_ref();
+                let f3 = estimates.and_then(|estimates| estimates.f3);
+                let flat = estimates.and_then(|estimates| estimates.ref_band);
+                let rating = measurement.pref_rating.as_ref();
+                let rating_eq = measurement.pref_rating_eq.as_ref();
+                (
+                    version == &self.speaker.default_measurement,
+                    [
+                        f3.map_or_else(|| "***".to_string(), |v| format!("{v:.0}Hz")),
+                        flat.map_or_else(|| "***".to_string(), |v| format!("±{v:.1}dB")),
+                        score(rating.and_then(|rating| rating.pref_score)),
+                        score(rating.and_then(|rating| rating.pref_score_wsub)),
+                        score(rating_eq.and_then(|rating| rating.pref_score)),
+                        score(rating_eq.and_then(|rating| rating.pref_score_wsub)),
+                    ],
+                )
+            })
+            .collect();
+        (reviews, versions)
+    }
+
     pub(crate) fn measurement_count(self) -> usize {
         self.speaker.measurements.len()
     }

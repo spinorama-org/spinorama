@@ -107,8 +107,8 @@ impl SpinoramaApp {
 
     fn help_topic(&self) -> Option<HelpTopic> {
         let (title, explanation, controls) = match self.page {
-            Page::Plot => return Some(self.speaker_plot_help()),
-            Page::HeadphonePlot => {
+            Page::Speaker => return Some(self.speaker_plot_help()),
+            Page::HeadphoneDetail => {
                 let (title, explanation) = if self
                     .headphone_graph()
                     .is_some_and(|graph| graph.deviation)
@@ -378,9 +378,7 @@ impl SpinoramaApp {
                 if graph.is_none() {
                     self.prefer_published_speaker_graph(cx);
                 }
-                if restored_measurement.map_or(graph.is_some(), |view| view.expanded) {
-                    self.open_full_plot();
-                }
+                let _ = restored_measurement;
                 if let Some(view) = restored_measurement {
                     view.restore_speaker(self);
                 }
@@ -437,11 +435,7 @@ impl SpinoramaApp {
                 };
                 self.open_headphone_graph(graph, full, back, cx);
                 if let Some(view) = restored_measurement {
-                    self.page = if view.expanded {
-                        Page::HeadphonePlot
-                    } else {
-                        Page::HeadphoneDetail
-                    };
+                    self.page = Page::HeadphoneDetail;
                     self.headphones.display = view.display;
                     self.headphones.inspection.restore(view.inspection);
                 }
@@ -658,7 +652,7 @@ impl SpinoramaApp {
     ) -> Option<Stateful<Div>> {
         let catalog = self.catalog.as_ref()?;
         let measurement = self.current_catalog_measurement(catalog)?;
-        let graph = if self.page == Page::Plot {
+        let graph = if self.page == Page::Speaker {
             Some(self.speaker_graph_index()?)
         } else {
             None
@@ -756,7 +750,7 @@ mod tests {
         window
             .update(&mut cx, |app, _, _| {
                 assert_eq!(app.catalog_freshness, CatalogFreshness::Saved);
-                assert_eq!(app.page, Page::Plot);
+                assert_eq!(app.page, Page::Speaker);
                 assert_eq!(app.selected_speaker.as_deref(), Some("A Pair"));
                 assert_eq!(app.selected_version.as_deref(), Some("alt_eq"));
                 assert_eq!(app.picture_measurement(), "On Axis");
@@ -805,11 +799,10 @@ mod tests {
         click(&mut cx, "navigation-back");
         window
             .update(&mut cx, |app, _, _| {
-                assert_eq!(app.page, Page::Plot);
+                assert_eq!(app.page, Page::Speaker);
                 assert_eq!(app.selected_version.as_deref(), Some("alt_eq"));
             })
             .unwrap();
-        click(&mut cx, "navigation-back");
         click(&mut cx, "navigation-back");
         window.update(&mut cx, |app, _, cx| {
             assert_eq!(app.page, Page::Ranking);

@@ -119,7 +119,7 @@ impl SpinoramaApp {
             let max_h = self.content_height * 0.72;
             let w = self.content_width.min(max_h * 1.82);
             (w, w / 1.82)
-        } else if self.page == navigation::Page::Plot {
+        } else if self.page == navigation::Page::Speaker {
             let w = self.content_width;
             (w, (w * 0.62).min(self.content_height * 0.65))
         } else {

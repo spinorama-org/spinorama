@@ -58,7 +58,7 @@ impl SpinoramaApp {
         self.versions = vec![version.into()];
         self.selected_version = Some(version.into());
         self.versions_load_state = LoadState::Loaded;
-        self.page = Page::Plot;
+        self.page = Page::Speaker;
         self.current_section = PlotSection::CEA2034;
         self.online_requests = online;
         let started = Instant::now();
@@ -98,7 +98,7 @@ impl SpinoramaApp {
                     speakers: self.catalog.as_ref()?.names().count(),
                 })
             }
-            (Workload::Speaker, Page::Plot) if !self.cea2034_curves.is_empty() => {
+            (Workload::Speaker, Page::Speaker) if !self.cea2034_curves.is_empty() => {
                 Some(Evidence::Speaker {
                     speaker: self.selected_speaker.clone()?,
                     version: self.selected_version.clone()?,
@@ -117,7 +117,7 @@ impl SpinoramaApp {
                     frequency_hz: self.active_frequency_cursor()?,
                 })
             }
-            (Workload::Contour, Page::Plot) => {
+            (Workload::Contour, Page::Speaker) => {
                 let grid = self.active_contour_data()?;
                 let (frequency_hz, angle_deg) = self.benchmark_contour_position()?;
                 Some(Evidence::Contour {
@@ -194,7 +194,7 @@ impl SpinoramaApp {
                 self.page = if capture.screen == Screen::HeadphoneDetail {
                     Page::HeadphoneDetail
                 } else {
-                    Page::HeadphonePlot
+                    Page::HeadphoneDetail
                 };
             }
             screen => self.install_speaker_capture(screen, saved_picture)?,
@@ -227,7 +227,7 @@ impl SpinoramaApp {
         self.catalog_load = LoadState::Loaded;
         self.speakers_load_state = LoadState::Loaded;
         self.install_catalog_selection(&measurement);
-        self.page = Page::Plot;
+        self.page = Page::Speaker;
         self.current_section = PlotSection::CEA2034;
         match screen {
             Screen::SpeakerDetail | Screen::Cea2034 => {

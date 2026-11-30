@@ -82,7 +82,7 @@ impl SpinoramaApp {
     }
 
     fn compact_plot(&self) -> bool {
-        self.page == Page::Plot
+        self.page == Page::Speaker
             && !self.chart_only
             && self.content_width > self.content_height
             && self.content_height < COMPACT_HEIGHT
@@ -121,7 +121,7 @@ impl SpinoramaApp {
         ds: &DesignSystem,
     ) -> FrequencyPanel {
         let display = self.speaker_display();
-        let compact = self.compact_frequency_plot();
+        let compact = self.compact_plot();
         let gap = if compact {
             ds.spacing.control_gap
         } else {
@@ -136,12 +136,19 @@ impl SpinoramaApp {
             (12.0 * self.font_scale() * 1.25).ceil().max(18.0) + ds.spacing.control_padding_y * 2.0
         });
         let preferred = (width * aspect).min(self.content_height * height_fraction);
-        let height = title_row.map_or(preferred, |title_row| {
-            let legend = legend_row.map_or(0.0, |height| height + gap);
-            let axis = freq_spl_bottom_axis_height(width, self.freq_spl_text_scale(width));
-            let available = self.content_height - title_row - gap - legend - axis;
-            preferred.min(available).max(MIN_FIELD_HEIGHT)
-        });
+        // The bottom axis labels render below the field, so the
+        // field must leave room for them within the content slot.
+        let axis = freq_spl_bottom_axis_height(width, self.freq_spl_text_scale(width));
+        let height = title_row.map_or(
+            preferred
+                .min(self.content_height - axis)
+                .max(MIN_FIELD_HEIGHT),
+            |title_row| {
+                let legend = legend_row.map_or(0.0, |height| height + gap);
+                let available = self.content_height - title_row - gap - legend - axis;
+                preferred.min(available).max(MIN_FIELD_HEIGHT)
+            },
+        );
         FrequencyPanel {
             legend,
             height,

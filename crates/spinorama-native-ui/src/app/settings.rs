@@ -1072,7 +1072,7 @@ mod tests {
         window
             .update(&mut cx, |app, _, _| {
                 assert_eq!(app.language, gpui_ui_kit::i18n::Language::French);
-                assert_eq!(app.tr(crate::strings::Text::Browse), "Parcourir");
+                assert_eq!(app.tr(crate::strings::Text::Speakers), "Enceintes");
             })
             .unwrap();
         let restored = LocalState::open(Some(directory.path()));

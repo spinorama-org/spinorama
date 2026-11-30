@@ -303,7 +303,7 @@ impl SpinoramaApp {
     }
 
     pub(super) fn contour_view(&self) -> Option<ContourView> {
-        if self.page != Page::Plot
+        if self.page != Page::Speaker
             || self.chart_only
             || !self.is_generic_section()
             || self.generic_load_state != LoadState::Loaded
@@ -1429,7 +1429,7 @@ mod tests {
         cx.set_global(gpui_design::DesignSystemState::new());
         let window = cx.add_window(|_, cx| {
             let mut app = SpinoramaApp::new_offline(cx);
-            app.page = Page::Plot;
+            app.page = Page::Speaker;
             app.current_section = crate::types::PlotSection::FrequencyChart;
             app.selected_version = Some("asr".into());
             app.selected_graph_index = GRAPH_CATALOG
@@ -1506,7 +1506,7 @@ mod tests {
                 crate::preferences::LocalState::open(Some(directory.path())),
                 cx,
             );
-            app.page = Page::Plot;
+            app.page = Page::Speaker;
             app.current_section = crate::types::PlotSection::FrequencyChart;
             app.selected_speaker = Some("KEF R3".into());
             app.selected_version = Some("asr".into());
@@ -1671,7 +1671,7 @@ mod tests {
             app.catalog_load = LoadState::Loaded;
             let session = crate::app::session::ActivitySession::decode(&state).unwrap();
             app.restore_activity_session(session, cx);
-            assert_eq!(app.page, Page::Plot);
+            assert_eq!(app.page, Page::Speaker);
             assert_eq!(app.contour_inspection.view, Some(ContourView::Polar));
             assert_eq!(app.contour_inspection.point, Some(polar));
             app

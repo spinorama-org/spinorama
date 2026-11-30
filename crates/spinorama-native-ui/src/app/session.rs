@@ -372,12 +372,12 @@ pub(crate) mod activity {
                         .map(|request| request.measurements[1].speaker.clone()),
                 }),
                 Page::Statistics => View::Statistics(Box::new(self.analysis.session()?)),
-                Page::Speaker | Page::Plot => View::Measurement(Box::new(MeasurementSession {
+                Page::Speaker => View::Measurement(Box::new(MeasurementSession {
                     link: links::speaker_url(
                         &self.selected_published_plot()?,
                         Some(self.speaker_graph_index()?),
                     ),
-                    expanded: self.page == Page::Plot,
+                    expanded: false,
                     inspection: self.frequency_inspection.session(),
                     display: self.view_display,
                     speaker: Some(SpeakerPlotView {
@@ -395,17 +395,15 @@ pub(crate) mod activity {
                         None
                     },
                 })),
-                Page::HeadphoneDetail | Page::HeadphonePlot => {
-                    View::Measurement(Box::new(MeasurementSession {
-                        link: self.headphone_graph()?.url("html"),
-                        expanded: self.page == Page::HeadphonePlot,
-                        inspection: self.headphones.inspection.session(),
-                        display: self.headphones.display,
-                        speaker: None,
-                        catalog_back: CatalogReturn::capture(self, self.headphones.back),
-                        statistics_back: None,
-                    }))
-                }
+                Page::HeadphoneDetail => View::Measurement(Box::new(MeasurementSession {
+                    link: self.headphone_graph()?.url("html"),
+                    expanded: false,
+                    inspection: self.headphones.inspection.session(),
+                    display: self.headphones.display,
+                    speaker: None,
+                    catalog_back: CatalogReturn::capture(self, self.headphones.back),
+                    statistics_back: None,
+                })),
                 Page::OpenLink => match self.links.status.as_ref()? {
                     Status::Pending { session, .. } => match session.clone()? {
                         LinkSession::Compare(compare) => View::Compare(compare),
@@ -508,7 +506,7 @@ mod tests {
                 app.catalog = Some(serde_json::from_str(catalog).unwrap());
                 app.catalog_load = LoadState::Loaded;
                 app.restore_activity_session(ActivitySession::decode(&session).unwrap(), cx);
-                assert_eq!(app.page, Page::Plot);
+                assert_eq!(app.page, Page::Speaker);
                 let (fit, orbit) = if view == ContourView::Surface {
                     (&app.surface_fit, &app.surface_state)
                 } else {
@@ -576,7 +574,7 @@ mod tests {
                 app.catalog = Some(serde_json::from_str(catalog).unwrap());
                 app.catalog_load = LoadState::Loaded;
                 app.advance_website_link(cx);
-                assert_eq!(app.page, Page::Plot);
+                assert_eq!(app.page, Page::Speaker);
                 assert_eq!(app.selected_version.as_deref(), Some("review #2_eq"));
                 assert_eq!(app.speaker_back, Page::RankingMeasurements);
                 assert_eq!(

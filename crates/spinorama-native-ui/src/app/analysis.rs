@@ -8,7 +8,7 @@ use super::text_input::{with_software_keyboard, with_software_keyboard_search};
 use crate::analytics::{
     Aggregate, Chart, Filter, Group, Kind, Marks, Query, Rank, Sample, Scale, View,
 };
-use crate::catalog::{Metric, Summary};
+use crate::catalog::{Metric, Number, Summary};
 use crate::links;
 use crate::preferences::{PlotFamily, PlotOverrides, SavedStatistics};
 use crate::speaker_search::{QUALITIES, SORTS, SpeakerSearch};
@@ -19,9 +19,10 @@ use gpui::{
     UniformListScrollHandle, div, px, uniform_list,
 };
 use gpui_design::DesignExt;
+use gpui_ui_kit::table::{Column, PaginationState, SortDirection, SortState};
 use gpui_ui_kit::theme::ThemeExt;
 use gpui_ui_kit::{Button, ButtonVariant, Input, SelectOption};
-use gpui_ui_kit::{SearchBar, Select};
+use gpui_ui_kit::{SearchBar, Select, Table};
 use std::cell::Cell;
 use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
@@ -696,7 +697,6 @@ impl SpinoramaApp {
         };
         let ranking = &self.analysis.ranking;
         let search = &ranking.search;
-        let design = cx.design();
         let theme = cx.theme();
         let (rows, status, valid) = match search.search(catalog, &ranking.query) {
             Ok(rows) => {
@@ -733,10 +733,7 @@ impl SpinoramaApp {
         );
         let app = cx.entity().downgrade();
         let search_app = app.clone();
-        let rows: Vec<_> = rows
-            .into_iter()
-            .map(|row| RankingRow::new(row, search.sort))
-            .collect();
+        let rows: Vec<_> = rows.into_iter().map(RankingRow::new).collect();
         div()
             .size_full()
             .flex()
@@ -805,111 +802,197 @@ impl SpinoramaApp {
                     .when(valid, |el| el.children(self.ranking_link_button(cx))),
             )
             .when(count > 0, |el| {
-                el.child(
-                    uniform_list("ranking-results", count, move |range, _, _| {
-                        range
-                            .map(|i| {
-                                let row = &rows[i];
+                // Website-style ranking table: one row per speaker,
+                // metric cells stack every measurement version with
+                // the default measurement in bold. Pagination matches
+                // the website scores page (20 per page).
+                const PAGE_SIZE: usize = 20;
+                let total_pages = count.div_ceil(PAGE_SIZE).max(1);
+                let page = ranking.page.clamp(1, total_pages);
+                let offset = (page - 1) * PAGE_SIZE;
+                let page_rows: Vec<_> = rows.into_iter().skip(offset).take(PAGE_SIZE).collect();
+                let entity = cx.entity().downgrade();
+                let open_entity = entity.clone();
+                let versions_entity = entity.clone();
+                let stacked = |lines: Vec<(String, bool)>| {
+                    div()
+                        .flex()
+                        .flex_col()
+                        .children(lines.into_iter().map(|(line, bold)| {
+                            let cell = div().truncate().child(line);
+                            if bold {
+                                cell.font_weight(FontWeight::BOLD)
+                            } else {
+                                cell
+                            }
+                        }))
+                        .into_any_element()
+                };
+                let metric_cell = |column: usize| {
+                    move |row: &RankingRow, _: usize, _: &mut gpui::Window, _: &mut gpui::App| {
+                        stacked(
+                            row.versions
+                                .iter()
+                                .map(|(is_default, cells)| (cells[column].clone(), *is_default))
+                                .collect(),
+                        )
+                    }
+                };
+                let mut table = Table::new("ranking-results", page_rows)
+                    .aria_label("Speaker ranking")
+                    .column(
+                        Column::new("brand", "Brand Model")
+                            .min_width(px(180.0))
+                            .cell_render(move |row: &RankingRow, index, _, _| {
+                                let global = offset + index;
                                 let name = row.name.clone();
-                                let app = app.clone();
-                                let open_default = app.clone();
+                                let open = open_entity.clone();
                                 let versions = (row.measurement_count > 1).then(|| {
                                     let name = row.name.clone();
                                     let label = format!("{} measurements", row.measurement_count);
-                                    let activate =
-                                        move |window: &mut gpui::Window, cx: &mut gpui::App| {
+                                    let entity = versions_entity.clone();
+                                    div()
+                                        .id(("ranking-versions", global))
+                                        .debug_selector(move || {
+                                            format!("ranking-versions-{global}")
+                                        })
+                                        .role(Role::Button)
+                                        .aria_label(format!("{label} for {}", row.name))
+                                        .tab_index(0)
+                                        .flex_none()
+                                        .px_2()
+                                        .rounded_md()
+                                        .border_1()
+                                        .cursor_pointer()
+                                        .text_sm()
+                                        .on_click(move |_, window, cx| {
                                             dismiss_text_input(window, cx);
-                                            let _ = app.update(cx, |app, cx| {
+                                            let _ = entity.update(cx, |app, cx| {
                                                 app.close_analysis_select();
                                                 app.analysis.rank_measurements = Some(name.clone());
                                                 app.page = Page::RankingMeasurements;
                                                 cx.notify();
                                             });
-                                        };
-                                    let click = activate.clone();
-                                    div()
-                                        .id(("ranking-versions", i))
-                                        .debug_selector(move || format!("ranking-versions-{i}"))
-                                        .role(Role::Button)
-                                        .aria_label(format!("{label} for {}", row.name))
-                                        .tab_index(0)
-                                        .flex_none()
-                                        .min_h(px(32.0))
-                                        .flex()
-                                        .items_center()
-                                        .px_2()
-                                        .rounded_md()
-                                        .border_1()
-                                        .border_color(theme.border)
-                                        .text_sm()
-                                        .cursor_pointer()
-                                        .hover(|el| el.bg(theme.surface_hover))
-                                        .focus_visible(|el| el.border_color(theme.focus_ring))
-                                        .on_click(move |_, window, cx| click(window, cx))
-                                        .on_a11y_action(
-                                            AccessibleAction::Click,
-                                            move |_, window, cx| activate(window, cx),
-                                        )
+                                        })
                                         .child(label)
                                 });
                                 div()
-                                    .h(px(88.0))
-                                    .pt_1()
-                                    .border_b_1()
-                                    .border_color(theme.border)
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
                                     .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .gap_2()
-                                            .child(
-                                                div().flex_1().min_w_0().child(
-                                                    Button::new(
-                                                        ElementId::NamedInteger(
-                                                            "rank-speaker".into(),
-                                                            i as u64,
-                                                        ),
-                                                        name.clone(),
-                                                    )
-                                                    .variant(ButtonVariant::Ghost)
-                                                    .full_width(true)
-                                                    .on_click(move |_, cx| {
-                                                        let _ =
-                                                            open_default.update(cx, |app, cx| {
-                                                                app.open_catalog_speaker(&name, cx)
-                                                            });
-                                                    }),
+                                        div().flex_1().min_w_0().child(
+                                            Button::new(
+                                                ElementId::NamedInteger(
+                                                    "rank-speaker".into(),
+                                                    global as u64,
                                                 ),
+                                                row.name.clone(),
                                             )
-                                            .children(versions)
-                                            .child(
-                                                div()
-                                                    .font_weight(FontWeight::BOLD)
-                                                    .child(row.primary.clone()),
+                                            .variant(ButtonVariant::Ghost)
+                                            .full_width(true)
+                                            .on_click(
+                                                move |_, cx| {
+                                                    let _ = open.update(cx, |app, cx| {
+                                                        app.open_catalog_speaker(&name, cx);
+                                                    });
+                                                },
                                             ),
+                                        ),
                                     )
-                                    .child(
-                                        div()
-                                            .text_sm()
-                                            .truncate()
-                                            .px(px(design.spacing.control_padding_x))
-                                            .text_color(theme.text_secondary)
-                                            .child(row.scores.clone()),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_sm()
-                                            .truncate()
-                                            .px(px(design.spacing.control_padding_x))
-                                            .text_color(theme.text_secondary)
-                                            .child(row.measurement.clone()),
-                                    )
-                            })
-                            .collect()
+                                    .children(versions)
+                                    .into_any_element()
+                            }),
+                    )
+                    .column(
+                        Column::new("price", "USD")
+                            .width(px(64.0))
+                            .cell_render(|row: &RankingRow, _, _, _| row.price.clone()),
+                    )
+                    .column(
+                        Column::new("reviews", "Reviews")
+                            .width(px(150.0))
+                            .cell_render(move |row: &RankingRow, _, _, _| {
+                                stacked(
+                                    row.reviews
+                                        .iter()
+                                        .map(|review| (review.clone(), false))
+                                        .collect(),
+                                )
+                            }),
+                    )
+                    .column(
+                        Column::new("f3", "-3dB")
+                            .width(px(64.0))
+                            .cell_render(metric_cell(0)),
+                    )
+                    .column(
+                        Column::new("flatness", "Flat.")
+                            .width(px(76.0))
+                            .cell_render(metric_cell(1)),
+                    )
+                    .column(
+                        Column::new("tone", "Tone")
+                            .width(px(56.0))
+                            .cell_render(metric_cell(2)),
+                    )
+                    .column(
+                        Column::new("sub", "w/sub")
+                            .width(px(60.0))
+                            .cell_render(metric_cell(3)),
+                    )
+                    .column(
+                        Column::new("eq", "w/eq")
+                            .width(px(56.0))
+                            .cell_render(metric_cell(4)),
+                    )
+                    .column(
+                        Column::new("both", "w/both")
+                            .width(px(64.0))
+                            .cell_render(metric_cell(5)),
+                    )
+                    .pagination(PaginationState {
+                        current_page: page - 1,
+                        page_size: PAGE_SIZE,
+                        total_items: count,
                     })
-                    .track_scroll(&ranking.scroll)
-                    .flex_1()
-                    .min_h_0(),
+                    .on_page_change(cx.listener(|app, next: &usize, _window, cx| {
+                        app.analysis.ranking.page = next + 1;
+                        cx.notify();
+                    }))
+                    .on_sort(cx.listener(|app, state: &SortState, _window, cx| {
+                        if let Some(sort) = ranking_column_sort(state.column_id.as_ref()) {
+                            let ranking = &mut app.analysis.ranking;
+                            ranking.search.sort = sort;
+                            ranking.search.reverse = match sort {
+                                Rank::Name => state.direction == SortDirection::Descending,
+                                _ => state.direction == SortDirection::Ascending,
+                            };
+                            ranking.reset_scroll();
+                            cx.notify();
+                        }
+                    }));
+                if let Some(column) = ranking_sort_column(search.sort) {
+                    let direction = match (search.sort, search.reverse) {
+                        (Rank::Name, false) | (_, true) => SortDirection::Ascending,
+                        _ => SortDirection::Descending,
+                    };
+                    table = table.sort(SortState {
+                        column_id: column.into(),
+                        direction,
+                    });
+                }
+                el.child(
+                    div()
+                        .id("ranking-table-area")
+                        .debug_selector(|| "ranking-table".into())
+                        .flex_1()
+                        .min_h_0()
+                        .border_1()
+                        .border_color(theme.border)
+                        .rounded_md()
+                        .overflow_hidden()
+                        .child(table),
                 )
             })
     }
@@ -2301,11 +2384,15 @@ fn statistics_values(chart: &Chart, sample: &Sample) -> [String; 2] {
         .map(|(axis, coordinate)| statistics_reading(axis.label, axis.scale.value(coordinate)))
 }
 
+/// One speaker in the ranking table, mirroring the website scores
+/// table: metric cells stack every measurement version, with the
+/// default measurement's scores in bold.
 struct RankingRow {
     name: String,
-    primary: String,
-    scores: String,
-    measurement: String,
+    price: String,
+    reviews: Vec<String>,
+    /// Per-version cells: -3dB, flatness, tone, w/sub, w/eq, w/both.
+    versions: Vec<(bool, [String; 6])>,
     measurement_count: usize,
 }
 
@@ -2314,44 +2401,49 @@ fn ranking_number(value: Option<f64>) -> String {
 }
 
 impl RankingRow {
-    fn new(row: Summary<'_>, sort: Rank) -> Self {
-        let score = |metric| {
-            if row.score_is_meaningful() {
-                row.value(metric)
-            } else {
-                None
-            }
-        };
-        let number = ranking_number;
+    fn new(row: Summary<'_>) -> Self {
+        let meaningful = row.score_is_meaningful();
         let price = row
             .value(Metric::Price)
-            .map_or_else(|| "—".into(), |p| format!("${p:.0}"));
-        let primary = match sort {
-            Rank::Name | Rank::Recent => number(score(Metric::Score)),
-            Rank::Metric(Metric::Price) => price.clone(),
-            Rank::Metric(m) if Metric::SCORES.contains(&m) => number(score(m)),
-            Rank::Metric(m) => number(row.value(m)),
-        };
-        let scores = format!(
-            "Score {} · Sub {} · EQ {} · Both {}",
-            number(score(Metric::Score)),
-            number(score(Metric::ScoreSub)),
-            number(score(Metric::ScoreEq)),
-            number(score(Metric::ScoreEqSub)),
-        );
-        let measurement = format!(
-            "{price} each · F3 {} Hz · Flatness {} dB",
-            number(row.value(Metric::F3)),
-            number(row.value(Metric::Flatness))
-        );
+            .map_or_else(|| "?".into(), |p| format!("{p:.0}"));
+        let (reviews, versions) = row.ranking_cells(meaningful);
         Self {
             name: row.name.to_owned(),
-            primary,
-            scores,
-            measurement,
+            price,
+            reviews,
+            versions,
             measurement_count: row.measurement_count(),
         }
     }
+}
+
+/// Metric column ids of the ranking table, in website order.
+fn ranking_sort_column(sort: Rank) -> Option<&'static str> {
+    Some(match sort {
+        Rank::Name => "brand",
+        Rank::Metric(Metric::Price) => "price",
+        Rank::Metric(Metric::F3) => "f3",
+        Rank::Metric(Metric::Flatness) => "flatness",
+        Rank::Metric(Metric::Score) => "tone",
+        Rank::Metric(Metric::ScoreSub) => "sub",
+        Rank::Metric(Metric::ScoreEq) => "eq",
+        Rank::Metric(Metric::ScoreEqSub) => "both",
+        _ => return None,
+    })
+}
+
+fn ranking_column_sort(column_id: &str) -> Option<Rank> {
+    Some(match column_id {
+        "brand" => Rank::Name,
+        "price" => Rank::Metric(Metric::Price),
+        "f3" => Rank::Metric(Metric::F3),
+        "flatness" => Rank::Metric(Metric::Flatness),
+        "tone" => Rank::Metric(Metric::Score),
+        "sub" => Rank::Metric(Metric::ScoreSub),
+        "eq" => Rank::Metric(Metric::ScoreEq),
+        "both" => Rank::Metric(Metric::ScoreEqSub),
+        _ => return None,
+    })
 }
 
 #[cfg(test)]
@@ -2483,12 +2575,8 @@ mod tests {
         cx.simulate_input("A Pair");
         cx.run_until_parked();
         let first = cx.debug_bounds("ranking-versions-0").unwrap();
-        cx.simulate_event(gpui::ScrollWheelEvent {
-            position: first.center(),
-            delta: gpui::ScrollDelta::Pixels(point(px(0.0), px(-616.0))),
-            ..Default::default()
-        });
-        cx.run_until_parked();
+        // The ranking table paginates like the website, so row 8 is
+        // on the first page without scrolling.
         let scrolled = cx.debug_bounds("ranking-versions-8").unwrap();
         assert!(scrolled.top() > first.top() && scrolled.bottom() < px(844.0));
         click(&mut cx, "ranking-versions-8");
