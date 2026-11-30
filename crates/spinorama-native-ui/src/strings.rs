@@ -73,6 +73,8 @@ pub(crate) enum Text {
     ScoreDistribution,
     ScoreWithSub,
     Smoothness,
+    OfflinePacks,
+    DownloadOfflinePack,
 }
 
 impl Text {
@@ -149,6 +151,8 @@ impl Text {
             Self::ScoreDistribution => "Score distribution",
             Self::ScoreWithSub => "Score w/ sub",
             Self::Smoothness => "Smoothness",
+            Self::OfflinePacks => "Offline packs",
+            Self::DownloadOfflinePack => "Download offline pack",
         }
     }
 
@@ -214,6 +218,8 @@ impl Text {
             Self::ScoreDistribution => "Distribution des scores",
             Self::ScoreWithSub => "Score avec caisson",
             Self::Smoothness => "Régularité",
+            Self::OfflinePacks => "Packs hors ligne",
+            Self::DownloadOfflinePack => "Télécharger le pack hors ligne",
         }
     }
 
@@ -279,6 +285,8 @@ impl Text {
             Self::ScoreDistribution => "Score-Verteilung",
             Self::ScoreWithSub => "Score mit Sub",
             Self::Smoothness => "Glätte",
+            Self::OfflinePacks => "Offline-Pakete",
+            Self::DownloadOfflinePack => "Offline-Paket herunterladen",
         }
     }
 
@@ -344,6 +352,8 @@ impl Text {
             Self::ScoreDistribution => "Distribución de puntuaciones",
             Self::ScoreWithSub => "Puntuación con sub",
             Self::Smoothness => "Suavidad",
+            Self::OfflinePacks => "Paquetes sin conexión",
+            Self::DownloadOfflinePack => "Descargar paquete sin conexión",
         }
     }
 
@@ -409,6 +419,8 @@ impl Text {
             Self::ScoreDistribution => "スコア分布",
             Self::ScoreWithSub => "サブ付きスコア",
             Self::Smoothness => "滑らかさ",
+            Self::OfflinePacks => "オフラインパック",
+            Self::DownloadOfflinePack => "オフラインパックをダウンロード",
         }
     }
 }
@@ -481,6 +493,8 @@ mod tests {
             Text::ScoreDistribution,
             Text::ScoreWithSub,
             Text::Smoothness,
+            Text::OfflinePacks,
+            Text::DownloadOfflinePack,
         ];
         for text in all {
             for language in Language::all() {

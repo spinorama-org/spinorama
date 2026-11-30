@@ -334,6 +334,12 @@ pub(crate) struct Preferences {
     /// Frequency-response curves imported from user files.
     #[serde(default)]
     pub(crate) imported_measurements: Vec<ImportedMeasurement>,
+    /// Brands included in the offline pack.
+    #[serde(default)]
+    pub(crate) followed_brands: Vec<String>,
+    /// Speaker names present at the last pack sync (delta baseline).
+    #[serde(default)]
+    pub(crate) seen_speakers: Vec<String>,
 }
 
 /// One imported user measurement, downsampled for storage.
@@ -390,6 +396,8 @@ impl Default for Preferences {
             language: None,
             generated_eq: Vec::new(),
             imported_measurements: Vec::new(),
+            followed_brands: Vec::new(),
+            seen_speakers: Vec::new(),
         }
     }
 }

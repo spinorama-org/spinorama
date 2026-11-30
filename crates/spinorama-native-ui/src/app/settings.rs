@@ -19,6 +19,8 @@ pub(super) struct Settings {
     family: Option<PlotFamily>,
     preview_family: Option<PlotFamily>,
     appearance_observer: Option<Subscription>,
+    pack_downloading: bool,
+    pack_status: Option<String>,
 }
 
 impl SpinoramaApp {
@@ -116,6 +118,189 @@ impl SpinoramaApp {
             }
             Err(error) => error,
         });
+    }
+
+    /// Speakers in followed brands not seen at the last pack sync.
+    fn new_followed_speakers(&self) -> Vec<String> {
+        let values = self.local_state.values();
+        if values.followed_brands.is_empty() {
+            return Vec::new();
+        }
+        let seen: std::collections::HashSet<&str> =
+            values.seen_speakers.iter().map(String::as_str).collect();
+        self.catalog
+            .iter()
+            .flat_map(|catalog| catalog.summaries())
+            .filter(|summary| {
+                values.followed_brands.iter().any(|b| b == summary.brand)
+                    && !seen.contains(summary.name)
+            })
+            .map(|summary| summary.name.to_owned())
+            .collect()
+    }
+
+    fn render_offline_packs(&mut self, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+        let theme = cx.theme();
+        let values = self.local_state.values();
+        let followed = &values.followed_brands;
+        let new_count = self.new_followed_speakers().len();
+        let brands: Vec<String> = {
+            let mut brands: Vec<String> = self
+                .catalog
+                .iter()
+                .flat_map(|catalog| catalog.summaries().map(|s| s.brand.to_owned()))
+                .collect();
+            brands.sort();
+            brands.dedup();
+            brands
+        };
+        div()
+            .id("settings-offline-packs")
+            .debug_selector(|| "settings-offline-packs".into())
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                div()
+                    .text_size(px(cx.design().typography.large_size))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(theme.text_primary)
+                    .child(self.tr(crate::strings::Text::OfflinePacks)),
+            )
+            .when(!brands.is_empty(), |el| {
+                el.child(div().flex().flex_wrap().gap_2().children(
+                    brands.into_iter().enumerate().map(|(index, brand)| {
+                        let checked = followed.contains(&brand);
+                        let toggle_brand = brand.clone();
+                        Self::plot_toggle(
+                            format!("follow-brand-{index}"),
+                            brand,
+                            checked,
+                            cx,
+                            move |app, value, _cx| {
+                                let _ = app.local_state.update(|preferences| {
+                                    if value {
+                                        if !preferences.followed_brands.contains(&toggle_brand) {
+                                            preferences.followed_brands.push(toggle_brand.clone());
+                                        }
+                                    } else {
+                                        preferences.followed_brands.retain(|b| b != &toggle_brand);
+                                    }
+                                    Ok(())
+                                });
+                            },
+                        )
+                    }),
+                ))
+            })
+            .when(new_count > 0, |el| {
+                el.child(
+                    div()
+                        .id("pack-new-count")
+                        .debug_selector(|| "pack-new-count".into())
+                        .text_sm()
+                        .child(format!("{new_count} new measurements in followed brands")),
+                )
+            })
+            .child(
+                div()
+                    .id("settings-download-pack-area")
+                    .debug_selector(|| "settings-download-pack".into())
+                    .child(
+                        Button::new(
+                            "settings-download-pack-button",
+                            if self.settings.pack_downloading {
+                                "Downloading…"
+                            } else {
+                                self.tr(crate::strings::Text::DownloadOfflinePack)
+                            },
+                        )
+                        .on_click_event(cx.listener(
+                            |app, _, window, cx| {
+                                app.download_offline_pack(window, cx);
+                            },
+                        )),
+                    ),
+            )
+            .when_some(self.settings.pack_status.clone(), |el, status| {
+                el.child(
+                    div()
+                        .id("pack-status")
+                        .debug_selector(|| "pack-status".into())
+                        .text_sm()
+                        .text_color(theme.text_secondary)
+                        .child(status),
+                )
+            })
+    }
+
+    /// Warms the picture cache for every speaker of followed
+    /// brands. Already-cached pictures are served from disk, so
+    /// re-running only fetches what changed (delta sync).
+    fn download_offline_pack(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings.pack_downloading {
+            return;
+        }
+        let followed = self.local_state.values().followed_brands.clone();
+        if followed.is_empty() {
+            self.settings.pack_status = Some("Follow a brand first.".into());
+            cx.notify();
+            return;
+        }
+        let names: Vec<String> = self
+            .catalog
+            .iter()
+            .flat_map(|catalog| catalog.summaries())
+            .filter(|summary| followed.iter().any(|brand| brand == summary.brand))
+            .map(|summary| summary.name.to_owned())
+            .collect();
+        let assets = self.public_assets();
+        self.settings.pack_downloading = true;
+        self.settings.pack_status = Some(format!("Downloading {} speakers…", names.len()));
+        cx.notify();
+        cx.spawn_in(window, async move |app, cx| {
+            let total = names.len();
+            let (mut downloaded, mut cached, mut failed) = (0usize, 0usize, 0usize);
+            let mut fetched_names: Vec<String> = Vec::new();
+            for (index, name) in names.into_iter().enumerate() {
+                let url = super::navigation::speaker_picture_url(&name);
+                match assets.picture(url).await {
+                    Ok(picture) => {
+                        if picture.saved {
+                            cached += 1;
+                        } else {
+                            downloaded += 1;
+                        }
+                        fetched_names.push(name);
+                    }
+                    Err(_) => failed += 1,
+                }
+                if (index + 1) % 10 == 0 || index + 1 == total {
+                    let status =
+                        format!("Downloading {} of {total} speakers…", index + 1);
+                    let _ = app.update(cx, |app, cx| {
+                        app.settings.pack_status = Some(status);
+                        cx.notify();
+                    });
+                }
+            }
+            let _ = app.update(cx, |app, cx| {
+                app.settings.pack_downloading = false;
+                let _ = app.local_state.update(|preferences| {
+                    for name in &fetched_names {
+                        if !preferences.seen_speakers.contains(name) {
+                            preferences.seen_speakers.push(name.clone());
+                        }
+                    }
+                    Ok(())
+                });
+                app.settings.pack_status = Some(format!(
+                    "Pack up to date: {downloaded} downloaded, {cached} already offline, {failed} failed."
+                ));
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub(super) fn render_settings(&mut self, cx: &mut Context<Self>) -> Div {
@@ -265,6 +450,7 @@ impl SpinoramaApp {
                         ),
                     ),
             )
+            .child(self.render_offline_packs(cx))
             .when(!self.local_state.values().pinned_graphs.is_empty(), |el| {
                 let pins = self
                     .local_state
@@ -1094,6 +1280,37 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn offline_pack_follows_brands_and_reports_new_speakers(cx: &mut TestAppContext) {
+        cx.set_global(gpui_ui_kit::theme::ThemeState::new());
+        cx.set_global(gpui_design::DesignSystemState::new());
+        let directory = tempfile::tempdir().unwrap();
+        let window = cx.add_window(|_, cx| {
+            let mut app =
+                SpinoramaApp::with_local_state(LocalState::open(Some(directory.path())), cx);
+            app.page = Page::Settings;
+            app.catalog = Some(serde_json::from_str(crate::analytics::FIXTURE).unwrap());
+            app.catalog_load = crate::types::LoadState::Loaded;
+            app
+        });
+        cx.simulate_window_resize(window.into(), size(px(900.0), px(1000.0)));
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("settings-offline-packs").is_some());
+        // Follow brand "A" (fixture speakers are "A Pair" etc.).
+        let at = cx
+            .debug_bounds("follow-brand-0")
+            .expect("brand toggle")
+            .center();
+        cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("pack-new-count").is_some());
+        assert!(cx.debug_bounds("settings-download-pack").is_some());
+        let restored = LocalState::open(Some(directory.path()));
+        assert!(!restored.values().followed_brands.is_empty());
+    }
+
+    #[gpui::test]
     async fn named_plot_preset_restores_family_defaults_after_restart(cx: &mut TestAppContext) {
         cx.set_global(ThemeState::with_variant(ThemeVariant::Dark));
         cx.set_global(gpui_design::DesignSystemState::new());
@@ -1177,6 +1394,12 @@ mod tests {
         let mut cx = VisualTestContext::from_window(window.into(), cx);
         cx.run_until_parked();
         assert!(cx.debug_bounds("settings-preview-phase").is_some());
+        cx.simulate_event(gpui::ScrollWheelEvent {
+            position: gpui::point(px(195.0), px(422.0)),
+            delta: gpui::ScrollDelta::Lines(gpui::Point::new(0.0, -12.0)),
+            ..Default::default()
+        });
+        cx.run_until_parked();
         for selector in ["Wrap phase", "Remove estimated delay", "Phase"] {
             let position = cx.debug_bounds(selector).expect(selector).center();
             cx.simulate_mouse_down(position, MouseButton::Left, Modifiers::default());
