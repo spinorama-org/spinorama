@@ -68,6 +68,7 @@ mod render_sphere;
 mod autoeq_generate;
 mod analysis;
 mod catalogs;
+mod collection;
 mod compare;
 mod compare_values;
 mod contour_views;

@@ -75,6 +75,7 @@ pub(crate) enum Text {
     Smoothness,
     OfflinePacks,
     DownloadOfflinePack,
+    MyCollection,
 }
 
 impl Text {
@@ -153,6 +154,7 @@ impl Text {
             Self::Smoothness => "Smoothness",
             Self::OfflinePacks => "Offline packs",
             Self::DownloadOfflinePack => "Download offline pack",
+            Self::MyCollection => "My collection",
         }
     }
 
@@ -220,6 +222,7 @@ impl Text {
             Self::Smoothness => "Régularité",
             Self::OfflinePacks => "Packs hors ligne",
             Self::DownloadOfflinePack => "Télécharger le pack hors ligne",
+            Self::MyCollection => "Ma collection",
         }
     }
 
@@ -287,6 +290,7 @@ impl Text {
             Self::Smoothness => "Glätte",
             Self::OfflinePacks => "Offline-Pakete",
             Self::DownloadOfflinePack => "Offline-Paket herunterladen",
+            Self::MyCollection => "Meine Sammlung",
         }
     }
 
@@ -354,6 +358,7 @@ impl Text {
             Self::Smoothness => "Suavidad",
             Self::OfflinePacks => "Paquetes sin conexión",
             Self::DownloadOfflinePack => "Descargar paquete sin conexión",
+            Self::MyCollection => "Mi colección",
         }
     }
 
@@ -421,6 +426,7 @@ impl Text {
             Self::Smoothness => "滑らかさ",
             Self::OfflinePacks => "オフラインパック",
             Self::DownloadOfflinePack => "オフラインパックをダウンロード",
+            Self::MyCollection => "マイコレクション",
         }
     }
 }
@@ -495,6 +501,7 @@ mod tests {
             Text::Smoothness,
             Text::OfflinePacks,
             Text::DownloadOfflinePack,
+            Text::MyCollection,
         ];
         for text in all {
             for language in Language::all() {

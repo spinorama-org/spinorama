@@ -403,7 +403,7 @@ impl SpinoramaApp {
         }
     }
 
-    fn open_headphone(&mut self, name: String, cx: &mut Context<Self>) {
+    pub(super) fn open_headphone(&mut self, name: String, cx: &mut Context<Self>) {
         let Some(record) = self
             .headphones
             .catalog
@@ -1640,11 +1640,19 @@ impl SpinoramaApp {
                 },
             )
         });
+        let collection = self.render_collection_buttons(
+            "headphone",
+            selection.name.clone(),
+            headphone.price(),
+            cx,
+        );
         let graph_controls =
             div()
                 .flex()
+                .flex_wrap()
                 .items_center()
                 .gap_2()
+                .child(collection)
                 .child(picker)
                 .children(pin_button)
                 .when(self.has_curve_data(), |el| {

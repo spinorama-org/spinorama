@@ -340,6 +340,9 @@ pub(crate) struct Preferences {
     /// Speaker names present at the last pack sync (delta baseline).
     #[serde(default)]
     pub(crate) seen_speakers: Vec<String>,
+    /// Owned / wishlisted products with the price when added.
+    #[serde(default)]
+    pub(crate) collection: Vec<CollectionEntry>,
 }
 
 /// One imported user measurement, downsampled for storage.
@@ -347,6 +350,15 @@ pub(crate) struct Preferences {
 pub(crate) struct ImportedMeasurement {
     pub(crate) name: String,
     pub(crate) points: Vec<(f64, f64)>,
+}
+
+/// One collected product (owned or wishlisted).
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub(crate) struct CollectionEntry {
+    pub(crate) kind: String,
+    pub(crate) name: String,
+    pub(crate) owned: bool,
+    pub(crate) price_at_add: Option<f64>,
 }
 
 /// One locally generated EQ preset, merged into the library at load.
@@ -398,6 +410,7 @@ impl Default for Preferences {
             imported_measurements: Vec::new(),
             followed_brands: Vec::new(),
             seen_speakers: Vec::new(),
+            collection: Vec::new(),
         }
     }
 }

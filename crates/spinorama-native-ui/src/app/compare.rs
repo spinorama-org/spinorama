@@ -364,6 +364,14 @@ impl SpinoramaApp {
                 )
                 .on_click_event(cx.listener(|app, _, _, cx| app.open_explore(Page::Similar, cx))),
             )
+            .when_some(self.selected_speaker.clone(), |el, name| {
+                let price = self
+                    .catalog
+                    .as_ref()
+                    .and_then(|catalog| catalog.summaries().find(|summary| summary.name == name))
+                    .and_then(|summary| summary.value(crate::catalog::Metric::Price));
+                el.child(self.render_collection_buttons("speaker", name, price, cx))
+            })
             .when(self.selected_speaker.is_some(), |el| {
                 el.child(
                     Button::new(

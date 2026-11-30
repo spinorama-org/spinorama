@@ -594,7 +594,8 @@ impl SpinoramaApp {
                         ]
                         .map(|item| self.navigation_item(item, ButtonVariant::Secondary, true, cx)),
                     )
-                    .child(self.render_local_measurements_section(cx)),
+                    .child(self.render_local_measurements_section(cx))
+                    .child(self.render_collection_section(cx)),
             )
     }
 
