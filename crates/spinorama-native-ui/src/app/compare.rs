@@ -376,6 +376,20 @@ impl SpinoramaApp {
                 )
             })
             .when(self.has_curve_data(), |el| {
+                #[cfg(not(target_family = "wasm"))]
+                let el = el.child(
+                    Button::new(
+                        "generate-eq",
+                        if self.eq.generating {
+                            "Generating EQ…"
+                        } else {
+                            "Generate EQ"
+                        },
+                    )
+                    .on_click_event(cx.listener(|app, _, window, cx| {
+                        app.generate_eq_on_device(window, cx);
+                    })),
+                );
                 let status = self.data_export_status.clone();
                 el.child(
                     div()

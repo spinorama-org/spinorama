@@ -92,13 +92,6 @@ pub(crate) fn export_text(
     }
 }
 
-#[cfg(any(
-    target_os = "android",
-    target_os = "ios",
-    target_os = "macos",
-    target_os = "windows",
-    target_os = "linux"
-))]
 fn filename(url: &str) -> String {
     url.rsplit_once('/')
         .and_then(|(_, last)| urlencoding::decode(last).ok())

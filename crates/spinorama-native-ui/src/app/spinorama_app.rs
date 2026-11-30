@@ -526,7 +526,11 @@ impl SpinoramaApp {
             compare: Compare::new(cx),
             similar: Similar::default(),
             analysis: Analysis::default(),
-            eq: Equalizer::default(),
+            eq: {
+                let mut eq = Equalizer::default();
+                eq.generated = local_state.values().generated_eq.clone();
+                eq
+            },
             headphones: Headphones::new(cx),
             local_state,
             settings: Settings::default(),

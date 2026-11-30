@@ -67,6 +67,8 @@ webpki-root-certs = "1"
 gpui-ios.workspace = true
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
+autoeq-workflow.workspace = true
+ndarray.workspace = true
 tokio = { workspace = true, features = ["sync"] }
 keyring.workspace = true
 reqwest = { workspace = true, features = ["rustls", "gzip"] }

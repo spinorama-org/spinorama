@@ -64,6 +64,8 @@ include!("render_options_bar.rs");
 include!("render_polar.rs");
 mod render_sphere;
 
+#[cfg(not(target_family = "wasm"))]
+mod autoeq_generate;
 mod analysis;
 mod catalogs;
 mod compare;

@@ -267,7 +267,7 @@ pub(super) struct Headphones {
     pub(super) freshness: CatalogFreshness,
     pub(super) browse: HeadphoneSearch,
     pub(super) ranking: HeadphoneSearch,
-    selection: Selection,
+    pub(super) selection: Selection,
     pub(super) plot: Plot,
     pub(super) inspection: FrequencyInspection,
     pub(super) hidden_traces: HashSet<String>,
@@ -473,7 +473,7 @@ impl SpinoramaApp {
         self.load_headphone_plot(cx);
     }
 
-    fn headphone_measurement(&self) -> Option<&HeadphoneMeasurement> {
+    pub(super) fn headphone_measurement(&self) -> Option<&HeadphoneMeasurement> {
         let selection = &self.headphones.selection;
         let record = self.headphones.catalog.as_ref()?.0.get(&selection.name)?;
         record.measurements.get(&selection.version)

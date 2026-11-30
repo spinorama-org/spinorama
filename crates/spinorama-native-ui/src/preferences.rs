@@ -328,6 +328,18 @@ pub(crate) struct Preferences {
     /// ISO language code for the shell strings.
     #[serde(default)]
     pub(crate) language: Option<String>,
+    /// EQ presets generated on this device.
+    #[serde(default)]
+    pub(crate) generated_eq: Vec<GeneratedEq>,
+}
+
+/// One locally generated EQ preset, merged into the library at load.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub(crate) struct GeneratedEq {
+    pub(crate) kind: String,
+    pub(crate) product: String,
+    pub(crate) key: String,
+    pub(crate) preset: crate::eq::Preset,
 }
 
 impl Preferences {
@@ -366,6 +378,7 @@ impl Default for Preferences {
             units: Units::Metric,
             theme: None,
             language: None,
+            generated_eq: Vec::new(),
         }
     }
 }

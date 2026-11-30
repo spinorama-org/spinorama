@@ -54,6 +54,9 @@ pub(super) struct Equalizer {
     preset: Option<String>,
     show_preview: bool,
     show_comparison: bool,
+    pub(super) generating: bool,
+    pub(super) generation_status: Option<String>,
+    pub(super) generated: Vec<crate::preferences::GeneratedEq>,
     file_revision: u64,
     file_action: Option<FileAction>,
     file_status: Option<String>,
@@ -83,6 +86,19 @@ impl Equalizer {
         for load in self.loads.values_mut() {
             if let LibraryLoad::Loaded { freshness, .. } = load {
                 *freshness = CatalogFreshness::Current;
+            }
+        }
+    }
+
+    /// Re-applies locally generated presets on top of a freshly
+    /// loaded published library.
+    pub(super) fn merge_generated(&mut self, kind: EqKind) {
+        let Some(LibraryLoad::Loaded { library, .. }) = self.loads.get_mut(&kind) else {
+            return;
+        };
+        for entry in &self.generated {
+            if entry.kind == kind.key() {
+                library.insert_preset(&entry.product, &entry.key, entry.preset.clone());
             }
         }
     }
@@ -122,6 +138,7 @@ impl Equalizer {
             Err(_) => return,
         };
         self.loads.insert(kind, state);
+        self.merge_generated(kind);
     }
 
     pub(super) fn has_preset(&self, kind: EqKind, product: &str, key: &str) -> Option<bool> {

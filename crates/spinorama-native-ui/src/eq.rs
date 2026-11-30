@@ -1,4 +1,4 @@
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
@@ -16,6 +16,13 @@ impl EqKind {
         }
     }
 
+    pub(crate) fn key(self) -> &'static str {
+        match self {
+            Self::Speaker => "speaker",
+            Self::Headphone => "headphone",
+        }
+    }
+
     pub(crate) fn path(self) -> &'static str {
         match self {
             Self::Speaker => "eqs.html",
@@ -28,7 +35,7 @@ impl EqKind {
 #[serde(transparent)]
 pub(crate) struct EqLibrary(BTreeMap<String, ProductPresets>);
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize, Serialize)]
 pub(crate) struct ProductPresets {
     #[serde(default)]
     brand: String,
@@ -38,18 +45,18 @@ pub(crate) struct ProductPresets {
     eqs: Option<BTreeMap<String, Preset>>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub(crate) struct Preset {
     pub(crate) display_name: String,
-    filename: String,
+    pub(crate) filename: String,
     pub(crate) preamp_gain: f64,
     pub(crate) peq: Vec<Filter>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub(crate) struct Filter {
     #[serde(rename = "type")]
-    kind: u8,
+    pub(crate) kind: u8,
     pub(crate) freq: f64,
     #[serde(rename = "dbGain")]
     pub(crate) gain: f64,
@@ -112,6 +119,18 @@ impl EqLibrary {
             names.reverse();
         }
         names
+    }
+}
+
+impl EqLibrary {
+    /// Inserts (or replaces) one locally generated preset.
+    pub(crate) fn insert_preset(&mut self, product: &str, key: &str, preset: Preset) {
+        self.0
+            .entry(product.to_owned())
+            .or_default()
+            .eqs
+            .get_or_insert_with(Default::default)
+            .insert(key.to_owned(), preset);
     }
 }
 
