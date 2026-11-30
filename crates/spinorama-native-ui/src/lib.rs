@@ -25,6 +25,7 @@ mod eq_export;
 mod headless;
 mod headphones;
 mod links;
+mod measurement_import;
 #[cfg(target_os = "macos")]
 mod macos_urls;
 #[cfg(not(target_family = "wasm"))]

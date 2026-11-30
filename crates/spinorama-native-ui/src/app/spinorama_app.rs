@@ -212,6 +212,8 @@ pub struct SpinoramaApp {
     /// One-shot back target: a graph opened from the gallery returns there.
     pub(super) gallery_return: bool,
     pub(super) data_export_status: Option<String>,
+    pub(super) local_measurement_index: Option<usize>,
+    pub(super) import_status: Option<String>,
     /// Shell language (miniapp i18n), persisted in preferences.
     pub(super) language: gpui_ui_kit::i18n::Language,
     pub(super) links: Links,
@@ -512,6 +514,8 @@ impl SpinoramaApp {
             capture_protected: false,
             gallery_return: false,
             data_export_status: None,
+            local_measurement_index: None,
+            import_status: None,
             language: local_state
                 .values()
                 .language
@@ -2676,6 +2680,7 @@ impl Render for SpinoramaApp {
                 | Page::HeadphoneRanking
                 | Page::HeadphoneFilters(_)
                 | Page::HeadphoneDetail
+                | Page::LocalMeasurement
                 | Page::Settings
                 | Page::Help
                 | Page::OpenLink
@@ -2688,6 +2693,7 @@ impl Render for SpinoramaApp {
                 Page::SpeakerFilters(list) => self.render_speaker_filters(list, cx),
                 Page::SpeakerInfo => self.render_speaker_info(cx),
                 Page::GraphGallery => self.render_gallery(cx),
+                Page::LocalMeasurement => self.render_local_measurement(cx),
                 Page::Explore => self.render_explore_menu(cx),
                 Page::Settings => self.render_settings(cx),
                 Page::Help => self.render_help(cx),

@@ -117,6 +117,7 @@ pub(super) enum Page {
     Settings,
     Help,
     OpenLink,
+    LocalMeasurement,
 }
 
 #[derive(Clone, Copy)]
@@ -504,6 +505,66 @@ impl SpinoramaApp {
             .child(self.tr(item.text))
     }
 
+    fn render_local_measurements_section(&mut self, cx: &mut Context<Self>) -> Div {
+        let theme = cx.theme();
+        let imports = self.local_state.values().imported_measurements.clone();
+        let status = self.import_status.clone();
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(theme.text_secondary)
+                            .child("Local measurements"),
+                    )
+                    .child(
+                        Button::new("import-measurement", "Import measurement…").on_click_event(
+                            cx.listener(|app, _, _, cx| {
+                                app.import_measurement(cx);
+                            }),
+                        ),
+                    ),
+            )
+            .when_some(status, |el, status| {
+                el.child(
+                    div()
+                        .text_sm()
+                        .text_color(theme.text_secondary)
+                        .child(status),
+                )
+            })
+            .children(imports.into_iter().enumerate().map(|(index, entry)| {
+                let label: gpui::SharedString = entry.name.clone().into();
+                div()
+                    .id(("local-measurement", index))
+                    .debug_selector(move || format!("local-measurement-{index}"))
+                    .role(Role::Button)
+                    .aria_label(format!("Open {}", entry.name))
+                    .tab_index(0)
+                    .flex()
+                    .items_center()
+                    .px_3()
+                    .py_2()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(theme.border)
+                    .cursor_pointer()
+                    .hover(|el| el.bg(theme.surface_hover))
+                    .on_click(cx.listener(move |app, _, _, cx| {
+                        app.open_local_measurement(index, cx);
+                    }))
+                    .child(label)
+            }))
+    }
+
     pub(super) fn render_explore_menu(&mut self, cx: &mut Context<Self>) -> Div {
         let design = cx.design();
         div()
@@ -532,7 +593,8 @@ impl SpinoramaApp {
                             HELP,
                         ]
                         .map(|item| self.navigation_item(item, ButtonVariant::Secondary, true, cx)),
-                    ),
+                    )
+                    .child(self.render_local_measurements_section(cx)),
             )
     }
 
@@ -1226,6 +1288,7 @@ impl SpinoramaApp {
                 _ => ("Presets", Page::EqLibrary),
             },
             Page::HeadphoneDetail => named(self.headphones.back),
+            Page::LocalMeasurement => ("Explore", Page::Explore),
             Page::HeadphoneFilters(list) => match list {
                 HeadphoneList::Browse => ("Headphones", Page::HeadphoneBrowse),
                 HeadphoneList::Ranking => ("Ranking", Page::HeadphoneRanking),
@@ -1355,6 +1418,7 @@ impl SpinoramaApp {
             Page::SpeakerFilters(SpeakerList::Equalizer) => "Speaker EQ filters".into(),
             Page::SpeakerInfo => "Data & EQ".into(),
             Page::GraphGallery => "Graph gallery".into(),
+            Page::LocalMeasurement => "Local measurement".into(),
             Page::Compare if self.compare.saved_panel => "Saved comparisons".into(),
             Page::Compare if self.compare.expanded => self.compare.graph.into(),
             Page::Compare => "Compare".into(),

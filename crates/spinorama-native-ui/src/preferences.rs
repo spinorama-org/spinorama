@@ -331,6 +331,16 @@ pub(crate) struct Preferences {
     /// EQ presets generated on this device.
     #[serde(default)]
     pub(crate) generated_eq: Vec<GeneratedEq>,
+    /// Frequency-response curves imported from user files.
+    #[serde(default)]
+    pub(crate) imported_measurements: Vec<ImportedMeasurement>,
+}
+
+/// One imported user measurement, downsampled for storage.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub(crate) struct ImportedMeasurement {
+    pub(crate) name: String,
+    pub(crate) points: Vec<(f64, f64)>,
 }
 
 /// One locally generated EQ preset, merged into the library at load.
@@ -379,6 +389,7 @@ impl Default for Preferences {
             theme: None,
             language: None,
             generated_eq: Vec::new(),
+            imported_measurements: Vec::new(),
         }
     }
 }

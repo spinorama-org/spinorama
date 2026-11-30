@@ -77,6 +77,7 @@ mod equalizer;
 mod frequency_interaction;
 mod frequency_panel;
 mod gallery;
+mod local_measurement;
 mod headphone_plot;
 mod headphones;
 mod link_screen;
