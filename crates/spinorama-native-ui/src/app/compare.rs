@@ -330,43 +330,49 @@ impl SpinoramaApp {
                         .id("speaker-info-area")
                         .debug_selector(|| "open-speaker-info".into())
                         .child(
-                            Button::new("open-speaker-info", "Data & EQ").on_click_event(
-                                cx.listener(|app, _, _, cx| {
+                            Button::new(
+                                "open-speaker-info",
+                                self.tr(crate::strings::Text::DataAndEq),
+                            )
+                            .on_click_event(cx.listener(
+                                |app, _, _, cx| {
                                     app.page = Page::SpeakerInfo;
                                     cx.notify();
-                                }),
-                            ),
+                                },
+                            )),
                         ),
                 )
             })
             .child(
-                Button::new("compare-current-speaker", "Compare this measurement").on_click_event(
-                    cx.listener(|app, _, _, cx| {
-                        app.compare.selections[0] = app
-                            .catalog
-                            .as_ref()
-                            .and_then(|catalog| app.current_catalog_measurement(catalog));
-                        app.compare.clear_result();
-                        app.open_explore(Page::Compare, cx);
-                    }),
-                ),
+                Button::new(
+                    "compare-current-speaker",
+                    self.tr(crate::strings::Text::CompareThisMeasurement),
+                )
+                .on_click_event(cx.listener(|app, _, _, cx| {
+                    app.compare.selections[0] = app
+                        .catalog
+                        .as_ref()
+                        .and_then(|catalog| app.current_catalog_measurement(catalog));
+                    app.compare.clear_result();
+                    app.open_explore(Page::Compare, cx);
+                })),
             )
             .child(
-                Button::new("similar-current-speaker", "Find similar speakers").on_click_event(
-                    cx.listener(|app, _, _, cx| app.open_explore(Page::Similar, cx)),
-                ),
+                Button::new(
+                    "similar-current-speaker",
+                    self.tr(crate::strings::Text::FindSimilarSpeakers),
+                )
+                .on_click_event(cx.listener(|app, _, _, cx| app.open_explore(Page::Similar, cx))),
             )
             .when(self.selected_speaker.is_some(), |el| {
                 el.child(
-                    Button::new("eq-current-speaker", "EQ presets").on_click_event(cx.listener(
-                        |app, _, _, cx| {
-                            app.open_eq(
-                                crate::eq::EqKind::Speaker,
-                                app.selected_speaker.clone(),
-                                cx,
-                            );
-                        },
-                    )),
+                    Button::new(
+                        "eq-current-speaker",
+                        self.tr(crate::strings::Text::EqPresets),
+                    )
+                    .on_click_event(cx.listener(|app, _, _, cx| {
+                        app.open_eq(crate::eq::EqKind::Speaker, app.selected_speaker.clone(), cx);
+                    })),
                 )
             })
             .when(self.has_curve_data(), |el| {
@@ -813,7 +819,10 @@ impl SpinoramaApp {
         let copy = self.compare_link_button(false, cx);
         let paste = Self::plot_control_action(
             "compare-paste-link",
-            Button::new("compare-paste-link", "Paste link"),
+            Button::new(
+                "compare-paste-link",
+                self.tr(crate::strings::Text::PasteLink),
+            ),
             "Paste link",
             cx,
             |app, _, cx| app.paste_comparison(cx),
@@ -933,7 +942,10 @@ impl SpinoramaApp {
                     .when(self.compare.display != PlotOverrides::default(), |el| {
                         el.child(Self::plot_control_action(
                             "compare-reset-display",
-                            Button::new("compare-reset-display", "Reset display"),
+                            Button::new(
+                                "compare-reset-display",
+                                self.tr(crate::strings::Text::ResetDisplay),
+                            ),
                             "Reset display",
                             cx,
                             |app, _, cx| {
@@ -999,7 +1011,7 @@ impl SpinoramaApp {
     fn compare_legend_select(&self, options: GraphDisplayOptions, cx: &Context<Self>) -> Select {
         let app = cx.entity().downgrade();
         let select = Select::new("compare-legend")
-            .label("Legend")
+            .label(self.tr(crate::strings::Text::Legend))
             .options(
                 LegendPosition::ALL
                     .map(|position| SelectOption::new(position.query_value(), position.label()))
@@ -1071,7 +1083,7 @@ impl SpinoramaApp {
             ("compare-graph", self.compare.graph)
         };
         let select = Select::new(id)
-            .label("Graph")
+            .label(self.tr(crate::strings::Text::Graph))
             .options(
                 comparison::GRAPHS
                     .iter()
@@ -1324,7 +1336,7 @@ impl SpinoramaApp {
 
     fn render_comparison_result(&self, cx: &mut Context<Self>) -> Div {
         let Some(request) = self.compare.request() else {
-            return div().child("Choose two measurements to compare.");
+            return div().child(self.tr(crate::strings::Text::ChooseTwoMeasurements));
         };
         let design = cx.design();
         let expanded = self.compare.expanded;
@@ -1388,7 +1400,7 @@ impl SpinoramaApp {
                     .gap_2()
                     .items_center()
                     .child(Spinner::new().size(SpinnerSize::Sm))
-                    .child("Loading comparison…"),
+                    .child(self.tr(crate::strings::Text::LoadingComparison)),
             ),
             Some(Err(error)) => panel.child(
                 div()
@@ -1510,14 +1522,17 @@ impl SpinoramaApp {
         let selected = self.compare.difference_open;
         Self::plot_control(
             "compare-difference-view",
-            Button::new("compare-difference-view", "Difference")
-                .size(ButtonSize::Sm)
-                .variant(if selected {
-                    ButtonVariant::Primary
-                } else {
-                    ButtonVariant::Secondary
-                })
-                .selected(selected),
+            Button::new(
+                "compare-difference-view",
+                self.tr(crate::strings::Text::Difference),
+            )
+            .size(ButtonSize::Sm)
+            .variant(if selected {
+                ButtonVariant::Primary
+            } else {
+                ButtonVariant::Secondary
+            })
+            .selected(selected),
             if selected {
                 "Difference selected, B minus A"
             } else {
@@ -1537,9 +1552,15 @@ impl SpinoramaApp {
     fn expand_comparison_button(cx: &mut Context<Self>) -> impl IntoElement {
         Self::plot_control(
             "compare-full-screen",
-            Button::new("compare-full-screen", "Full screen")
-                .size(ButtonSize::Sm)
-                .variant(ButtonVariant::Secondary),
+            Button::new(
+                "compare-full-screen",
+                crate::strings::Text::FullScreen.get(
+                    cx.try_global::<gpui_ui_kit::i18n::I18nState>()
+                        .map_or_default(|state| state.language),
+                ),
+            )
+            .size(ButtonSize::Sm)
+            .variant(ButtonVariant::Secondary),
             "Full-screen comparison",
             cx,
             |app| app.set_comparison_expanded(true),

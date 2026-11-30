@@ -261,7 +261,7 @@ impl SpinoramaApp {
                 .flex()
                 .flex_col()
                 .gap_2()
-                .child("Could not load the EQ catalog.")
+                .child(self.tr(crate::strings::Text::CouldNotLoadEqCatalog))
                 .child(div().text_color(theme.text_secondary).child(error.clone()))
                 .when(self.online_requests, |el| {
                     el.child(Self::catalog_refresh_button("eq-retry", "Retry", cx))
@@ -271,7 +271,7 @@ impl SpinoramaApp {
                 .items_center()
                 .gap_2()
                 .child(Spinner::new().size(SpinnerSize::Sm))
-                .child("Loading published presets…"),
+                .child(self.tr(crate::strings::Text::LoadingPublishedPresets)),
         };
         div()
             .size_full()
@@ -403,7 +403,7 @@ impl SpinoramaApp {
             .child(with_software_keyboard_search(
                 SearchBar::new("eq-search")
                     .value(query.clone())
-                    .aria_label("Search EQ presets")
+                    .aria_label(self.tr(crate::strings::Text::SearchEqPresets))
                     .placeholder("Search by brand or model")
                     .on_change(move |value, _, cx| {
                         let _ = search.update(cx, |app, cx| {
@@ -437,7 +437,10 @@ impl SpinoramaApp {
             .when(reset, |el| {
                 el.child(div().flex().child(Self::plot_control_action(
                     "eq-reset-list",
-                    Button::new("eq-reset-list", "Reset filters and sort"),
+                    Button::new(
+                        "eq-reset-list",
+                        self.tr(crate::strings::Text::ResetFiltersAndSort),
+                    ),
                     "Reset filters and sort",
                     cx,
                     move |app, _, _| match kind {
@@ -522,10 +525,10 @@ impl SpinoramaApp {
                 .child(name.clone()),
         );
         let Some(product) = library.get(name) else {
-            return body.child("No published EQ presets for this model.");
+            return body.child(self.tr(crate::strings::Text::NoPublishedEqPresets));
         };
         let Some((key, preset)) = product.preset(self.eq.preset.as_deref()) else {
-            return body.child("No published EQ presets for this model.");
+            return body.child(self.tr(crate::strings::Text::NoPublishedEqPresets));
         };
         let preview = self.eq.kind == EqKind::Speaker && key == "autoeq";
         let preamp = format!("Preamp {:+.2} dB", preset.preamp_gain);
@@ -601,7 +604,7 @@ impl SpinoramaApp {
                     .gap_2()
                     .child(Self::plot_control_action(
                         "eq-open-file",
-                        Button::new("eq-open-file", "Open EQ file"),
+                        Button::new("eq-open-file", self.tr(crate::strings::Text::OpenEqFile)),
                         "Open EQ file",
                         cx,
                         move |_, _, cx| {
@@ -633,7 +636,7 @@ impl SpinoramaApp {
                     })
                     .child(Self::plot_control_action(
                         "eq-copy-link",
-                        Button::new("eq-copy-link", "Copy file link"),
+                        Button::new("eq-copy-link", self.tr(crate::strings::Text::CopyFileLink)),
                         "Copy file link",
                         cx,
                         move |app, _, cx| {

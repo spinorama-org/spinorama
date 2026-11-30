@@ -157,7 +157,7 @@ impl SpinoramaApp {
             .child(
                 div()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child("Measurement quality"),
+                    .child(self.tr(crate::strings::Text::MeasurementQuality)),
             )
             .child(div().flex().flex_wrap().gap_2().children(
                 QUALITIES.into_iter().enumerate().map(|(index, label)| {

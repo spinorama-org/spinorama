@@ -305,7 +305,7 @@ impl SpinoramaApp {
                 el.child(
                     self.choose(
                         "settings-gallery-columns",
-                        "Graphs per row",
+                        self.tr(crate::strings::Text::GraphsPerRow),
                         self.local_state.values().gallery_columns,
                         GalleryColumns::ALL
                             .map(|columns| (columns, columns.count().to_string()))
@@ -344,7 +344,7 @@ impl SpinoramaApp {
                         .flex()
                         .flex_col()
                         .gap_2()
-                        .child(title("Plot presets"))
+                        .child(title(self.tr(crate::strings::Text::PlotPresets)))
                         .child(
                             div().flex().flex_wrap().gap_2().children(
                                 builtins
@@ -468,8 +468,11 @@ impl SpinoramaApp {
                         ))
                         .child(Self::plot_control_action(
                             "settings-save-preset",
-                            Button::new("settings-save-preset", "Save plot preset")
-                                .full_width(true),
+                            Button::new(
+                                "settings-save-preset",
+                                self.tr(crate::strings::Text::SavePlotPreset),
+                            )
+                            .full_width(true),
                             "Save plot preset",
                             cx,
                             |app, _, _| app.save_plot_preset(),
@@ -479,7 +482,7 @@ impl SpinoramaApp {
             .child(self.render_plot_settings(cx))
             .child(self.choose(
                 "settings-units",
-                "Specification units",
+                self.tr(crate::strings::Text::SpecificationUnits),
                 self.local_state.values().units,
                 vec![
                     (Units::Metric, "Metric".into()),
@@ -507,14 +510,17 @@ impl SpinoramaApp {
                     .gap_2()
                     .child(Self::plot_control_action(
                         "settings-help",
-                        Button::new("settings-help", "Help and links"),
+                        Button::new("settings-help", self.tr(crate::strings::Text::HelpAndLinks)),
                         "Help and links",
                         cx,
                         |app, _, cx| app.open_help(cx),
                     ))
                     .child(Self::plot_control_action(
                         "settings-reset",
-                        Button::new("settings-reset", "Reset appearance and plots"),
+                        Button::new(
+                            "settings-reset",
+                            self.tr(crate::strings::Text::ResetAppearanceAndPlots),
+                        ),
                         "Reset appearance and plots",
                         cx,
                         |app, _, _| {
@@ -662,7 +668,11 @@ impl SpinoramaApp {
             .flex()
             .flex_col()
             .gap_2()
-            .child(div().font_weight(FontWeight::BOLD).child("Plot display"))
+            .child(
+                div()
+                    .font_weight(FontWeight::BOLD)
+                    .child(self.tr(crate::strings::Text::PlotDisplay)),
+            )
             .when(family.is_none(), |el| {
                 el.child(
                     self.choose(
@@ -873,21 +883,24 @@ impl SpinoramaApp {
             .child(controls(&toggles, cx))
             .when_some(family, |el, family| {
                 el.child(
-                    Button::new("settings-reset-family", "Use all-plot defaults")
-                        .disabled(
-                            !self
-                                .local_state
-                                .values()
-                                .plot_families
-                                .contains_key(&family),
-                        )
-                        .on_click_event(cx.listener(move |app, _, _, cx| {
-                            app.update_plot_preferences(|preferences| {
-                                preferences.plot_families.remove(&family);
-                                Ok(())
-                            });
-                            cx.notify();
-                        })),
+                    Button::new(
+                        "settings-reset-family",
+                        self.tr(crate::strings::Text::UseAllPlotDefaults),
+                    )
+                    .disabled(
+                        !self
+                            .local_state
+                            .values()
+                            .plot_families
+                            .contains_key(&family),
+                    )
+                    .on_click_event(cx.listener(move |app, _, _, cx| {
+                        app.update_plot_preferences(|preferences| {
+                            preferences.plot_families.remove(&family);
+                            Ok(())
+                        });
+                        cx.notify();
+                    })),
                 )
             })
     }

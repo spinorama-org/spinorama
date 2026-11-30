@@ -1155,12 +1155,21 @@ impl SpinoramaApp {
     /// charts (score distributions, LFX, narrow-band deviations).
     fn statistics_preset_buttons(&self, cx: &mut Context<Self>) -> Div {
         let presets: [(&'static str, &'static str); 6] = [
-            ("statistics-preset-score", "Score distribution"),
-            ("statistics-preset-sub", "Score w/ sub"),
+            (
+                "statistics-preset-score",
+                self.tr(crate::strings::Text::ScoreDistribution),
+            ),
+            (
+                "statistics-preset-sub",
+                self.tr(crate::strings::Text::ScoreWithSub),
+            ),
             ("statistics-preset-lfx", "LFX"),
             ("statistics-preset-nbd-on", "NBD on-axis"),
             ("statistics-preset-nbd-room", "NBD in-room"),
-            ("statistics-preset-smooth", "Smoothness"),
+            (
+                "statistics-preset-smooth",
+                self.tr(crate::strings::Text::Smoothness),
+            ),
         ];
         div()
             .flex()
