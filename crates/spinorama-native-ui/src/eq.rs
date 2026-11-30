@@ -164,6 +164,132 @@ impl Preset {
     }
 }
 
+/// RBJ biquad coefficients (a0-normalised) at one frequency,
+/// returning the magnitude response in dB for one filter.
+fn biquad_magnitude_db(
+    kind: u8,
+    freq: f64,
+    gain_db: f64,
+    q: f64,
+    sample_rate: f64,
+    at: f64,
+) -> f64 {
+    use std::f64::consts::PI;
+    let a = 10f64.powf(gain_db / 40.0);
+    let w0 = 2.0 * PI * freq / sample_rate;
+    let (sin, cos) = w0.sin_cos();
+    let alpha = sin / (2.0 * q.max(0.01));
+    // Shelf slope from Q (Equalizer APO convention, S = 1 bandwidth).
+    let shelf_alpha =
+        sin / 2.0 * ((std::f64::consts::LN_2 / 2.0) * ((a + 1.0) / (a - 1.0).abs() + 1.0)).sqrt();
+    let shelf_alpha = if shelf_alpha.is_finite() {
+        shelf_alpha
+    } else {
+        alpha
+    };
+    let (b0, b1, b2, a0, a1, a2) = match kind {
+        // Low-pass
+        0 => (
+            (1.0 - cos) / 2.0,
+            1.0 - cos,
+            (1.0 - cos) / 2.0,
+            1.0 + alpha,
+            -2.0 * cos,
+            1.0 - alpha,
+        ),
+        // High-pass
+        1 => (
+            (1.0 + cos) / 2.0,
+            -(1.0 + cos),
+            (1.0 + cos) / 2.0,
+            1.0 + alpha,
+            -2.0 * cos,
+            1.0 - alpha,
+        ),
+        // Band-pass (constant skirt gain)
+        2 => (
+            sin / 2.0,
+            0.0,
+            -sin / 2.0,
+            1.0 + alpha,
+            -2.0 * cos,
+            1.0 - alpha,
+        ),
+        // Peaking
+        3 => (
+            1.0 + alpha * a,
+            -2.0 * cos,
+            1.0 - alpha * a,
+            1.0 + alpha / a,
+            -2.0 * cos,
+            1.0 - alpha / a,
+        ),
+        // Notch
+        4 => (1.0, -2.0 * cos, 1.0, 1.0 + alpha, -2.0 * cos, 1.0 - alpha),
+        // Low shelf
+        5 => {
+            let two_sqrt_a_alpha = 2.0 * a.sqrt() * shelf_alpha;
+            (
+                a * ((a + 1.0) - (a - 1.0) * cos + two_sqrt_a_alpha),
+                2.0 * a * ((a - 1.0) - (a + 1.0) * cos),
+                a * ((a + 1.0) - (a - 1.0) * cos - two_sqrt_a_alpha),
+                (a + 1.0) + (a - 1.0) * cos + two_sqrt_a_alpha,
+                -2.0 * ((a - 1.0) + (a + 1.0) * cos),
+                (a + 1.0) + (a - 1.0) * cos - two_sqrt_a_alpha,
+            )
+        }
+        // High shelf
+        6 => {
+            let two_sqrt_a_alpha = 2.0 * a.sqrt() * shelf_alpha;
+            (
+                a * ((a + 1.0) + (a - 1.0) * cos + two_sqrt_a_alpha),
+                -2.0 * a * ((a - 1.0) + (a + 1.0) * cos),
+                a * ((a + 1.0) + (a - 1.0) * cos - two_sqrt_a_alpha),
+                (a + 1.0) - (a - 1.0) * cos + two_sqrt_a_alpha,
+                2.0 * ((a - 1.0) - (a + 1.0) * cos),
+                (a + 1.0) - (a - 1.0) * cos - two_sqrt_a_alpha,
+            )
+        }
+        _ => return 0.0,
+    };
+    let w = 2.0 * PI * at / sample_rate;
+    let (sin_w, cos_w) = w.sin_cos();
+    let (sin_2w, cos_2w) = (2.0 * w).sin_cos();
+    let num_re = b0 + b1 * cos_w + b2 * cos_2w;
+    let num_im = -b1 * sin_w - b2 * sin_2w;
+    let den_re = a0 + a1 * cos_w + a2 * cos_2w;
+    let den_im = -a1 * sin_w - a2 * sin_2w;
+    let magnitude_sq = (num_re * num_re + num_im * num_im) / (den_re * den_re + den_im * den_im);
+    10.0 * magnitude_sq.max(1e-12).log10()
+}
+
+impl Preset {
+    /// Total magnitude response in dB at each frequency (preamp plus
+    /// every biquad), computed locally from the published PEQ list.
+    pub(crate) fn response_db(&self, frequencies: &[f64], sample_rate: f64) -> Vec<f64> {
+        frequencies
+            .iter()
+            .map(|&at| {
+                self.preamp_gain
+                    + self
+                        .peq
+                        .iter()
+                        .map(|filter| {
+                            biquad_magnitude_db(
+                                filter.kind,
+                                filter.freq,
+                                filter.gain,
+                                filter.q,
+                                sample_rate,
+                                at,
+                            )
+                        })
+                        .sum::<f64>()
+            })
+            .collect()
+    }
+}
+
 impl Filter {
     pub(crate) fn label(&self) -> &'static str {
         match self.kind {
@@ -181,6 +307,36 @@ impl Filter {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn preset_response_matches_rbj_biquads() {
+        let preset: Preset = serde_json::from_value(serde_json::json!({
+            "display_name": "Test",
+            "filename": "test.txt",
+            "preamp_gain": -3.0,
+            "peq": [
+                {"type": 3, "freq": 1000.0, "Q": 1.0, "dbGain": 6.0},
+                {"type": 5, "freq": 100.0, "Q": 0.7, "dbGain": 4.0}
+            ]
+        }))
+        .unwrap();
+        let at_peak = preset.response_db(&[1000.0], 48_000.0)[0];
+        // Preamp + full peaking gain at the centre frequency.
+        assert!((at_peak - 3.0).abs() < 0.05, "{at_peak}");
+        // Low shelf reaches its gain well below its corner.
+        let low = preset.response_db(&[20.0], 48_000.0)[0];
+        assert!((low - 1.0).abs() < 0.3, "{low}");
+        // Far above the peak and shelf only the preamp remains.
+        let high = preset.response_db(&[20_000.0], 48_000.0)[0];
+        assert!((high + 3.0).abs() < 0.1, "{high}");
+        let empty = Preset {
+            display_name: String::new(),
+            filename: String::new(),
+            preamp_gain: -1.5,
+            peq: Vec::new(),
+        };
+        assert_eq!(empty.response_db(&[20.0, 1000.0], 48_000.0), [-1.5, -1.5]);
+    }
+
     use super::*;
 
     #[test]

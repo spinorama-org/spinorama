@@ -53,6 +53,7 @@ pub(super) struct Equalizer {
     product: Option<String>,
     preset: Option<String>,
     show_preview: bool,
+    show_comparison: bool,
     file_revision: u64,
     file_action: Option<FileAction>,
     file_status: Option<String>,
@@ -650,6 +651,30 @@ impl SpinoramaApp {
             el.child(div().text_color(theme.text_secondary).child(status))
         })
         .child(self.render_eq_filter_table(preset, cx))
+        .when(product.presets().count() > 1, |el| {
+            el.child(
+                div()
+                    .id("eq-compare-toggle-area")
+                    .debug_selector(|| "eq-compare-toggle".into())
+                    .child(
+                        Button::new(
+                            "eq-compare-toggle-button",
+                            if self.eq.show_comparison {
+                                "Hide preset comparison"
+                            } else {
+                                "Compare presets"
+                            },
+                        )
+                        .on_click_event(cx.listener(|app, _, _, cx| {
+                            app.eq.show_comparison = !app.eq.show_comparison;
+                            cx.notify();
+                        })),
+                    ),
+            )
+            .when(self.eq.show_comparison, |el| {
+                el.child(self.render_eq_comparison(product, cx))
+            })
+        })
         .when(preview, |el| {
             let url = crate::comparison::eq_overview_url(name);
             let load_url = url.clone();
@@ -674,6 +699,80 @@ impl SpinoramaApp {
                 el.child(self.render_public_picture(&url, None, cx))
             })
         })
+    }
+
+    /// Overlays every published preset's locally computed magnitude
+    /// response (preamp + RBJ biquads at 48 kHz), like the website's
+    /// EQ comparison modal but computed on-device.
+    fn render_eq_comparison(
+        &self,
+        product: &crate::eq::ProductPresets,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<Div> {
+        use crate::types::{
+            AxisLayout, GenericTrace, GraphDef, GraphRenderer, PlotData, PlotLayout, TraceKind,
+        };
+        const COLORS: [(u8, u8, u8); 6] = [
+            (31, 119, 180),
+            (255, 127, 14),
+            (44, 160, 44),
+            (214, 39, 40),
+            (148, 103, 189),
+            (140, 86, 75),
+        ];
+        let freqs: Vec<f64> = (0..=120)
+            .map(|i| 20.0 * (1000f64).powf(f64::from(i) / 120.0))
+            .collect();
+        let traces = product
+            .presets()
+            .enumerate()
+            .map(|(index, (_, preset))| {
+                let (r, g, b) = COLORS[index % COLORS.len()];
+                let mut trace = GenericTrace::new(TraceKind::Scatter, preset.display_name.clone());
+                trace.x = freqs.clone();
+                trace.y = preset.response_db(&freqs, 48_000.0);
+                trace.color = d3rs::color::D3Color::rgb(r, g, b);
+                trace
+            })
+            .collect();
+        let plot = PlotData {
+            traces,
+            layout: PlotLayout {
+                title: Some("Preset comparison".into()),
+                x_axis: AxisLayout {
+                    title: "Frequency (Hz)".into(),
+                    range: Some((20.0, 20_000.0)),
+                    log: true,
+                    ..Default::default()
+                },
+                y_axis: AxisLayout {
+                    title: "Gain (dB)".into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        };
+        let def = GraphDef {
+            measurement: "eq_compare",
+            label: "Preset comparison",
+            renderer: GraphRenderer::FrequencyChart,
+            y_title: "Gain (dB)",
+            y_step: 0.0,
+        };
+        let theme = cx.theme();
+        let chart = crate::render::generic::render_generic_freq_chart(
+            &plot,
+            &def,
+            &std::collections::HashSet::new(),
+            self.content_width,
+            260.0,
+            &theme,
+            &crate::types::GraphDisplayOptions::default(),
+        );
+        div()
+            .id("eq-comparison-chart")
+            .debug_selector(|| "eq-comparison-chart".into())
+            .child(chart)
     }
 
     fn render_eq_filter_table(&self, preset: &Preset, cx: &App) -> Div {
@@ -718,6 +817,43 @@ mod tests {
     use crate::published_catalog::CatalogFile;
     use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext, size};
     use sha2::{Digest, Sha256};
+
+    #[gpui::test]
+    async fn eq_preset_comparison_overlays_every_preset_response(cx: &mut TestAppContext) {
+        cx.set_global(gpui_ui_kit::theme::ThemeState::new());
+        cx.set_global(gpui_design::DesignSystemState::new());
+        let window = cx.add_window(|_, cx| {
+            let mut app = SpinoramaApp::new_offline(cx);
+            let preset = |gain: f64| {
+                serde_json::json!({
+                    "display_name": format!("Preset {gain}"),
+                    "filename": "./datas/eq/test/iir-autoeq.txt",
+                    "preamp_gain": -1.0,
+                    "peq": [{"type": 3, "freq": 1000.0, "Q": 1.0, "dbGain": gain}]
+                })
+            };
+            let library = serde_json::from_value(serde_json::json!({
+                "A Pair": {"eqs": {"autoeq": preset(3.0), "flat": preset(-3.0)}}
+            }))
+            .unwrap();
+            app.eq
+                .install_library(EqKind::Speaker, Ok(library), true, true);
+            app.open_eq(EqKind::Speaker, Some("A Pair".into()), cx);
+            app
+        });
+        cx.simulate_window_resize(window.into(), size(px(800.0), px(900.0)));
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("eq-comparison-chart").is_none());
+        let at = cx
+            .debug_bounds("eq-compare-toggle")
+            .expect("toggle")
+            .center();
+        cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("eq-comparison-chart").is_some());
+    }
 
     #[gpui::test]
     async fn a_speaker_eq_link_filters_the_published_presets(cx: &mut TestAppContext) {
