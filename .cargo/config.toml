@@ -1,0 +1,3 @@
+[env]
+# Accessibility checks run by default in this workspace.
+GPUI_A11Y_ACTIVE = "1"

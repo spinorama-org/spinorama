@@ -419,7 +419,7 @@ mod tests {
         cx.simulate_keystrokes("down enter");
         cx.run_until_parked();
         assert!(bounds(&mut cx).1.size.width < legend.size.width);
-        if std::env::var("GPUI_A11Y_ACTIVE").as_deref() == Ok("1") {
+        if std::env::var("GPUI_A11Y_ACTIVE").as_deref() != Ok("0") {
             let tree = window
                 .update(&mut cx, |_, window, _| window.debug_a11y_tree_json())
                 .unwrap()

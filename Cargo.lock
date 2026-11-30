@@ -246,7 +246,7 @@ version = "1.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "40c48f72fd53cd289104fc64099abca73db4166ad86ea0b4341abe65af83dadc"
 dependencies = [
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -257,7 +257,7 @@ checksum = "291e6a250ff86cd4a820112fb8898808a366d8f9f58ce16d1f538353ad55747d"
 dependencies = [
  "anstyle",
  "once_cell_polyfill",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1762,7 +1762,7 @@ dependencies = [
  "libc",
  "option-ext",
  "redox_users",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1954,7 +1954,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2540,7 +2540,7 @@ dependencies = [
 [[package]]
 name = "gpui-android"
 version = "0.11.1"
-source = "git+https://github.com/pierreaubert/gpui-toolkit#25d09ad694432b97c4ec7ed02c9922dee3ee5cf5"
+source = "git+https://github.com/pierreaubert/gpui-toolkit#7cf1a4da358bb7885dfd4a8d6e24678c5c3d9f23"
 dependencies = [
  "accesskit",
  "android-activity",
@@ -2568,7 +2568,7 @@ dependencies = [
 [[package]]
 name = "gpui-builder"
 version = "0.11.1"
-source = "git+https://github.com/pierreaubert/gpui-toolkit#25d09ad694432b97c4ec7ed02c9922dee3ee5cf5"
+source = "git+https://github.com/pierreaubert/gpui-toolkit#7cf1a4da358bb7885dfd4a8d6e24678c5c3d9f23"
 dependencies = [
  "gpui-pretext",
  "serde",
@@ -2577,7 +2577,7 @@ dependencies = [
 [[package]]
 name = "gpui-d3rs"
 version = "0.11.3"
-source = "git+https://github.com/pierreaubert/gpui-toolkit#25d09ad694432b97c4ec7ed02c9922dee3ee5cf5"
+source = "git+https://github.com/pierreaubert/gpui-toolkit#7cf1a4da358bb7885dfd4a8d6e24678c5c3d9f23"
 dependencies = [
  "bytemuck",
  "delaunator",
@@ -2611,7 +2611,7 @@ dependencies = [
 [[package]]
 name = "gpui-design"
 version = "0.11.0"
-source = "git+https://github.com/pierreaubert/gpui-toolkit#25d09ad694432b97c4ec7ed02c9922dee3ee5cf5"
+source = "git+https://github.com/pierreaubert/gpui-toolkit#7cf1a4da358bb7885dfd4a8d6e24678c5c3d9f23"
 dependencies = [
  "serde",
  "sotf-gpui-toolkit-gpui",
@@ -2620,7 +2620,7 @@ dependencies = [
 [[package]]
 name = "gpui-foreign-parent"
 version = "0.11.1"
-source = "git+https://github.com/pierreaubert/gpui-toolkit#25d09ad694432b97c4ec7ed02c9922dee3ee5cf5"
+source = "git+https://github.com/pierreaubert/gpui-toolkit#7cf1a4da358bb7885dfd4a8d6e24678c5c3d9f23"
 dependencies = [
  "web-time",
 ]
@@ -2628,7 +2628,7 @@ dependencies = [
 [[package]]
 name = "gpui-ios"
 version = "0.11.1"
-source = "git+https://github.com/pierreaubert/gpui-toolkit#25d09ad694432b97c4ec7ed02c9922dee3ee5cf5"
+source = "git+https://github.com/pierreaubert/gpui-toolkit#7cf1a4da358bb7885dfd4a8d6e24678c5c3d9f23"
 dependencies = [
  "accesskit",
  "anyhow",
@@ -2655,12 +2655,12 @@ dependencies = [
 [[package]]
 name = "gpui-layout-expr"
 version = "0.11.2"
-source = "git+https://github.com/pierreaubert/gpui-toolkit#25d09ad694432b97c4ec7ed02c9922dee3ee5cf5"
+source = "git+https://github.com/pierreaubert/gpui-toolkit#7cf1a4da358bb7885dfd4a8d6e24678c5c3d9f23"
 
 [[package]]
 name = "gpui-miniapp"
 version = "0.11.0"
-source = "git+https://github.com/pierreaubert/gpui-toolkit#25d09ad694432b97c4ec7ed02c9922dee3ee5cf5"
+source = "git+https://github.com/pierreaubert/gpui-toolkit#7cf1a4da358bb7885dfd4a8d6e24678c5c3d9f23"
 dependencies = [
  "console_error_panic_hook",
  "gpui-android",
@@ -2681,7 +2681,7 @@ dependencies = [
 [[package]]
 name = "gpui-pretext"
 version = "0.11.1"
-source = "git+https://github.com/pierreaubert/gpui-toolkit#25d09ad694432b97c4ec7ed02c9922dee3ee5cf5"
+source = "git+https://github.com/pierreaubert/gpui-toolkit#7cf1a4da358bb7885dfd4a8d6e24678c5c3d9f23"
 dependencies = [
  "hashbrown 0.17.2",
  "unicode-bidi",
@@ -2691,12 +2691,12 @@ dependencies = [
 [[package]]
 name = "gpui-profiler"
 version = "0.11.0"
-source = "git+https://github.com/pierreaubert/gpui-toolkit#25d09ad694432b97c4ec7ed02c9922dee3ee5cf5"
+source = "git+https://github.com/pierreaubert/gpui-toolkit#7cf1a4da358bb7885dfd4a8d6e24678c5c3d9f23"
 
 [[package]]
 name = "gpui-ui-kit"
 version = "0.11.2"
-source = "git+https://github.com/pierreaubert/gpui-toolkit#25d09ad694432b97c4ec7ed02c9922dee3ee5cf5"
+source = "git+https://github.com/pierreaubert/gpui-toolkit#7cf1a4da358bb7885dfd4a8d6e24678c5c3d9f23"
 dependencies = [
  "gpui-builder",
  "gpui-d3rs",
@@ -2718,7 +2718,7 @@ dependencies = [
 [[package]]
 name = "gpui-ui-kit-macros"
 version = "0.11.0"
-source = "git+https://github.com/pierreaubert/gpui-toolkit#25d09ad694432b97c4ec7ed02c9922dee3ee5cf5"
+source = "git+https://github.com/pierreaubert/gpui-toolkit#7cf1a4da358bb7885dfd4a8d6e24678c5c3d9f23"
 dependencies = [
  "gpui-layout-expr",
  "proc-macro2",
@@ -5370,7 +5370,7 @@ dependencies = [
  "once_cell",
  "socket2",
  "tracing",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -5925,7 +5925,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -5982,7 +5982,7 @@ dependencies = [
  "security-framework 3.7.0",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -6478,7 +6478,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c3d1e2c7f27f8d4cb10542a02c49005dbd6e93095799d6f3be745fae9f8fedd4"
 dependencies = [
  "libc",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -7050,7 +7050,7 @@ dependencies = [
 [[package]]
 name = "sotf-vello"
 version = "0.10.0"
-source = "git+https://github.com/pierreaubert/sotf-3rdparties#af5a6f6d5c198a909bea22da3976ac5dceb0d57c"
+source = "git+https://github.com/pierreaubert/sotf-3rdparties#05f47ae9a5cede49d35f85b311c63459c2722130"
 dependencies = [
  "bytemuck",
  "futures-intrusive",
@@ -7753,7 +7753,7 @@ dependencies = [
  "getrandom 0.4.3",
  "once_cell",
  "rustix",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -8154,7 +8154,7 @@ checksum = "f2f6fb2847f6742cd76af783a2a2c49e9375d0a111c7bef6f71cd9e738c72d6e"
 dependencies = [
  "memoffset",
  "tempfile",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -8712,7 +8712,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -9555,7 +9555,7 @@ dependencies = [
  "memchr",
  "nix 0.32.0",
  "typed-path",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
  "zeroize",
 ]
 

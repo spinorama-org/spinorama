@@ -1186,94 +1186,89 @@ impl SpinoramaApp {
         let toggle = app.clone();
         let highlight = app.clone();
         let query_app = app.clone();
-        div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(div().text_sm().child(label))
-            .child(
-                div()
-                    .id(format!("{id}-area"))
-                    .debug_selector(move || id.to_string())
-                    // The embedded Input swallows Enter/Escape before
-                    // the Combobox sees them; handle both in capture.
-                    .capture_key_down(cx.listener(
-                        move |app, event: &gpui::KeyDownEvent, _window, cx| {
-                            match event.keystroke.key.as_str() {
-                                "enter" if app.compare.picker == Some(picker) => {
-                                    let names: Vec<String> = app
-                                        .catalog
-                                        .iter()
-                                        .flat_map(|catalog| {
-                                            catalog.names().filter(|name| {
-                                                picker != Picker::Reference
-                                                    || catalog.neighbors(name).next().is_some()
-                                            })
+        div().flex().flex_col().gap_2().child(
+            div()
+                .id(format!("{id}-area"))
+                .debug_selector(move || id.to_string())
+                // The embedded Input swallows Enter/Escape before
+                // the Combobox sees them; handle both in capture.
+                .capture_key_down(cx.listener(
+                    move |app, event: &gpui::KeyDownEvent, _window, cx| {
+                        match event.keystroke.key.as_str() {
+                            "enter" if app.compare.picker == Some(picker) => {
+                                let names: Vec<String> = app
+                                    .catalog
+                                    .iter()
+                                    .flat_map(|catalog| {
+                                        catalog.names().filter(|name| {
+                                            picker != Picker::Reference
+                                                || catalog.neighbors(name).next().is_some()
                                         })
-                                        .map(str::to_owned)
-                                        .collect();
-                                    let matches = matching_speakers(
-                                        names.iter().map(String::as_str),
-                                        &app.compare.query,
-                                    );
-                                    let index = app.menu_highlight.unwrap_or(0);
-                                    if let Some(name) = matches.get(index).cloned() {
-                                        app.select_model(picker, name, cx);
-                                        cx.stop_propagation();
-                                    }
-                                }
-                                "escape" if app.compare.picker == Some(picker) => {
-                                    app.compare.toggle(picker, false);
+                                    })
+                                    .map(str::to_owned)
+                                    .collect();
+                                let matches = matching_speakers(
+                                    names.iter().map(String::as_str),
+                                    &app.compare.query,
+                                );
+                                let index = app.menu_highlight.unwrap_or(0);
+                                if let Some(name) = matches.get(index).cloned() {
+                                    app.select_model(picker, name, cx);
                                     cx.stop_propagation();
-                                    cx.notify();
                                 }
-                                _ => {}
                             }
-                        },
-                    ))
-                    .child(
-                        gpui_ui_kit::Combobox::new(id)
-                            .placeholder(choice)
-                            .options(options)
-                            .selected(model.map(gpui::SharedString::from))
-                            .query(self.compare.query.clone())
-                            .is_open(opened)
-                            .highlighted_index(self.menu_highlight.or(Some(0)))
-                            .empty_text("No matching speakers.")
-                            .filter(|query, option| {
-                                let name = option.label.to_lowercase();
-                                query
-                                    .to_lowercase()
-                                    .split_whitespace()
-                                    .all(|word| name.contains(word))
-                            })
-                            .on_highlight(move |index, _, cx| {
-                                let _ =
-                                    highlight.update(cx, |app, _| app.menu_highlight = Some(index));
-                            })
-                            .on_query_change(move |text, _, cx| {
-                                let _ = query_app.update(cx, |app, cx| {
-                                    app.compare.query = text.to_string();
+                            "escape" if app.compare.picker == Some(picker) => {
+                                app.compare.toggle(picker, false);
+                                cx.stop_propagation();
+                                cx.notify();
+                            }
+                            _ => {}
+                        }
+                    },
+                ))
+                .child(
+                    gpui_ui_kit::Combobox::new(id)
+                        .label(label)
+                        .placeholder(choice)
+                        .options(options)
+                        .selected(model.map(gpui::SharedString::from))
+                        .query(self.compare.query.clone())
+                        .is_open(opened)
+                        .highlighted_index(self.menu_highlight.or(Some(0)))
+                        .empty_text("No matching speakers.")
+                        .filter(|query, option| {
+                            let name = option.label.to_lowercase();
+                            query
+                                .to_lowercase()
+                                .split_whitespace()
+                                .all(|word| name.contains(word))
+                        })
+                        .on_highlight(move |index, _, cx| {
+                            let _ = highlight.update(cx, |app, _| app.menu_highlight = Some(index));
+                        })
+                        .on_query_change(move |text, _, cx| {
+                            let _ = query_app.update(cx, |app, cx| {
+                                app.compare.query = text.to_string();
+                                app.menu_highlight = Some(0);
+                                cx.notify();
+                            });
+                        })
+                        .on_toggle(move |open, _, cx| {
+                            let _ = toggle.update(cx, |app, cx| {
+                                app.compare.toggle(picker, open);
+                                if open {
                                     app.menu_highlight = Some(0);
-                                    cx.notify();
-                                });
-                            })
-                            .on_toggle(move |open, _, cx| {
-                                let _ = toggle.update(cx, |app, cx| {
-                                    app.compare.toggle(picker, open);
-                                    if open {
-                                        app.menu_highlight = Some(0);
-                                    }
-                                    cx.notify();
-                                });
-                            })
-                            .on_select(move |value, _, cx| {
-                                let _ = app.update(cx, |app, cx| {
-                                    app.select_model(picker, value.to_string(), cx);
-                                });
-                            }),
-                    ),
-            )
+                                }
+                                cx.notify();
+                            });
+                        })
+                        .on_select(move |value, _, cx| {
+                            let _ = app.update(cx, |app, cx| {
+                                app.select_model(picker, value.to_string(), cx);
+                            });
+                        }),
+                ),
+        )
     }
 
     fn render_side(&self, side: usize, cx: &mut Context<Self>) -> Div {
@@ -2377,7 +2372,7 @@ mod tests {
             assert!(matches!(&app.compare.result, Some(Ok(Comparison::Overlay(image))) if image.saved));
         }).unwrap();
         let assert_measurements = |cx: &mut VisualTestContext| {
-            if std::env::var("GPUI_A11Y_ACTIVE").as_deref() == Ok("1") {
+            if std::env::var("GPUI_A11Y_ACTIVE").as_deref() != Ok("0") {
                 let tree = window
                     .update(cx, |_, window, _| window.debug_a11y_tree_json())
                     .unwrap()
@@ -2436,7 +2431,7 @@ mod tests {
             });
         }
         cx.run_until_parked();
-        if std::env::var("GPUI_A11Y_ACTIVE").as_deref() == Ok("1") {
+        if std::env::var("GPUI_A11Y_ACTIVE").as_deref() != Ok("0") {
             let tree = window
                 .update(&mut cx, |_, window, _| window.debug_a11y_tree_json())
                 .unwrap()
@@ -2844,7 +2839,7 @@ mod tests {
         click(&mut cx, "compare-notes-toggle");
         assert!(cx.debug_bounds("compare-notes-list").unwrap().bottom() <= px(844.0));
         assert!(cx.debug_bounds("compare-paired-a").is_none());
-        if std::env::var("GPUI_A11Y_ACTIVE").as_deref() == Ok("1") {
+        if std::env::var("GPUI_A11Y_ACTIVE").as_deref() != Ok("0") {
             let tree = window
                 .update(&mut cx, |_, window, _| window.debug_a11y_tree_json())
                 .unwrap()
@@ -2936,7 +2931,7 @@ mod tests {
                 assert_eq!(app.visible_frequency_range(), Some(zoomed));
             })
             .unwrap();
-        if std::env::var("GPUI_A11Y_ACTIVE").as_deref() == Ok("1") {
+        if std::env::var("GPUI_A11Y_ACTIVE").as_deref() != Ok("0") {
             let tree = window
                 .update(&mut cx, |_, window, _| window.debug_a11y_tree_json())
                 .unwrap()
@@ -3046,7 +3041,7 @@ mod tests {
         assert!(cx.debug_bounds("plot-values-toggle").unwrap().right() <= px(390.0));
         click(&mut cx, "plot-values-toggle");
         assert!(cx.debug_bounds("plot-values-list").is_some());
-        if std::env::var("GPUI_A11Y_ACTIVE").as_deref() == Ok("1") {
+        if std::env::var("GPUI_A11Y_ACTIVE").as_deref() != Ok("0") {
             let tree = window
                 .update(&mut cx, |_, window, _| window.debug_a11y_tree_json())
                 .unwrap()

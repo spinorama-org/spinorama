@@ -1488,6 +1488,9 @@ impl SpinoramaApp {
                 if self.headphones.saved_images.contains(&kind) {
                     label.push_str(" · Saved image");
                 }
+                if kind == current && !current_available {
+                    label.push_str(", unavailable");
+                }
                 SelectOption::new(index.to_string(), label)
                     .disabled(kind == current && !current_available)
             })
@@ -2129,7 +2132,7 @@ mod tests {
         assert!(cx.debug_bounds("headphone-result-0").is_some());
         assert!(cx.debug_bounds("headphone-pagination").unwrap().size.width > px(320.0));
         assert!(cx.debug_bounds("headphone-result-1").is_none());
-        if std::env::var("GPUI_A11Y_ACTIVE").as_deref() == Ok("1") {
+        if std::env::var("GPUI_A11Y_ACTIVE").as_deref() != Ok("0") {
             let tree = window
                 .update(&mut cx, |_, window, _| window.debug_a11y_tree_json())
                 .unwrap()
@@ -2333,7 +2336,7 @@ mod tests {
         );
         assert!(cx.debug_bounds("headphone-review-1").is_some());
         assert!(cx.debug_bounds("headphone-review-2").is_none());
-        let accessible = std::env::var("GPUI_A11Y_ACTIVE").as_deref() == Ok("1");
+        let accessible = std::env::var("GPUI_A11Y_ACTIVE").as_deref() != Ok("0");
         let tree = |cx: &mut VisualTestContext| {
             window
                 .update(cx, |_, window, _| window.debug_a11y_tree_json())
@@ -2458,7 +2461,7 @@ mod tests {
         assert_eq!(graph(&mut cx).version, "new");
         assert!(cx.debug_bounds("headphone-measurement-details").is_some());
         assert!(cx.debug_bounds("headphone-graph-share").is_none());
-        if std::env::var("GPUI_A11Y_ACTIVE").as_deref() == Ok("1") {
+        if std::env::var("GPUI_A11Y_ACTIVE").as_deref() != Ok("0") {
             let tree = window
                 .update(&mut cx, |_, window, _| window.debug_a11y_tree_json())
                 .unwrap()
@@ -2486,7 +2489,7 @@ mod tests {
         cx.run_until_parked();
         assert!(cx.debug_bounds(picker).unwrap().top() < px(500.0));
         click(&mut cx, picker);
-        if std::env::var("GPUI_A11Y_ACTIVE").as_deref() == Ok("1") {
+        if std::env::var("GPUI_A11Y_ACTIVE").as_deref() != Ok("0") {
             let tree = window
                 .update(&mut cx, |_, window, _| window.debug_a11y_tree_json())
                 .unwrap()
@@ -2782,7 +2785,7 @@ mod tests {
         assert!(cursor(&mut cx) > initial);
         click(&mut cx, "plot-values-toggle");
         assert!(cx.debug_bounds("plot-values-list").is_some());
-        if std::env::var("GPUI_A11Y_ACTIVE").as_deref() == Ok("1") {
+        if std::env::var("GPUI_A11Y_ACTIVE").as_deref() != Ok("0") {
             window
                 .update(&mut cx, |app, _, cx| {
                     app.headphones.inspection.set_cursor(200.0);
@@ -2911,7 +2914,7 @@ mod tests {
         click(&mut cx, "plot-curve-0");
         assert_eq!(cursor(&mut cx), inspected);
         assert_eq!(range(&mut cx), inspected_range);
-        if std::env::var("GPUI_A11Y_ACTIVE").as_deref() == Ok("1") {
+        if std::env::var("GPUI_A11Y_ACTIVE").as_deref() != Ok("0") {
             let tree = window
                 .update(&mut cx, |_, window, _| window.debug_a11y_tree_json())
                 .unwrap()

@@ -1000,7 +1000,7 @@ mod tests {
         click(&mut cx, "explore-speaker-eq");
         click(&mut cx, "eq-product-0");
         click(&mut cx, "eq-preset-1");
-        if std::env::var("GPUI_A11Y_ACTIVE").as_deref() == Ok("1") {
+        if std::env::var("GPUI_A11Y_ACTIVE").as_deref() != Ok("0") {
             let tree = window
                 .update(&mut cx, |_, window, _| window.debug_a11y_tree_json())
                 .unwrap()

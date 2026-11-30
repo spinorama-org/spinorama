@@ -596,7 +596,7 @@ mod tests {
         assert!(cx.debug_bounds("gallery-graph-2").is_some());
         assert!(cx.debug_bounds("gallery-graph-0").is_none());
         click(&mut cx, "gallery-graph-2");
-        if std::env::var("GPUI_A11Y_ACTIVE").as_deref() == Ok("1") {
+        if std::env::var("GPUI_A11Y_ACTIVE").as_deref() != Ok("0") {
             let tree = window
                 .update(&mut cx, |_, window, _| window.debug_a11y_tree_json())
                 .unwrap()
@@ -642,7 +642,7 @@ mod tests {
             })
             .unwrap();
         cx.run_until_parked();
-        if std::env::var("GPUI_A11Y_ACTIVE").as_deref() == Ok("1") {
+        if std::env::var("GPUI_A11Y_ACTIVE").as_deref() != Ok("0") {
             let tree = window
                 .update(&mut cx, |_, window, _| window.debug_a11y_tree_json())
                 .unwrap()
@@ -702,7 +702,7 @@ mod tests {
         cx.run_until_parked();
         click(&mut cx, "gallery-saved-filter");
         assert!(cx.debug_bounds("gallery-graph-0").is_none());
-        if std::env::var("GPUI_A11Y_ACTIVE").as_deref() == Ok("1") {
+        if std::env::var("GPUI_A11Y_ACTIVE").as_deref() != Ok("0") {
             let tree = window
                 .update(&mut cx, |_, window, _| window.debug_a11y_tree_json())
                 .unwrap()

@@ -822,7 +822,7 @@ mod tests {
         );
         click(&mut cx, "context-help");
         assert!(cx.debug_bounds("help-topic-title").is_some());
-        if std::env::var("GPUI_A11Y_ACTIVE").as_deref() == Ok("1") {
+        if std::env::var("GPUI_A11Y_ACTIVE").as_deref() != Ok("0") {
             let tree = window
                 .update(&mut cx, |_, window, _| window.debug_a11y_tree_json())
                 .unwrap()

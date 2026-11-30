@@ -1360,7 +1360,7 @@ mod tests {
         set_cursor(&mut cx, 200.0);
         assert!(cx.debug_bounds("plot-value-row-2").is_some());
         assert!(cx.debug_bounds("plot-value-row-3").is_none());
-        if std::env::var("GPUI_A11Y_ACTIVE").as_deref() == Ok("1") {
+        if std::env::var("GPUI_A11Y_ACTIVE").as_deref() != Ok("0") {
             let tree = |cx: &mut VisualTestContext| {
                 window
                     .update(cx, |_, window, _| window.debug_a11y_tree_json())
@@ -1498,7 +1498,7 @@ mod tests {
         click(&mut cx, "generic-notes-toggle");
         assert!(cx.debug_bounds("generic-notes-list").is_some());
         assert!(cx.debug_bounds("plot-values-list").is_none());
-        if std::env::var("GPUI_A11Y_ACTIVE").as_deref() == Ok("1") {
+        if std::env::var("GPUI_A11Y_ACTIVE").as_deref() != Ok("0") {
             let tree = window
                 .update(&mut cx, |_, window, _| window.debug_a11y_tree_json())
                 .unwrap()
@@ -1554,7 +1554,7 @@ mod tests {
                 .unwrap(),
             cursor
         );
-        if std::env::var("GPUI_A11Y_ACTIVE").as_deref() == Ok("1") {
+        if std::env::var("GPUI_A11Y_ACTIVE").as_deref() != Ok("0") {
             click(&mut cx, "plot-values-toggle");
             let tree = window
                 .update(&mut cx, |_, window, _| window.debug_a11y_tree_json())

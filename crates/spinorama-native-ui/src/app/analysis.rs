@@ -2595,7 +2595,7 @@ mod tests {
         assert!(cx.debug_bounds("ranking-copy-link").is_none());
         click(&mut cx, "ranking-filters");
         assert!(cx.debug_bounds("browse-show-results").is_none());
-        if std::env::var("GPUI_A11Y_ACTIVE").as_deref() == Ok("1") {
+        if std::env::var("GPUI_A11Y_ACTIVE").as_deref() != Ok("0") {
             let tree = window
                 .update(&mut cx, |_, window, _| window.debug_a11y_tree_json())
                 .unwrap()
@@ -2656,7 +2656,7 @@ mod tests {
 
         assert!(cx.debug_bounds("ranking-open-measurement-0").is_some());
         assert!(cx.debug_bounds("ranking-open-measurement-2").is_none());
-        if std::env::var("GPUI_A11Y_ACTIVE").as_deref() == Ok("1") {
+        if std::env::var("GPUI_A11Y_ACTIVE").as_deref() != Ok("0") {
             let tree = window
                 .update(&mut cx, |_, window, _| window.debug_a11y_tree_json())
                 .unwrap()
@@ -3434,7 +3434,7 @@ mod tests {
         cx.simulate_window_resize(window.into(), size(px(390.0), px(844.0)));
         let mut cx = VisualTestContext::from_window(window.into(), cx);
         cx.run_until_parked();
-        if std::env::var("GPUI_A11Y_ACTIVE").as_deref() == Ok("1") {
+        if std::env::var("GPUI_A11Y_ACTIVE").as_deref() != Ok("0") {
             let tree = window
                 .update(&mut cx, |_, window, _| window.debug_a11y_tree_json())
                 .unwrap()
@@ -3587,12 +3587,12 @@ mod tests {
                 assert_eq!(app.page, Page::Speaker);
                 assert_eq!(app.selected_speaker.as_deref(), Some("C Tied"));
                 assert_eq!(app.selected_version.as_deref(), Some("vendor-qa"));
-                if std::env::var("GPUI_A11Y_ACTIVE").as_deref() == Ok("1") {
+                if std::env::var("GPUI_A11Y_ACTIVE").as_deref() != Ok("0") {
                     let tree = window
                         .debug_a11y_tree_json()
                         .expect("enabled accessibility tree");
-                    assert!(tree.contains("Speaker, C Tied"), "{tree}");
-                    assert!(tree.contains("Version, vendor-qa"), "{tree}");
+                    assert!(tree.contains("Speaker: C Tied"), "{tree}");
+                    assert!(tree.contains("Version: vendor-qa"), "{tree}");
                 }
             })
             .unwrap();
