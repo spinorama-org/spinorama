@@ -1151,6 +1151,67 @@ impl SpinoramaApp {
         })
     }
 
+    /// One-click versions of the website's curated statistics
+    /// charts (score distributions, LFX, narrow-band deviations).
+    fn statistics_preset_buttons(&self, cx: &mut Context<Self>) -> Div {
+        let presets: [(&'static str, &'static str); 6] = [
+            ("statistics-preset-score", "Score distribution"),
+            ("statistics-preset-sub", "Score w/ sub"),
+            ("statistics-preset-lfx", "LFX"),
+            ("statistics-preset-nbd-on", "NBD on-axis"),
+            ("statistics-preset-nbd-room", "NBD in-room"),
+            ("statistics-preset-smooth", "Smoothness"),
+        ];
+        div()
+            .flex()
+            .flex_wrap()
+            .gap_2()
+            .children(presets.into_iter().map(|(id, label)| {
+                Self::plot_control_action(
+                    id,
+                    Button::new(id, label).variant(ButtonVariant::Secondary),
+                    label,
+                    cx,
+                    move |app, _, cx| {
+                        let query = &mut app.analysis.query;
+                        match id {
+                            "statistics-preset-score" => {
+                                query.view = View::Distribution;
+                                query.subwoofer = false;
+                            }
+                            "statistics-preset-sub" => {
+                                query.view = View::Distribution;
+                                query.subwoofer = true;
+                            }
+                            "statistics-preset-lfx" => {
+                                query.view = View::Custom;
+                                query.kind = Kind::Histogram;
+                                query.x = Metric::Lfx;
+                            }
+                            "statistics-preset-nbd-on" => {
+                                query.view = View::Custom;
+                                query.kind = Kind::Histogram;
+                                query.x = Metric::NbdOn;
+                            }
+                            "statistics-preset-nbd-room" => {
+                                query.view = View::Custom;
+                                query.kind = Kind::Histogram;
+                                query.x = Metric::NbdRoom;
+                            }
+                            _ => {
+                                query.view = View::Custom;
+                                query.kind = Kind::Histogram;
+                                query.x = Metric::SmoothRoom;
+                            }
+                        }
+                        app.analysis.dropdown = None;
+                        app.analysis.changed();
+                        cx.notify();
+                    },
+                )
+            }))
+    }
+
     pub(super) fn render_statistics(&mut self, cx: &mut Context<Self>) -> Div {
         let theme = cx.theme();
         let view = self.analysis.query.view;
@@ -1313,6 +1374,7 @@ impl SpinoramaApp {
                     .flex()
                     .flex_col()
                     .gap_2()
+                    .child(self.statistics_preset_buttons(cx))
                     .when(view == View::Custom, |el| el.child(self.plot_controls(cx)))
                     .child(self.render_saved_views(SavedKind::Statistics, cx))
                     .children(self.statistics_link_button(cx));
@@ -1320,6 +1382,7 @@ impl SpinoramaApp {
             })
         } else {
             body.child(views)
+                .child(self.statistics_preset_buttons(cx))
                 .when(have_chart, |el| el.child(self.statistics_screen_picker(cx)))
                 .child(self.render_saved_views(SavedKind::Statistics, cx))
                 .child(
@@ -2610,6 +2673,37 @@ mod tests {
         window
             .update(&mut cx, |app, _, _| {
                 assert_eq!(app.analysis.ranking.query, "A Pair")
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    async fn curated_statistics_presets_set_the_query(cx: &mut TestAppContext) {
+        cx.set_global(gpui_ui_kit::theme::ThemeState::new());
+        cx.set_global(gpui_design::DesignSystemState::new());
+        let window = cx.add_window(|_, cx| {
+            let mut app = SpinoramaApp::new_offline(cx);
+            app.page = Page::Statistics;
+            app.catalog = Some(serde_json::from_str(crate::analytics::FIXTURE).unwrap());
+            app.catalog_load = LoadState::Loaded;
+            app
+        });
+        cx.simulate_window_resize(window.into(), size(px(1200.0), px(900.0)));
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        cx.run_until_parked();
+        click(&mut cx, "statistics-preset-lfx");
+        window
+            .update(&mut cx, |app, _, _| {
+                assert_eq!(app.analysis.query.view, View::Custom);
+                assert_eq!(app.analysis.query.kind, Kind::Histogram);
+                assert_eq!(app.analysis.query.x, Metric::Lfx);
+            })
+            .unwrap();
+        click(&mut cx, "statistics-preset-sub");
+        window
+            .update(&mut cx, |app, _, _| {
+                assert_eq!(app.analysis.query.view, View::Distribution);
+                assert!(app.analysis.query.subwoofer);
             })
             .unwrap();
     }
