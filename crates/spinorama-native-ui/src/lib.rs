@@ -16,6 +16,7 @@ mod app;
 #[cfg(all(target_os = "macos", feature = "capture-bench"))]
 mod capture_bench;
 mod catalog;
+mod data_export;
 mod catalog_search;
 mod comparison;
 mod eq;

@@ -369,6 +369,42 @@ impl SpinoramaApp {
                     )),
                 )
             })
+            .when(self.has_curve_data(), |el| {
+                let status = self.data_export_status.clone();
+                el.child(
+                    div()
+                        .id("export-data-csv-area")
+                        .debug_selector(|| "export-data-csv".into())
+                        .child(
+                            Button::new("export-data-csv-button", "Export CSV").on_click_event(
+                                cx.listener(|app, _, window, cx| {
+                                    app.export_current_data(
+                                        super::data_export::DataFormat::Csv,
+                                        window,
+                                        cx,
+                                    );
+                                }),
+                            ),
+                        ),
+                )
+                .child(
+                    div()
+                        .id("export-data-json-area")
+                        .debug_selector(|| "export-data-json".into())
+                        .child(
+                            Button::new("export-data-json-button", "Export JSON").on_click_event(
+                                cx.listener(|app, _, window, cx| {
+                                    app.export_current_data(
+                                        super::data_export::DataFormat::Json,
+                                        window,
+                                        cx,
+                                    );
+                                }),
+                            ),
+                        ),
+                )
+                .when_some(status, |el, status| el.child(div().text_sm().child(status)))
+            })
     }
 
     pub(super) fn open_explore(&mut self, page: Page, cx: &mut Context<Self>) {

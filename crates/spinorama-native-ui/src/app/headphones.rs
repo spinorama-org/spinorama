@@ -268,7 +268,7 @@ pub(super) struct Headphones {
     pub(super) browse: HeadphoneSearch,
     pub(super) ranking: HeadphoneSearch,
     selection: Selection,
-    plot: Plot,
+    pub(super) plot: Plot,
     pub(super) inspection: FrequencyInspection,
     pub(super) hidden_traces: HashSet<String>,
     pub(super) display: PlotOverrides,
@@ -279,7 +279,7 @@ pub(super) struct Headphones {
     pub(super) back: Page,
 }
 
-enum Plot {
+pub(super) enum Plot {
     Loading,
     Interactive(PlotData),
     Picture(PlotImage),
@@ -1637,12 +1637,35 @@ impl SpinoramaApp {
                 },
             )
         });
-        let graph_controls = div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .child(picker)
-            .children(pin_button);
+        let graph_controls =
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(picker)
+                .children(pin_button)
+                .when(self.has_curve_data(), |el| {
+                    el.child(
+                        Button::new("export-headphone-data-csv-button", "Export CSV")
+                            .on_click_event(cx.listener(|app, _, window, cx| {
+                                app.export_current_data(
+                                    super::data_export::DataFormat::Csv,
+                                    window,
+                                    cx,
+                                );
+                            })),
+                    )
+                    .child(
+                        Button::new("export-headphone-data-json-button", "Export JSON")
+                            .on_click_event(cx.listener(|app, _, window, cx| {
+                                app.export_current_data(
+                                    super::data_export::DataFormat::Json,
+                                    window,
+                                    cx,
+                                );
+                            })),
+                    )
+                });
         let body = body.when(!full_values && !compact, |el| {
             let mut model = Facet::Category.display(&headphone.shape);
             if !headphone.connectivity.is_empty() {

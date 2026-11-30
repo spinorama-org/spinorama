@@ -211,6 +211,7 @@ pub struct SpinoramaApp {
     capture_protected: bool,
     /// One-shot back target: a graph opened from the gallery returns there.
     pub(super) gallery_return: bool,
+    pub(super) data_export_status: Option<String>,
     /// Shell language (miniapp i18n), persisted in preferences.
     pub(super) language: gpui_ui_kit::i18n::Language,
     pub(super) links: Links,
@@ -510,6 +511,7 @@ impl SpinoramaApp {
             page: Page::Speaker,
             capture_protected: false,
             gallery_return: false,
+            data_export_status: None,
             language: local_state
                 .values()
                 .language

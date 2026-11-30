@@ -1529,6 +1529,41 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn speaker_plot_offers_curve_data_export(cx: &mut TestAppContext) {
+        cx.set_global(gpui_ui_kit::theme::ThemeState::new());
+        cx.set_global(gpui_design::DesignSystemState::new());
+        let fixture =
+            serde_json::from_str(include_str!("../../tests/fixtures/kef-r3-asr-cea2034.json"))
+                .expect("fixture JSON");
+        let window = cx.add_window(|_, cx| {
+            let mut app = SpinoramaApp::new_offline(cx);
+            app.page = Page::Speaker;
+            app.current_section = PlotSection::CEA2034;
+            app.selected_speaker = Some("KEF R3".into());
+            app.selected_version = Some("asr".into());
+            app.cea2034_curves =
+                extract_cea2034_curves_original(&fixture, "CEA2034").expect("CEA2034 curves");
+            app.cea_plot = Some(parse_plot(&fixture).expect("CEA2034 plot"));
+            app.data_load_state = LoadState::Loaded;
+            app
+        });
+        cx.simulate_window_resize(window.into(), size(px(1200.0), px(900.0)));
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("export-data-csv").is_some());
+        assert!(cx.debug_bounds("export-data-json").is_some());
+        window
+            .update(&mut cx, |app, _, _| {
+                let (title, series) = app.current_curve_series().expect("exportable curves");
+                assert!(title.contains("KEF R3"), "{title}");
+                assert!(series.iter().any(|curve| curve.name == "On Axis"));
+                let csv = crate::data_export::to_csv(&series);
+                assert!(csv.starts_with("frequency_hz,"), "{:.40}", csv);
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
     async fn browse_is_a_card_gallery_with_search_on_top(cx: &mut TestAppContext) {
         cx.set_global(gpui_ui_kit::theme::ThemeState::new());
         cx.set_global(gpui_design::DesignSystemState::new());

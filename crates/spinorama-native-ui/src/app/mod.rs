@@ -67,6 +67,7 @@ mod render_sphere;
 mod analysis;
 mod catalogs;
 mod compare;
+mod data_export;
 mod compare_values;
 mod contour_views;
 mod directivity_controls;

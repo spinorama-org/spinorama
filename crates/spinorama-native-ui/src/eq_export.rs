@@ -34,6 +34,17 @@ pub(crate) fn start(
     url: &str,
     contents: String,
 ) -> Task<Result<Option<&'static str>, String>> {
+    export_text(cx, filename(url), contents, "EQ file saved.")
+}
+
+/// Saves generated text (measurement data exports) through the same
+/// platform file flow as EQ presets.
+pub(crate) fn export_text(
+    cx: &App,
+    suggested_name: String,
+    contents: String,
+    saved_message: &'static str,
+) -> Task<Result<Option<&'static str>, String>> {
     #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
     {
         let home = std::env::home_dir().unwrap_or_else(|| ".".into());
@@ -43,7 +54,7 @@ pub(crate) fn start(
         } else {
             &home
         };
-        let destination = cx.prompt_for_new_path(directory, Some(&filename(url)));
+        let destination = cx.prompt_for_new_path(directory, Some(&suggested_name));
         let executor = cx.background_executor().clone();
         cx.spawn(async move |_| {
             let Some(path) = destination
@@ -57,7 +68,7 @@ pub(crate) fn start(
                 .spawn(async move { crate::preferences::replace_file(&path, contents.as_bytes()) })
                 .await
                 .map_err(|error| error.to_string())?;
-            Ok(Some("EQ file saved."))
+            Ok(Some(saved_message))
         })
     }
     #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -65,7 +76,7 @@ pub(crate) fn start(
         let result = cx
             .try_global::<EqFileExporter>()
             .ok_or_else(|| "The system file picker is unavailable.".to_owned())
-            .and_then(|exporter| (exporter.0)(&filename(url), &contents));
+            .and_then(|exporter| (exporter.0)(&suggested_name, &contents));
         Task::ready(result.map(|()| None))
     }
     #[cfg(not(any(
@@ -76,7 +87,7 @@ pub(crate) fn start(
         target_os = "linux"
     )))]
     {
-        let _ = (cx, url, contents);
+        let _ = (cx, suggested_name, contents, saved_message);
         Task::ready(Err("The system file picker is unavailable.".into()))
     }
 }
