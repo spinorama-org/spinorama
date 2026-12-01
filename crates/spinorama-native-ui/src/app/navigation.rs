@@ -1,5 +1,6 @@
 use super::SpinoramaApp;
 use super::headphones::HeadphoneList;
+use super::icons::WebsiteIcon;
 use super::text_input::{with_software_keyboard, with_software_keyboard_search};
 use crate::eq::EqKind;
 use crate::speaker_search::SpeakerSearch;
@@ -7,13 +8,14 @@ use crate::types::{LoadState, PlotSection};
 use gpui::prelude::*;
 use gpui::{
     AccessibleAction, AnyElement, App, Bounds, Context, Div, Edges, ElementId, FontWeight, Image,
-    ObjectFit, Pixels, Point, Role, ScrollStrategy, Stateful, UniformListDecoration,
+    MouseButton, ObjectFit, Pixels, Point, Role, ScrollStrategy, Stateful, UniformListDecoration,
     UniformListScrollHandle, WeakEntity, Window, div, img, px, uniform_list,
 };
 use gpui_design::DesignExt;
 use gpui_ui_kit::theme::ThemeExt;
 use gpui_ui_kit::{
-    Button, ButtonSize, ButtonVariant, Input, Pagination, SearchBar, Spinner, SpinnerSize,
+    Button, ButtonSize, ButtonVariant, IconButton, Input, Pagination, SearchBar, Spinner,
+    SpinnerSize,
 };
 use std::collections::HashMap;
 use std::ops::Range;
@@ -305,8 +307,16 @@ impl SpeakerList {
     }
 }
 
+/// Which Browse header panel is open (website-style menus).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum BrowsePanel {
+    Filters,
+    Sort,
+}
+
 #[derive(Default)]
 pub(super) struct SpeakerListState {
+    pub(super) panel: Option<BrowsePanel>,
     pub(super) query: String,
     pub(super) scroll: UniformListScrollHandle,
     pub(super) search: SpeakerSearch,
@@ -414,13 +424,27 @@ impl SpeakerListState {
     }
 }
 
+/// One website speaker-card metric line: dynamic icon + label.
+#[derive(Clone, Debug, PartialEq)]
+enum CardMetricIcon {
+    /// $ / $$ / $$$ / ? by per-each price, as on the website.
+    Dollars(&'static str),
+    Svg(WebsiteIcon, gpui::Hsla),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct CardMetric {
+    icon: CardMetricIcon,
+    label: String,
+}
+
 #[derive(Clone)]
 struct BrowseRow {
     name: String,
     brand: String,
     model: String,
-    /// Preformatted metric lines mirroring the website speaker card.
-    metrics: Vec<String>,
+    /// Metric lines mirroring the website speaker card.
+    metrics: Vec<CardMetric>,
     details: Option<String>,
 }
 
@@ -846,41 +870,83 @@ impl SpinoramaApp {
                 .into_iter()
                 .map(|row| {
                     // Metric lines mirroring the website speaker card
-                    // (`speaker_card.html`).
-                    let mut metrics = Vec::new();
-                    metrics.push(
-                        row.value(Metric::Price).map_or_else(
-                            || "Price: ?".into(),
-                            |price| format!("Price: ${price:.0}"),
-                        ),
-                    );
+                    // (`speaker_card.html`), icons included: price
+                    // band as dollars, volume icons whose level and
+                    // family follow the scaled metric values.
+                    use super::icons::{
+                        danger_color, info_color, scaled_flatness, scaled_lfx_hz,
+                        scaled_pref_score, success_color, volume_level,
+                    };
+                    let price = row.value(Metric::Price);
+                    let dollars = match price {
+                        None => "?",
+                        Some(value) if value <= 200.0 => "$",
+                        Some(value) if value <= 500.0 => "$$",
+                        Some(_) => "$$$",
+                    };
+                    let raw_score = row.value(Metric::Score);
                     let score = if row.score_is_meaningful() {
-                        row.value(Metric::Score)
+                        raw_score
                     } else {
                         None
                     };
-                    metrics.push(format!(
-                        "Tonality: {}",
-                        score.map_or_else(|| "***".into(), |score| format!("{score:.1}"))
-                    ));
-                    metrics.push(format!(
-                        "Bass extension: {} Hz",
-                        row.value(Metric::Lfx)
-                            .map_or_else(|| "***".into(), |lfx| format!("{lfx:.0}"))
-                    ));
-                    metrics.push(format!(
-                        "Flatness: ±{:.1} dB",
-                        row.value(Metric::Flatness).unwrap_or(0.0)
-                    ));
-                    metrics.push(if row.power == "active" {
-                        "Active".into()
-                    } else {
-                        row.search_range_value(Metric::Sensitivity).map_or_else(
-                            || "Sensitivity: ? dB".into(),
-                            |value| format!("Sensitivity: {value:.0} dB"),
-                        )
-                    });
-                    metrics.push(row.spl_label().unwrap_or_else(|| "SPL ? dB".into()));
+                    let lfx = row.value(Metric::Lfx);
+                    let flatness = row.value(Metric::Flatness).unwrap_or(0.0);
+                    let metrics = vec![
+                        CardMetric {
+                            icon: CardMetricIcon::Dollars(dollars),
+                            label: price.map_or_else(
+                                || "Price: ?".into(),
+                                |price| format!("Price: {price:.0}"),
+                            ),
+                        },
+                        CardMetric {
+                            icon: CardMetricIcon::Svg(
+                                WebsiteIcon::VolumeDanger(volume_level(
+                                    raw_score.map(scaled_pref_score),
+                                )),
+                                danger_color(),
+                            ),
+                            label: format!(
+                                "Tonality: {}",
+                                score.map_or_else(|| "***".into(), |score| format!("{score:.1}"))
+                            ),
+                        },
+                        CardMetric {
+                            icon: CardMetricIcon::Svg(
+                                WebsiteIcon::VolumeInfo(volume_level(lfx.map(scaled_lfx_hz))),
+                                info_color(),
+                            ),
+                            label: format!(
+                                "Bass extension: {} Hz",
+                                lfx.map_or_else(|| "***".into(), |lfx| format!("{lfx:.0}"))
+                            ),
+                        },
+                        CardMetric {
+                            icon: CardMetricIcon::Svg(
+                                WebsiteIcon::VolumeSuccess(volume_level(Some(scaled_flatness(
+                                    flatness,
+                                )))),
+                                success_color(),
+                            ),
+                            label: format!("Flatness: ±{flatness:.1} dB"),
+                        },
+                        CardMetric {
+                            icon: CardMetricIcon::Svg(WebsiteIcon::Circle, success_color()),
+                            label: if row.power == "active" {
+                                "Active".into()
+                            } else {
+                                row.search_range_value(Metric::Sensitivity).map_or_else(
+                                    || "Sensitivity: ? dB".into(),
+                                    |value| format!("Sensitivity: {value:.0} dB"),
+                                )
+                            },
+                        },
+                        CardMetric {
+                            icon: CardMetricIcon::Svg(WebsiteIcon::CircleDot, success_color()),
+                            label: row.spl_label().unwrap_or_else(|| "SPL ? dB".into()),
+                        },
+                    ];
                     let mut detail = Vec::new();
                     if !row.shape.is_empty() {
                         detail.push(crate::speaker_search::category_label(row.shape).to_owned());
@@ -1000,11 +1066,119 @@ impl SpinoramaApp {
         }
     }
 
+    /// Website-style Browse header: search box plus icon-only
+    /// Filter (sliders) and Sort buttons opening the panels.
+    fn browse_header(
+        &mut self,
+        filter_count: usize,
+        have_catalog: bool,
+        panel: Option<BrowsePanel>,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let theme = cx.theme();
+        let search_app = cx.entity().downgrade();
+        let submit_app = search_app.clone();
+        let filter_app = cx.entity().downgrade();
+        let sort_app = cx.entity().downgrade();
+        let filter_label = if filter_count == 0 {
+            "Filter".to_owned()
+        } else {
+            format!("Filter ({filter_count} active)")
+        };
+        div()
+            .id("browse-header")
+            .debug_selector(|| "browse-header".into())
+            .h(px(40.0))
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(with_software_keyboard_search(
+                        SearchBar::new("browse-search")
+                            .value(self.browse.query.clone())
+                            .aria_label(self.tr(crate::strings::Text::SearchSpeakers))
+                            .placeholder(self.tr(crate::strings::Text::SearchByBrandOrModel))
+                            .custom_icon(
+                                WebsiteIcon::Search
+                                    .element(px(16.0))
+                                    .text_color(theme.text_muted),
+                            )
+                            .on_change(move |value, _, cx| {
+                                let _ = search_app.update(cx, |app, cx| {
+                                    app.browse.query = value.to_owned();
+                                    app.browse.reset_scroll();
+                                    cx.notify();
+                                });
+                            })
+                            .on_submit(move |value, _, cx| {
+                                let _ = submit_app.update(cx, |app, cx| {
+                                    if let Ok(matches) = app.browse_rows(value)
+                                        && let [speaker] = matches.as_slice()
+                                    {
+                                        app.open_speaker(speaker.name.clone(), cx);
+                                    }
+                                });
+                            }),
+                    )),
+            )
+            .when(have_catalog, |el| {
+                el.child(
+                    div()
+                        .id("browse-filters-area")
+                        .debug_selector(|| "browse-filters".into())
+                        .child(
+                            IconButton::with_child(
+                                "browse-filter-menu",
+                                WebsiteIcon::Sliders
+                                    .element(px(18.0))
+                                    .text_color(theme.text_primary),
+                            )
+                            .aria_label(filter_label)
+                            .selected(panel == Some(BrowsePanel::Filters) || filter_count > 0)
+                            .on_click(move |_window, cx| {
+                                let _ = filter_app.update(cx, |app, cx| {
+                                    app.close_analysis_select();
+                                    app.browse.panel = (app.browse.panel
+                                        != Some(BrowsePanel::Filters))
+                                    .then_some(BrowsePanel::Filters);
+                                    cx.notify();
+                                });
+                            }),
+                        ),
+                )
+                .child(
+                    div()
+                        .id("browse-sort-area")
+                        .debug_selector(|| "browse-sort-menu".into())
+                        .child(
+                            IconButton::with_child(
+                                "browse-sort-menu",
+                                WebsiteIcon::Sort
+                                    .element(px(18.0))
+                                    .text_color(theme.text_primary),
+                            )
+                            .aria_label("Sort")
+                            .selected(panel == Some(BrowsePanel::Sort))
+                            .on_click(move |_window, cx| {
+                                let _ = sort_app.update(cx, |app, cx| {
+                                    app.close_analysis_select();
+                                    app.browse.panel = (app.browse.panel
+                                        != Some(BrowsePanel::Sort))
+                                    .then_some(BrowsePanel::Sort);
+                                    cx.notify();
+                                });
+                            }),
+                        ),
+                )
+            })
+    }
+
     pub(super) fn render_browse(&mut self, _window: &Window, cx: &mut Context<Self>) -> Div {
         let theme = cx.theme();
         let design = cx.design();
-        let search_app = cx.entity().downgrade();
-        let submit_app = search_app.clone();
         let (rows, filter_error) = match self.browse_rows(&self.browse.query) {
             Ok(rows) => (rows, None),
             Err(error) => (Vec::new(), Some(error)),
@@ -1035,6 +1209,27 @@ impl SpinoramaApp {
         #[cfg(any(target_os = "android", target_os = "ios"))]
         self.report_browse_startup_frame(_window, count);
 
+        // Website-style header menus: pop-down card on wide
+        // screens, full-width panel under the header on narrow ones.
+        let panel = self.browse.panel;
+        let wide = self.content_width >= 900.0;
+        let mut overlay_panel = None;
+        let mut inline_panel = None;
+        if have_catalog && let Some(panel) = panel {
+            if wide {
+                overlay_panel = Some(self.browse_panel_card(
+                    panel,
+                    count,
+                    Some((self.content_height - 140.0).max(240.0)),
+                    cx,
+                ));
+            } else {
+                inline_panel = Some(self.browse_panel_card(panel, count, None, cx));
+            }
+        }
+        let backdrop_app = cx.entity().downgrade();
+        let overlay_bg = theme.overlay_bg;
+
         div()
             .size_full()
             .flex()
@@ -1044,76 +1239,18 @@ impl SpinoramaApp {
             })
             .child(
                 div()
+                    .relative()
                     .flex()
                     .flex_col()
                     .flex_1()
                     .min_h_0()
                     .p(px(design.spacing.card_padding))
                     .gap(px(design.spacing.control_gap))
-                    // Like the website home page: search first, then
-                    // the speaker gallery (no banner/title block).
-                    .child(with_software_keyboard_search(
-                        SearchBar::new("browse-search")
-                            .value(self.browse.query.clone())
-                            .aria_label(self.tr(crate::strings::Text::SearchSpeakers))
-                            .placeholder(self.tr(crate::strings::Text::SearchByBrandOrModel))
-                            .on_change(move |value, _, cx| {
-                                let _ = search_app.update(cx, |app, cx| {
-                                    app.browse.query = value.to_owned();
-                                    app.browse.reset_scroll();
-                                    cx.notify();
-                                });
-                            })
-                            .on_submit(move |value, _, cx| {
-                                let _ = submit_app.update(cx, |app, cx| {
-                                    if let Ok(matches) = app.browse_rows(value)
-                                        && let [speaker] = matches.as_slice()
-                                    {
-                                        app.open_speaker(speaker.name.clone(), cx);
-                                    }
-                                });
-                            }),
-                    ))
-                    .when(have_catalog, |el| {
-                        el.child(
-                            div()
-                                .flex()
-                                .gap_2()
-                                .flex_wrap()
-                                .child(
-                                    div()
-                                        .id("browse-filters-area")
-                                        .debug_selector(|| "browse-filters".into())
-                                        .child(
-                                            Button::new(
-                                                "browse-filters",
-                                                if filter_count == 0 {
-                                                    self.tr(crate::strings::Text::FiltersAndSort).into()
-                                                } else {
-                                                    format!(
-                                                        "{} ({filter_count})",
-                                                        self.tr(crate::strings::Text::FiltersAndSort)
-                                                    )
-                                                },
-                                            )
-                                            .on_click_event(cx.listener(|app, _, _, cx| {
-                                                app.close_analysis_select();
-                                                app.page =
-                                                    Page::SpeakerFilters(SpeakerList::Browse);
-                                                cx.notify();
-                                            })),
-                                        ),
-                                )
-                                .when(count == 0 && filter_count > 0, |el| {
-                                    el.child(
-                                        Button::new("browse-clear-filters", "Clear filters")
-                                            .on_click_event(cx.listener(|app, _, _, cx| {
-                                                app.clear_speaker_filters(SpeakerList::Browse, cx)
-                                            })),
-                                    )
-                                }),
-                        )
-                    })
+                    // Like the website home page: one header row
+                    // with search, filter and sort menus, then the
+                    // speaker gallery (no banner/title block).
+                    .child(self.browse_header(filter_count, have_catalog, panel, cx))
+                    .children(inline_panel)
                     .child(
                         div()
                             .flex()
@@ -1298,9 +1435,33 @@ impl SpinoramaApp {
                                                                 )
                                                                 .children(row.metrics.iter().map(|line| {
                                                                     div()
-                                                                        .text_sm()
-                                                                        .truncate()
-                                                                        .child(line.clone())
+                                                                        .flex()
+                                                                        .items_center()
+                                                                        .gap_1()
+                                                                        .child(
+                                                                            div()
+                                                                                .w(px(22.0))
+                                                                                .flex_none()
+                                                                                .flex()
+                                                                                .justify_center()
+                                                                                .child(match &line.icon {
+                                                                                    CardMetricIcon::Dollars(signs) => div()
+                                                                                        .text_sm()
+                                                                                        .font_weight(FontWeight::BOLD)
+                                                                                        .child(*signs)
+                                                                                        .into_any_element(),
+                                                                                    CardMetricIcon::Svg(icon, color) => icon
+                                                                                        .element(px(18.0))
+                                                                                        .text_color(*color)
+                                                                                        .into_any_element(),
+                                                                                }),
+                                                                        )
+                                                                        .child(
+                                                                            div()
+                                                                                .text_sm()
+                                                                                .truncate()
+                                                                                .child(line.label.clone()),
+                                                                        )
                                                                 })),
                                                         );
                                                     #[cfg(all(
@@ -1351,7 +1512,42 @@ impl SpinoramaApp {
                                     ),
                             )
                         })
-                    }),
+                    })
+                    .when(overlay_panel.is_some(), |el| {
+                        el.child(
+                            div()
+                                .id("browse-panel-backdrop")
+                                .debug_selector(|| "browse-panel-backdrop".into())
+                                .absolute()
+                                .inset_0()
+                                .bg(overlay_bg)
+                                .on_mouse_down(MouseButton::Left, |_event, _window, cx| {
+                                    cx.stop_propagation();
+                                })
+                                .on_mouse_up(
+                                    MouseButton::Left,
+                                    move |_event, _window, cx| {
+                                        cx.stop_propagation();
+                                        let _ = backdrop_app.update(cx, |app, cx| {
+                                            app.browse.panel = None;
+                                            cx.notify();
+                                        });
+                                    },
+                                ),
+                        )
+                    })
+                    .children(overlay_panel.map(|card| {
+                        div()
+                            .absolute()
+                            .top(px(
+                                design.spacing.card_padding
+                                    + 40.0
+                                    + design.spacing.control_gap,
+                            ))
+                            .right(px(design.spacing.card_padding))
+                            .w(px(600.0))
+                            .child(card)
+                    })),
             )
     }
 
@@ -1779,23 +1975,29 @@ mod tests {
                 let rows = app.browse_rows("").unwrap();
                 let card = rows.iter().find(|row| row.name == "A Pair").unwrap();
                 assert_eq!(card.brand, "A");
-                assert!(
-                    card.metrics.iter().any(|line| line == "Price: $100"),
-                    "{:?}",
-                    card.metrics
-                );
-                assert!(
-                    card.metrics.iter().any(|line| line == "Tonality: 4.0"),
-                    "{:?}",
-                    card.metrics
-                );
-                assert!(
-                    card.metrics
-                        .iter()
-                        .any(|line| line == "Bass extension: 53 Hz"),
-                    "{:?}",
-                    card.metrics
-                );
+                let labels: Vec<_> = card
+                    .metrics
+                    .iter()
+                    .map(|line| line.label.as_str())
+                    .collect();
+                assert!(labels.contains(&"Price: 100"), "{labels:?}");
+                assert!(labels.contains(&"Tonality: 4.0"), "{labels:?}");
+                assert!(labels.contains(&"Bass extension: 53 Hz"), "{labels:?}");
+                // Icons follow the metadata like the website: $100
+                // each is one dollar sign; score 4.0 scales to 30
+                // (volume level 0); 53 Hz scales to 50 (level 1).
+                assert!(matches!(
+                    card.metrics[0].icon,
+                    super::CardMetricIcon::Dollars("$")
+                ));
+                assert!(matches!(
+                    card.metrics[1].icon,
+                    super::CardMetricIcon::Svg(super::WebsiteIcon::VolumeDanger(0), _)
+                ));
+                assert!(matches!(
+                    card.metrics[2].icon,
+                    super::CardMetricIcon::Svg(super::WebsiteIcon::VolumeInfo(1), _)
+                ));
             })
             .unwrap();
     }
@@ -1927,6 +2129,69 @@ mod tests {
         window
             .update(&mut cx, |app, _, _| assert_eq!(app.page, Page::Browse))
             .unwrap();
+    }
+
+    #[gpui::test]
+    async fn browse_header_panels_pop_down_wide_and_stack_narrow(cx: &mut TestAppContext) {
+        cx.set_global(gpui_ui_kit::theme::ThemeState::new());
+        cx.set_global(gpui_design::DesignSystemState::new());
+        let window = cx.add_window(|_, cx| {
+            let mut app = SpinoramaApp::new_offline(cx);
+            app.page = Page::Browse;
+            app.catalog = Some(serde_json::from_str(crate::analytics::FIXTURE).unwrap());
+            app.catalog_load = LoadState::Loaded;
+            app
+        });
+        cx.simulate_window_resize(window.into(), size(px(1200.0), px(1100.0)));
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        cx.run_until_parked();
+        // One header row: search, then filter and sort icon buttons.
+        let search = cx.debug_bounds("browse-search").expect("search");
+        let filters = cx.debug_bounds("browse-filters").expect("filter button");
+        let sort = cx.debug_bounds("browse-sort-menu").expect("sort button");
+        assert!(
+            search.origin.y == filters.origin.y
+                || (search.origin.y - filters.origin.y).abs() < px(24.0)
+        );
+        assert!(filters.origin.x < sort.origin.x);
+        assert!(cx.debug_bounds("browse-filter-panel").is_none());
+
+        click(&mut cx, "browse-filters");
+        let panel = cx
+            .debug_bounds("browse-filter-panel")
+            .expect("filter panel");
+        // Pop-down: narrower than the content and right-aligned.
+        assert!(panel.size.width <= px(600.0));
+        // ALL options: first and last numeric ranges plus facets.
+        assert!(cx.debug_bounds("browse-range-0").is_some());
+        assert!(cx.debug_bounds("browse-range-11").is_some());
+        assert!(cx.debug_bounds("browse-brand-trigger").is_some());
+        assert!(cx.debug_bounds("browse-reviewer-trigger").is_some());
+        assert!(cx.debug_bounds("browse-quality-0").is_some());
+        // Backdrop click (bottom-left, away from the panel) closes it.
+        let backdrop = cx.debug_bounds("browse-panel-backdrop").expect("backdrop");
+        let away = gpui::point(backdrop.origin.x + px(20.0), backdrop.bottom() - px(20.0));
+        cx.simulate_mouse_down(away, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_up(away, MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("browse-filter-panel").is_none());
+
+        click(&mut cx, "browse-sort-menu");
+        assert!(cx.debug_bounds("browse-sort-panel").is_some());
+        assert!(cx.debug_bounds("browse-sort-trigger").is_some());
+        click(&mut cx, "browse-sort-menu");
+        assert!(cx.debug_bounds("browse-sort-panel").is_none());
+
+        // Narrow: the panel stacks full-width under the header.
+        cx.simulate_window_resize(window.into(), size(px(390.0), px(844.0)));
+        cx.run_until_parked();
+        click(&mut cx, "browse-filters");
+        let panel = cx
+            .debug_bounds("browse-filter-panel")
+            .expect("stacked panel");
+        assert!(panel.size.width > px(300.0));
+        let header = cx.debug_bounds("browse-header").expect("header");
+        assert!(panel.origin.y >= header.bottom());
     }
 
     #[gpui::test]

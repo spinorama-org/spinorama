@@ -81,6 +81,7 @@ mod frequency_panel;
 mod gallery;
 mod headphone_plot;
 mod headphones;
+mod icons;
 mod link_screen;
 mod local_measurement;
 mod navigation;

@@ -2585,7 +2585,7 @@ mod tests {
 
         click(&mut cx, "ranking-filters");
         assert!(cx.debug_bounds("browse-reviewer-trigger").is_some());
-        assert!(cx.debug_bounds("browse-range-trigger").is_some());
+        assert!(cx.debug_bounds("browse-range-0").is_some());
         assert!(cx.debug_bounds("browse-show-results").is_some());
         let inverted = shared.replace("priceMax=100", "priceMax=99");
         window

@@ -922,7 +922,7 @@ mod tests {
         assert_eq!(params["reviewer"], "ASR");
         assert_eq!(params["sort"], "price");
         click(&mut cx, "eq-filters");
-        assert!(cx.debug_bounds("browse-range-trigger").is_some());
+        assert!(cx.debug_bounds("browse-range-0").is_some());
         click(&mut cx, "speaker-clear-filters");
         click(&mut cx, "browse-show-results");
         assert!(cx.debug_bounds("eq-product-1").is_some());
