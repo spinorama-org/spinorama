@@ -40,6 +40,7 @@ struct Measurement {
     review_published: Option<Number>,
     reviews: Option<BTreeMap<String, String>>,
     notes: Option<String>,
+    extras: Option<Extras>,
     pref_rating: Option<Rating>,
     pref_rating_eq: Option<Rating>,
     estimates: Option<Estimates>,
@@ -47,6 +48,11 @@ struct Measurement {
     sensitivity: Option<Sensitivity>,
     specifications: Option<Specifications>,
     plot_images: Option<PlotImages>,
+}
+
+#[derive(Debug, Deserialize)]
+struct Extras {
+    is_equed: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -463,6 +469,16 @@ impl<'a> Summary<'a> {
         self.sensitivity_at_one_meter()
             .or_else(|| self.value(Metric::Sensitivity))
             .filter(|value| *value != 0.0)
+    }
+
+    /// True when the measurement was already processed with an
+    /// equalizer (`extras.is_equed` in the metadata).
+    pub(crate) fn is_equed(self) -> bool {
+        self.measurement
+            .extras
+            .as_ref()
+            .and_then(|extras| extras.is_equed)
+            .unwrap_or(false)
     }
 
     pub(crate) fn estimates(self) -> Option<&'a Estimates> {

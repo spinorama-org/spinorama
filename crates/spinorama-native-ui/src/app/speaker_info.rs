@@ -8,7 +8,7 @@ use gpui::prelude::*;
 use gpui::{Context, Div, FontWeight, ObjectFit, Role, Stateful, div, img, px};
 use gpui_design::DesignExt;
 use gpui_ui_kit::theme::ThemeExt;
-use gpui_ui_kit::{Button, ButtonVariant};
+use gpui_ui_kit::{Alert, AlertVariant, Button, ButtonVariant};
 
 pub(super) fn source_name(origin: &str) -> &str {
     match origin {
@@ -87,6 +87,7 @@ impl SpinoramaApp {
             "high" => "High",
             "medium" => "Medium",
             "low" => "Low",
+            "" | "?" | "unknown" if row.format() == "klippel" => "High",
             "" | "?" | "unknown" => "Unknown",
             other => other,
         };
@@ -211,6 +212,21 @@ impl SpinoramaApp {
             }
         }
         let dispersion = row.dispersion();
+        let default_measurement = self
+            .catalog
+            .as_ref()
+            .and_then(|catalog| catalog.default_measurement(name))
+            .filter(|default| default.version != version);
+        let shape_note = matches!(
+            row.shape,
+            "inwall" | "surround" | "omnidirectional" | "cbt" | "panel" | "toursound"
+        )
+        .then(|| {
+            format!(
+                "Note: The tonality (Preference) score does not make sense for {} speakers. Don't give too much credit to the value.",
+                row.shape
+            )
+        });
         let size_mm = match (
             row.specification_value(Metric::Width),
             row.specification_value(Metric::Height),
@@ -249,6 +265,39 @@ impl SpinoramaApp {
             .flex()
             .flex_col()
             .gap_3()
+            .when_some(default_measurement, |el, default| {
+                el.child(
+                    div()
+                        .id("speaker-default-warning")
+                        .debug_selector(|| "speaker-default-warning".into())
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(
+                            Alert::new(
+                                "speaker-default-warning-alert",
+                                "We have multiple measurements for this speaker. See the default one (which is higher quality if we have one measurement better than the others).",
+                            )
+                            .title("Warning")
+                            .variant(AlertVariant::Warning),
+                        )
+                        .child(
+                            div()
+                                .id("speaker-show-default-area")
+                                .debug_selector(|| "speaker-show-default".into())
+                                .child(
+                                Button::new(
+                                    "speaker-show-default",
+                                    "See the default measurement",
+                                )
+                                .variant(ButtonVariant::Secondary)
+                                .on_click_event(cx.listener(move |app, _, _, cx| {
+                                    app.select_catalog_measurement(default.clone(), None, cx);
+                                })),
+                            ),
+                        ),
+                )
+            })
             .child(
                 div()
                     .id("speaker-info-model")
@@ -287,6 +336,20 @@ impl SpinoramaApp {
             })
             .when_some(row.notes().map(str::to_owned), |el, note| {
                 el.child(div().text_sm().text_color(theme.text_secondary).child(note))
+            })
+            .when(row.is_equed(), |el| {
+                el.child(
+                    div()
+                        .id("speaker-equed-warning")
+                        .debug_selector(|| "speaker-equed-warning".into())
+                        .child(
+                            Alert::new(
+                                "speaker-equed-warning-alert",
+                                "Warning: this measurement was already processed with an equalizer.",
+                            )
+                            .variant(AlertVariant::Warning),
+                        ),
+                )
             })
             .when(!spec_labels.is_empty() || dispersion.is_some(), |el| {
                 let mut all_specs = spec_labels;
@@ -328,7 +391,9 @@ impl SpinoramaApp {
                         )),
                 )
             })
-            .when(row.score_is_meaningful(), |el| {
+            .when(
+                row.rating().is_some() || row.rating_eq().is_some() || row.estimates().is_some(),
+                |el| {
                 el.child(
                     div()
                         .id("speaker-scores")
@@ -341,6 +406,16 @@ impl SpinoramaApp {
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .child("Preference scores"),
                         )
+                        .when_some(shape_note.clone(), |el, note| {
+                            el.child(
+                                div()
+                                    .id("speaker-score-shape-note")
+                                    .debug_selector(|| "speaker-score-shape-note".into())
+                                    .text_sm()
+                                    .text_color(theme.text_secondary)
+                                    .child(note),
+                            )
+                        })
                         .children(score_lines.into_iter().enumerate().map(
                             |(index, (line, detail))| {
                                 let accessible = match &detail {

@@ -792,7 +792,7 @@ impl SpinoramaApp {
         cx.notify();
     }
 
-    fn select_catalog_measurement(
+    pub(super) fn select_catalog_measurement(
         &mut self,
         measurement: MeasurementRef,
         graph: Option<usize>,
@@ -3277,6 +3277,9 @@ mod display_tests {
             let mut app = SpinoramaApp::new_offline(cx);
             let mut catalog: serde_json::Value =
                 serde_json::from_str(crate::analytics::FIXTURE).unwrap();
+            catalog["A Pair"]["shape"] = "panel".into();
+            catalog["A Pair"]["measurements"]["alt"]["extras"] =
+                serde_json::json!({"is_equed": true});
             catalog["A Pair"]["measurements"]["alt"]["computed_sensitivity"] =
                 serde_json::json!({"computed": 80.4, "sensitivity_1m": 86.0, "distance": 2.0});
             catalog["A Pair"]["measurements"]["alt"]["specifications"] =
@@ -3327,6 +3330,32 @@ mod display_tests {
         assert!(cx.debug_bounds("speaker-scores").is_some());
         assert!(cx.debug_bounds("speaker-eq-0").is_some());
         assert!(cx.debug_bounds("speaker-size-diagram").is_some());
+        // Warnings: already-EQed measurement and odd-shape score note;
+        // the default-measurement banner appears only off-default.
+        assert!(cx.debug_bounds("speaker-equed-warning").is_some());
+        assert!(cx.debug_bounds("speaker-score-shape-note").is_some());
+        assert!(cx.debug_bounds("speaker-default-warning").is_none());
+        window
+            .update(&mut cx, |app, _, cx| {
+                let other = app
+                    .catalog
+                    .as_ref()
+                    .unwrap()
+                    .measurements("A Pair")
+                    .find(|measurement| measurement.version == "asr")
+                    .unwrap();
+                app.select_catalog_measurement(other, None, cx);
+                app.page = super::super::navigation::Page::SpeakerInfo;
+                cx.notify();
+            })
+            .unwrap();
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("speaker-default-warning").is_some());
+        let at = cx.debug_bounds("speaker-show-default").unwrap().center();
+        cx.simulate_mouse_down(at, gpui::MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_up(at, gpui::MouseButton::Left, gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("speaker-default-warning").is_none());
         if std::env::var("GPUI_A11Y_ACTIVE").as_deref() != Ok("0") {
             let tree = window
                 .update(&mut cx, |_, window, _| window.debug_a11y_tree_json())
