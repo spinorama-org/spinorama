@@ -112,6 +112,7 @@ struct Sensitivity {
 
 #[derive(Debug, Deserialize)]
 struct Specifications {
+    sensitivity: Option<Number>,
     impedance: Option<Number>,
     weight: Option<Number>,
     size: Option<Size>,
@@ -411,6 +412,24 @@ impl<'a> Summary<'a> {
         };
         let value = value.value()?;
         Some(format!("{kind} SPL: {value:.0} dB"))
+    }
+
+    /// Card sensitivity as on the website (`get_sensitivity`):
+    /// declared specification first, then computed sensitivity.
+    pub(crate) fn card_sensitivity(self) -> Option<f64> {
+        if let Some(value) = self
+            .measurement
+            .specifications
+            .as_ref()
+            .and_then(|specs| specs.sensitivity.as_ref())
+            .and_then(Number::value)
+            .filter(|value| *value != 0.0)
+        {
+            return Some(value);
+        }
+        self.sensitivity_at_one_meter()
+            .or_else(|| self.value(Metric::Sensitivity))
+            .filter(|value| *value != 0.0)
     }
 
     pub(crate) fn sensitivity_at_one_meter(self) -> Option<f64> {

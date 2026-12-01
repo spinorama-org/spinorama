@@ -936,7 +936,7 @@ impl SpinoramaApp {
                             label: if row.power == "active" {
                                 "Active".into()
                             } else {
-                                row.search_range_value(Metric::Sensitivity).map_or_else(
+                                row.card_sensitivity().map_or_else(
                                     || "Sensitivity: ? dB".into(),
                                     |value| format!("Sensitivity: {value:.0} dB"),
                                 )
@@ -1286,7 +1286,11 @@ impl SpinoramaApp {
                             (((available + gap) / (min_card + gap)).floor() as usize).clamp(1, 6);
                         let card_w = (available - gap * (columns - 1) as f32) / columns as f32;
                         let picture_h = (card_w * 1.5).min(400.0);
-                        let row_h = picture_h + 176.0 + gap;
+                        // Brand + model + six metric rows must fit:
+                        // padding 16 + 2x24 name lines + 6x20 metrics
+                        // + 7x4 gaps = 212.
+                        const CARD_TEXT_H: f32 = 212.0;
+                        let row_h = picture_h + CARD_TEXT_H + gap;
                         // Paginated like the website: 21 speakers per page.
                         let total_pages = count.div_ceil(BROWSE_PAGE_SIZE).max(1);
                         let page = self.browse.page.clamp(1, total_pages);
@@ -1433,8 +1437,15 @@ impl SpinoramaApp {
                                                                         .text_color(theme.text_secondary)
                                                                         .child(row.model.clone()),
                                                                 )
-                                                                .children(row.metrics.iter().map(|line| {
+                                                                .children(row.metrics.iter().enumerate().map(|(metric_index, line)| {
                                                                     div()
+                                                                        .id(ElementId::NamedInteger(
+                                                                            "browse-metric".into(),
+                                                                            (index * 10 + metric_index) as u64,
+                                                                        ))
+                                                                        .debug_selector(move || {
+                                                                            format!("browse-metric-{index}-{metric_index}")
+                                                                        })
                                                                         .flex()
                                                                         .items_center()
                                                                         .gap_1()
@@ -1952,7 +1963,11 @@ mod tests {
         let window = cx.add_window(|_, cx| {
             let mut app = SpinoramaApp::new_offline(cx);
             app.page = Page::Browse;
-            app.catalog = Some(serde_json::from_str(crate::analytics::FIXTURE).unwrap());
+            let mut catalog: serde_json::Value =
+                serde_json::from_str(crate::analytics::FIXTURE).unwrap();
+            catalog["A Pair"]["measurements"]["alt"]["specifications"] =
+                serde_json::json!({"sensitivity": 88.7, "SPL": {"peak": 124}});
+            app.catalog = Some(serde_json::from_value(catalog).unwrap());
             app.catalog_load = LoadState::Loaded;
             app
         });
@@ -1969,6 +1984,19 @@ mod tests {
         assert_eq!(first.top(), second.top());
         assert!(second.left() > first.right(), "{first:?} vs {second:?}");
         assert!(first.size.height > first.size.width, "{first:?}");
+        // All six metric rows fit inside the card (sensitivity and
+        // SPL used to be clipped below the fixed card height).
+        let spl_row = cx
+            .debug_bounds("browse-metric-0-5")
+            .expect("SPL metric row");
+        assert!(
+            spl_row.bottom() <= first.bottom(),
+            "SPL row {spl_row:?} outside card {first:?}"
+        );
+        let sensitivity_row = cx
+            .debug_bounds("browse-metric-0-4")
+            .expect("sensitivity metric row");
+        assert!(sensitivity_row.bottom() <= first.bottom());
         // Card metrics mirror the website speaker card.
         window
             .update(&mut cx, |app, _, _| {
@@ -1998,6 +2026,9 @@ mod tests {
                     card.metrics[2].icon,
                     super::CardMetricIcon::Svg(super::WebsiteIcon::VolumeInfo(1), _)
                 ));
+                // Declared spec sensitivity and peak SPL reach the card.
+                assert!(labels.contains(&"Sensitivity: 89 dB"), "{labels:?}");
+                assert!(labels.contains(&"Peak SPL: 124 dB"), "{labels:?}");
             })
             .unwrap();
     }
