@@ -24,26 +24,48 @@ rm -f ./TAGS ./*/*/TAGS
 rm -f .*~ */*~ */*/*~
 rm -f \.#*\# \#.*\# *.md.tmp \#*\#
 # python venv
-rm -fr spinorama-venv venv .venv
-rm -fr *.pyc src/*/*.pyc
-rm -fr ./.ipynb_checkpoints
-rm -fr ./__pycache__ ./*/__pycache__ ./*/*/__pycache__
-rm -fr ./.pytest_cache ./*/.pytest_cache ./*/*/.pytest_cache
-rm -fr ./.mypy_cache ./*/.mypy_cache ./*/*/.mypy_cache
-rm -fr .ruff_cache
+rm -fr spinorama-venv venv .venv .venv312
+# python caches and packaging metadata, at any depth (never into
+# .git/, the datas/ submodule or node_modules/, removed above)
+find . -path ./.git -prune -o -path ./datas -prune -o -path ./node_modules -prune -o \
+  -type d \( -name __pycache__ -o -name .pytest_cache -o -name .mypy_cache \
+             -o -name .ruff_cache -o -name '*.egg-info' -o -name .ipynb_checkpoints \) \
+  -prune -exec rm -fr {} +
+find . -path ./.git -prune -o -path ./datas -prune -o -path ./node_modules -prune -o \
+  -type f \( -name '*.pyc' -o -name '*.pyo' \) -exec rm -f {} +
 rm -f .coverage coverage.xml
-rm -fr coverage
+rm -fr coverage htmlcov .tox build src/build
 # latex stuff
 rm -fr ./book/.pytest_cache ./book/*.aux ./book/*.bbl ./book/*.blg ./book/*.lof ./book/*.out ./book/*.pdf ./book/*.toc ./book/*.back ./book/tmp ./book/*~
 # Mac stuff
-rm -fr .DS_Store
-# cpython stuff
+find . -path ./.git -prune -o -path ./datas -prune -o -name .DS_Store -exec rm -f {} +
+# cython: generated C, objects, annotation HTML and extension
+# modules next to each .pyx source
+find src -name '*.pyx' | while read -r pyx; do
+  rm -f "${pyx%.pyx}.c" "${pyx%.pyx}.o" "${pyx%.pyx}.html" \
+        "${pyx%.pyx}.so" "${pyx%.pyx}".*.so
+done
+# legacy hand-built extension
 rm -f src/spinorama/c_compute_scores.c
 rm -f src/spinorama/c_compute_scores.so
 rm -f src/spinorama/c_compute_scores.*.so
 rm -f src/spinorama/c_compute_scores.*~
-# rust stuff
+# in-place native extensions (maturin develop, build_ext --inplace)
+find src -type f \( -name '*.so' -o -name '*.pyd' \) -exec rm -f {} +
+# rust: ask cargo (honours CARGO_TARGET_DIR) for the workspace and
+# for the excluded compute_scores_rust crate, then remove any
+# stray target directories and mobile build outputs
+if command -v cargo >/dev/null 2>&1; then
+  cargo clean
+  (cd src/spinorama/compute_scores_rust && cargo clean)
+fi
 rm -fr target
+find crates src -maxdepth 4 -type d -name target -prune -exec rm -fr {} +
+rm -fr crates/spinorama-native-ui/android/gradle/.gradle
+rm -fr crates/spinorama-native-ui/android/gradle/build
+rm -fr crates/spinorama-native-ui/android/gradle/app/build
+rm -fr crates/spinorama-native-ui/android/gradle/app/src/main/jniLibs
+rm -fr crates/spinorama-native-ui/ios/lib
 # spinorama
 rm -fr ./.cache
 rm -fr ./dist
