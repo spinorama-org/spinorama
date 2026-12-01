@@ -126,85 +126,150 @@ enum Destination {
     Page(Page),
     Pareto,
     Equalizer(EqKind),
+    External(&'static str),
 }
 
 #[derive(Clone, Copy)]
 struct NavigationItem {
     id: &'static str,
+    /// Monochrome text glyph mirroring the website menu icons
+    /// (house, scales, table, gear...), in widely covered ranges.
+    icon: &'static str,
     text: crate::strings::Text,
     destination: Destination,
 }
 
 impl NavigationItem {
-    const fn page(id: &'static str, text: crate::strings::Text, page: Page) -> Self {
+    const fn page(
+        id: &'static str,
+        icon: &'static str,
+        text: crate::strings::Text,
+        page: Page,
+    ) -> Self {
         Self {
             id,
+            icon,
             text,
             destination: Destination::Page(page),
         }
     }
+
+    const fn external(
+        id: &'static str,
+        icon: &'static str,
+        text: crate::strings::Text,
+        url: &'static str,
+    ) -> Self {
+        Self {
+            id,
+            icon,
+            text,
+            destination: Destination::External(url),
+        }
+    }
 }
 
-const BROWSE: NavigationItem =
-    NavigationItem::page("sidebar-browse", crate::strings::Text::Browse, Page::Browse);
-const COMPARE: NavigationItem =
-    NavigationItem::page("open-compare", crate::strings::Text::Compare, Page::Compare);
-const EXPLORE: NavigationItem =
-    NavigationItem::page("open-explore", crate::strings::Text::Explore, Page::Explore);
+const BROWSE: NavigationItem = NavigationItem::page(
+    "sidebar-browse",
+    "\u{2302}",
+    crate::strings::Text::Browse,
+    Page::Browse,
+);
+const COMPARE: NavigationItem = NavigationItem::page(
+    "open-compare",
+    "\u{2696}",
+    crate::strings::Text::Compare,
+    Page::Compare,
+);
+const EXPLORE: NavigationItem = NavigationItem::page(
+    "open-explore",
+    "\u{2630}",
+    crate::strings::Text::Explore,
+    Page::Explore,
+);
 const SETTINGS: NavigationItem = NavigationItem::page(
     "open-settings",
+    "\u{2699}",
     crate::strings::Text::Settings,
     Page::Settings,
 );
 const SIMILAR: NavigationItem = NavigationItem::page(
     "explore-similar",
+    "\u{2248}",
     crate::strings::Text::SimilarSpeakers,
     Page::Similar,
 );
 const RANKING: NavigationItem = NavigationItem::page(
     "explore-ranking",
+    "\u{25a6}",
     crate::strings::Text::SpeakerRanking,
     Page::Ranking,
 );
 const STATISTICS: NavigationItem = NavigationItem::page(
     "explore-statistics",
+    "\u{03a3}",
     crate::strings::Text::Statistics,
     Page::Statistics,
 );
 const PARETO: NavigationItem = NavigationItem {
     id: "explore-pareto",
+    icon: "\u{2198}",
     text: crate::strings::Text::ParetoValueChart,
     destination: Destination::Pareto,
 };
 const SPEAKER_EQ: NavigationItem = NavigationItem {
     id: "explore-speaker-eq",
+    icon: "\u{223f}",
     text: crate::strings::Text::SpeakerEq,
     destination: Destination::Equalizer(EqKind::Speaker),
 };
 const HEADPHONES: NavigationItem = NavigationItem::page(
     "explore-headphones",
+    "\u{266b}",
     crate::strings::Text::HeadphoneCatalog,
     Page::HeadphoneBrowse,
 );
 const HEADPHONE_RANKING: NavigationItem = NavigationItem::page(
     "explore-headphone-ranking",
+    "\u{25a6}",
     crate::strings::Text::HeadphoneRanking,
     Page::HeadphoneRanking,
 );
 const HEADPHONE_EQ: NavigationItem = NavigationItem {
     id: "explore-headphone-eq",
+    icon: "\u{223f}",
     text: crate::strings::Text::HeadphoneEq,
     destination: Destination::Equalizer(EqKind::Headphone),
 };
 const ROOM_FIT: NavigationItem = NavigationItem::page(
     "explore-room-fit",
+    "\u{25a3}",
     crate::strings::Text::RoomFit,
     Page::RoomFit,
 );
 const HELP: NavigationItem = NavigationItem::page(
     "explore-help",
+    "?",
     crate::strings::Text::HelpAndLinks,
     Page::Help,
+);
+const WEBSITE: NavigationItem = NavigationItem::external(
+    "sidebar-website",
+    "\u{2197}",
+    crate::strings::Text::Website,
+    crate::catalog::SITE,
+);
+const CODE: NavigationItem = NavigationItem::external(
+    "sidebar-code",
+    "</>",
+    crate::strings::Text::Code,
+    "https://github.com/spinorama-org/spinorama",
+);
+const BUGS: NavigationItem = NavigationItem::external(
+    "sidebar-bugs",
+    "\u{26a0}",
+    crate::strings::Text::Bugs,
+    "https://github.com/spinorama-org/spinorama/issues",
 );
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -385,6 +450,10 @@ impl SpinoramaApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Destination::External(url) = destination {
+            crate::links::open_website(url, cx);
+            return;
+        }
         if matches!(destination, Destination::Page(page) if page == self.page)
             || matches!(destination, Destination::Equalizer(kind) if self.page == Page::EqLibrary && kind == self.eq.kind)
         {
@@ -415,6 +484,7 @@ impl SpinoramaApp {
                 self.open_explore(Page::Statistics, cx);
             }
             Destination::Equalizer(kind) => self.open_eq(kind, None, cx),
+            Destination::External(_) => {}
         }
     }
 
@@ -436,7 +506,7 @@ impl SpinoramaApp {
             Destination::Equalizer(kind) => {
                 matches!(section, Page::EqLibrary | Page::EqPreset) && self.eq.kind == kind
             }
-            Destination::Pareto => false,
+            Destination::Pareto | Destination::External(_) => false,
         }
     }
 
@@ -449,6 +519,7 @@ impl SpinoramaApp {
     ) -> Stateful<Div> {
         let active = self.navigation_selected(item.destination);
         let mut button = Button::new(item.id, self.tr(item.text))
+            .icon_left(item.icon)
             .variant(if active {
                 ButtonVariant::Primary
             } else {
@@ -508,6 +579,8 @@ impl SpinoramaApp {
                     cx.stop_propagation();
                 }
             })
+            .gap_2()
+            .child(div().w(px(20.0)).flex_none().text_center().child(item.icon))
             .child(self.tr(item.text))
     }
 
@@ -684,6 +757,13 @@ impl SpinoramaApp {
                 )
                 .children(items.iter().map(|&item| self.sidebar_item(item, cx)))
         };
+        let section = |content: Div| {
+            div()
+                .border_t_1()
+                .border_color(theme.border)
+                .pt_3()
+                .child(content)
+        };
         div()
             .id("desktop-sidebar")
             .debug_selector(|| "desktop-sidebar".into())
@@ -709,35 +789,21 @@ impl SpinoramaApp {
             )
             .child(group(
                 self.tr(crate::strings::Text::Speakers),
-                &[BROWSE, COMPARE, SIMILAR, RANKING, SPEAKER_EQ],
+                &[
+                    BROWSE, COMPARE, SIMILAR, RANKING, STATISTICS, PARETO, SPEAKER_EQ, ROOM_FIT,
+                ],
                 cx,
             ))
-            .child(group(
-                self.tr(crate::strings::Text::Analysis),
-                &[STATISTICS, PARETO],
+            .child(section(group(
+                self.tr(crate::strings::Text::Headphones),
+                &[HEADPHONES, HEADPHONE_RANKING, HEADPHONE_EQ],
                 cx,
-            ))
-            .child(
-                div()
-                    .border_t_1()
-                    .border_color(theme.border)
-                    .pt_3()
-                    .child(group(
-                        self.tr(crate::strings::Text::Headphones),
-                        &[HEADPHONES, HEADPHONE_RANKING, HEADPHONE_EQ],
-                        cx,
-                    )),
-            )
-            .child(
-                div()
-                    .border_t_1()
-                    .border_color(theme.border)
-                    .pt_2()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .children([SETTINGS, HELP].map(|item| self.sidebar_item(item, cx))),
-            )
+            )))
+            .child(section(group(
+                self.tr(crate::strings::Text::Customisation),
+                &[SETTINGS, HELP, WEBSITE, CODE, BUGS],
+                cx,
+            )))
     }
 
     fn open_speaker(&mut self, name: String, cx: &mut Context<Self>) {
@@ -1825,6 +1891,42 @@ mod tests {
         assert!(cx.debug_bounds("desktop-sidebar").is_none());
         assert!(cx.debug_bounds("open-explore").is_some());
         assert!(cx.debug_bounds("browse-speaker-0").is_some());
+    }
+
+    #[gpui::test]
+    async fn sidebar_sections_order_and_external_links(cx: &mut TestAppContext) {
+        cx.set_global(gpui_ui_kit::theme::ThemeState::new());
+        cx.set_global(gpui_design::DesignSystemState::new());
+        let window = cx.add_window(|_, cx| {
+            let mut app = SpinoramaApp::new_offline(cx);
+            app.page = Page::Browse;
+            app.catalog = Some(serde_json::from_str(crate::analytics::FIXTURE).unwrap());
+            app.catalog_load = LoadState::Loaded;
+            app
+        });
+        cx.simulate_window_resize(window.into(), size(px(1200.0), px(1100.0)));
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        cx.run_until_parked();
+        let top = |cx: &mut VisualTestContext, selector: &'static str| {
+            cx.debug_bounds(selector).expect(selector).origin.y
+        };
+        // Speakers, then Headphones, then Customisation with links.
+        assert!(top(&mut cx, "sidebar-browse") < top(&mut cx, "explore-headphones"));
+        assert!(top(&mut cx, "explore-headphones") < top(&mut cx, "open-settings"));
+        assert!(top(&mut cx, "explore-room-fit") < top(&mut cx, "explore-headphones"));
+        click(&mut cx, "sidebar-bugs");
+        assert_eq!(
+            cx.opened_url().as_deref(),
+            Some("https://github.com/spinorama-org/spinorama/issues")
+        );
+        click(&mut cx, "sidebar-code");
+        assert_eq!(
+            cx.opened_url().as_deref(),
+            Some("https://github.com/spinorama-org/spinorama")
+        );
+        window
+            .update(&mut cx, |app, _, _| assert_eq!(app.page, Page::Browse))
+            .unwrap();
     }
 
     #[gpui::test]
