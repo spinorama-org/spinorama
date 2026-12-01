@@ -507,6 +507,9 @@ impl SpinoramaApp {
 
     pub(super) fn render_speaker_info(&mut self, cx: &mut Context<Self>) -> Div {
         let design = cx.design();
+        if let Some(name) = self.selected_speaker.clone() {
+            self.ensure_speaker_picture(&name, cx);
+        }
         let details = self.render_measurement_info(cx);
         div()
             .size_full()

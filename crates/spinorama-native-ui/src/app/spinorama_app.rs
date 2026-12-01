@@ -716,7 +716,7 @@ impl SpinoramaApp {
     }
 
     /// Loads the website product picture for the Data & EQ section.
-    pub(super) fn load_speaker_picture(&mut self, name: &str, cx: &mut Context<Self>) {
+    pub(super) fn ensure_speaker_picture(&mut self, name: &str, cx: &mut Context<Self>) {
         use super::navigation::{ProductPicture, speaker_picture_url};
         if self
             .speaker_picture
@@ -753,7 +753,6 @@ impl SpinoramaApp {
     }
 
     pub(super) fn select_speaker(&mut self, speaker: String, cx: &mut Context<Self>) {
-        self.load_speaker_picture(&speaker, cx);
         let published = self
             .catalog
             .as_ref()
@@ -799,7 +798,6 @@ impl SpinoramaApp {
         graph: Option<usize>,
         cx: &mut Context<Self>,
     ) {
-        self.load_speaker_picture(&measurement.speaker.clone(), cx);
         if let Some(index) = graph {
             self.select_speaker_graph(index);
         }
@@ -1598,6 +1596,11 @@ impl SpinoramaApp {
 
         let theme = cx.theme();
         let ds = cx.design();
+        if self.is_native_speaker_detail()
+            && let Some(name) = self.selected_speaker.clone()
+        {
+            self.ensure_speaker_picture(&name, cx);
+        }
         let fill = self.is_fill_section();
         let values_open = self.frequency_values_open() || self.contour_values_open();
 
