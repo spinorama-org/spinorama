@@ -212,6 +212,26 @@ impl SpinoramaApp {
         }
         let dispersion = row.dispersion();
         let score_lines = score_narrative(row.rating(), row.rating_eq());
+        // Inline EQ cards mirroring the website Data & EQ tab, when
+        // the EQ library is loaded for this speaker.
+        let inline_presets: Vec<(String, crate::eq::Preset)> = self
+            .eq
+            .library(crate::eq::EqKind::Speaker)
+            .and_then(|library| library.get(name))
+            .map(|product| {
+                let mut presets: Vec<(String, crate::eq::Preset)> = product
+                    .presets()
+                    .map(|(key, preset)| (key.to_owned(), preset.clone()))
+                    .collect();
+                if let Some(default) = product.default_preset()
+                    && let Some(position) = presets.iter().position(|(key, _)| key == default)
+                {
+                    let first = presets.remove(position);
+                    presets.insert(0, first);
+                }
+                presets
+            })
+            .unwrap_or_default();
         let product = name.to_owned();
         let pair = row
             .value(Metric::ScoreEq)
@@ -391,6 +411,63 @@ impl SpinoramaApp {
                                         })),
                                 ),
                         )
+                    }),
+            )
+            .children(
+                inline_presets
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, (key, preset))| {
+                        let product = name.to_owned();
+                        div()
+                            .id(("speaker-eq-card", index))
+                            .debug_selector(move || format!("speaker-eq-{index}"))
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .p_3()
+                            .bg(theme.surface)
+                            .border_1()
+                            .border_color(theme.border)
+                            .rounded(px(cx.design().corners.lg))
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(preset.display_name.clone()),
+                            )
+                            .when_some(preset.guidance(), |el, guidance| {
+                                el.child(
+                                    div()
+                                        .text_sm()
+                                        .text_color(theme.text_secondary)
+                                        .child(guidance),
+                                )
+                            })
+                            .child(
+                                div().text_sm().child(format!(
+                                    "Set preamp gain to: {:.1} dB",
+                                    preset.preamp_gain
+                                )),
+                            )
+                            .child(self.render_eq_filter_table(&preset, cx))
+                            .child(Self::plot_control_action(
+                                format!("speaker-eq-open-{index}"),
+                                Button::new(
+                                    format!("speaker-eq-open-{index}"),
+                                    "Open in EQ library",
+                                )
+                                .variant(ButtonVariant::Secondary),
+                                "Open in EQ library",
+                                cx,
+                                move |app, _window, cx| {
+                                    app.open_eq_preset(
+                                        crate::eq::EqKind::Speaker,
+                                        product.clone(),
+                                        key.clone(),
+                                        cx,
+                                    );
+                                },
+                            ))
                     }),
             )
     }

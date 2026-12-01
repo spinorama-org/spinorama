@@ -183,6 +183,20 @@ impl SpinoramaApp {
         cx.notify();
     }
 
+    /// Opens one preset of a product in the EQ library (used by the
+    /// inline EQ cards on the speaker page).
+    pub(super) fn open_eq_preset(
+        &mut self,
+        kind: EqKind,
+        product: String,
+        key: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_eq(kind, Some(product), cx);
+        self.eq.preset = Some(key);
+        cx.notify();
+    }
+
     pub(super) fn open_eq_link(
         &mut self,
         kind: EqKind,
@@ -795,7 +809,7 @@ impl SpinoramaApp {
             .child(chart)
     }
 
-    fn render_eq_filter_table(&self, preset: &Preset, cx: &App) -> Div {
+    pub(super) fn render_eq_filter_table(&self, preset: &Preset, cx: &App) -> Div {
         let theme = cx.theme();
         let row = |cols: [String; 4]| {
             div()

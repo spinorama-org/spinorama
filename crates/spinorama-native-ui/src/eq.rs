@@ -159,6 +159,29 @@ impl ProductPresets {
 }
 
 impl Preset {
+    /// Usage guidance shown by the website next to known preset
+    /// families (Data & EQ tab).
+    pub(crate) fn guidance(&self) -> Option<&'static str> {
+        Some(match self.display_name.as_str() {
+            "AutomaticEQ (IIR)" => {
+                "This EQ optimises the Harman score and is a good start for far-field listening, like in your living room."
+            }
+            "AutomaticEQ LW (IIR)" => {
+                "This EQ optimises for a flat listening window and is a good start for near-field listening, like on your desk."
+            }
+            "Graphic EQ 15 bands" => "This EQ is designed for a 15-band graphic EQ.",
+            "Graphic EQ 31 bands" => "This EQ is designed for a 31-band graphic EQ.",
+            "flipflop@ASR (IIR)" => "This EQ is designed by ASR member flipflop.",
+            "maiky76@ASR LW (IIR)" => {
+                "This EQ is designed by ASR member maiky76. It optimises for a flat listening window and is a good start for near-field listening, like on your desk."
+            }
+            "maiky76@ASR (IIR)" => {
+                "This EQ is designed by ASR member maiky76. It optimises the Harman score and is a good start for far-field listening, like in your living room."
+            }
+            _ => return None,
+        })
+    }
+
     pub(crate) fn file_url(&self, kind: EqKind) -> Option<String> {
         let filename = self.filename.strip_prefix("./").unwrap_or(&self.filename);
         let dir = match kind {

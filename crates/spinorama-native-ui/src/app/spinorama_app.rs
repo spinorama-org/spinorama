@@ -3251,6 +3251,16 @@ mod display_tests {
             });
             app.catalog = Some(serde_json::from_value(catalog).unwrap());
             app.catalog_load = crate::types::LoadState::Loaded;
+            let library = serde_json::from_value(serde_json::json!({
+                "A Pair": {"default_eq": "autoeq", "eqs": {"autoeq": {
+                    "display_name": "AutomaticEQ (IIR)",
+                    "filename": "./datas/eq/A Pair/iir-autoeq.txt",
+                    "preamp_gain": -2.5,
+                    "peq": [{"type": 3, "freq": 1000.0, "Q": 1.0, "dbGain": -2.0}]
+                }}}
+            }))
+            .unwrap();
+            app.eq.install_library(crate::eq::EqKind::Speaker, Ok(library), true, true);
             app.open_catalog_speaker("A Pair", cx);
             app
         });
@@ -3271,6 +3281,7 @@ mod display_tests {
         assert!(cx.debug_bounds("speaker-estimates").is_some());
         assert!(cx.debug_bounds("speaker-directivity").is_some());
         assert!(cx.debug_bounds("speaker-scores").is_some());
+        assert!(cx.debug_bounds("speaker-eq-0").is_some());
         if std::env::var("GPUI_A11Y_ACTIVE").as_deref() != Ok("0") {
             let tree = window
                 .update(&mut cx, |_, window, _| window.debug_a11y_tree_json())
