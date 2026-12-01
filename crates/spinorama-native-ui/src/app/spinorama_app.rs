@@ -3231,7 +3231,25 @@ mod display_tests {
         cx.set_global(gpui_design::DesignSystemState::new());
         let window = cx.add_window(|_, cx| {
             let mut app = SpinoramaApp::new_offline(cx);
-            app.catalog = Some(serde_json::from_str(crate::analytics::FIXTURE).unwrap());
+            let mut catalog: serde_json::Value =
+                serde_json::from_str(crate::analytics::FIXTURE).unwrap();
+            catalog["A Pair"]["measurements"]["alt"]["computed_sensitivity"] =
+                serde_json::json!({"computed": 80.4, "sensitivity_1m": 86.0, "distance": 2.0});
+            catalog["A Pair"]["measurements"]["alt"]["specifications"] =
+                serde_json::json!({"sensitivity": 88.7, "dispersion": {"horizontal": 90, "vertical": 60}});
+            catalog["A Pair"]["measurements"]["alt"]["estimates"] = serde_json::json!({
+                "ref_3dB": 54.0, "ref_6dB": 48.0, "ref_band": 1.9,
+                "ref_level": 84.0, "ref_from": 300.0, "ref_to": 3000.0,
+                "directivity_horizontal_pos": 60.0, "directivity_horizontal_neg": -60.0,
+                "directivity_vertical_pos": 40.0, "directivity_vertical_neg": -30.0
+            });
+            catalog["A Pair"]["measurements"]["alt"]["pref_rating"] = serde_json::json!({
+                "pref_score": 4.0, "pref_score_wsub": 6.0, "lfx_hz": 53,
+                "nbd_on_axis": 0.31, "nbd_listening_window": 0.29,
+                "nbd_sound_power": 0.33, "nbd_pred_in_room": 0.3,
+                "sm_sound_power": 0.8, "sm_pred_in_room": 0.85, "lfq": 0.9
+            });
+            app.catalog = Some(serde_json::from_value(catalog).unwrap());
             app.catalog_load = crate::types::LoadState::Loaded;
             app.open_catalog_speaker("A Pair", cx);
             app
@@ -3249,6 +3267,31 @@ mod display_tests {
             .unwrap();
         assert!(cx.debug_bounds("speaker-data-eq").is_some());
         assert!(cx.debug_bounds("speaker-info-model").is_some());
+        assert!(cx.debug_bounds("speaker-sensitivity").is_some());
+        assert!(cx.debug_bounds("speaker-estimates").is_some());
+        assert!(cx.debug_bounds("speaker-directivity").is_some());
+        assert!(cx.debug_bounds("speaker-scores").is_some());
+        if std::env::var("GPUI_A11Y_ACTIVE").as_deref() != Ok("0") {
+            let tree = window
+                .update(&mut cx, |_, window, _| window.debug_a11y_tree_json())
+                .unwrap()
+                .expect("enabled accessibility tree");
+            assert!(tree.contains("Company, 88.7 dB"), "{tree}");
+            assert!(
+                tree.contains("Dispersion, 90° horizontal, 60° vertical"),
+                "{tree}"
+            );
+            assert!(
+                tree.contains(
+                    "Tonality (Preference) Score is 4 and would be 6 with a perfect subwoofer."
+                ),
+                "{tree}"
+            );
+            assert!(
+                tree.contains("NBD: ON 0.31, LW 0.29, SP 0.33, PIR 0.3"),
+                "{tree}"
+            );
+        }
     }
 
     #[gpui::test]

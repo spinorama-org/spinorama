@@ -86,38 +86,71 @@ pub(crate) fn measurement_reviews<'a>(
 }
 
 #[derive(Debug, Deserialize)]
-struct Rating {
-    pref_score: Option<f64>,
-    pref_score_wsub: Option<f64>,
-    lfx_hz: Option<f64>,
-    nbd_on_axis: Option<f64>,
-    nbd_pred_in_room: Option<f64>,
-    sm_pred_in_room: Option<f64>,
+pub(crate) struct Rating {
+    pub(crate) pref_score: Option<f64>,
+    pub(crate) pref_score_wsub: Option<f64>,
+    pub(crate) lfx_hz: Option<f64>,
+    pub(crate) lfq: Option<f64>,
+    pub(crate) nbd_on_axis: Option<f64>,
+    pub(crate) nbd_listening_window: Option<f64>,
+    pub(crate) nbd_sound_power: Option<f64>,
+    pub(crate) nbd_pred_in_room: Option<f64>,
+    pub(crate) sm_sound_power: Option<f64>,
+    pub(crate) sm_pred_in_room: Option<f64>,
 }
 
 #[derive(Debug, Deserialize)]
-struct Estimates {
+pub(crate) struct Estimates {
     #[serde(rename = "ref_3dB")]
-    f3: Option<f64>,
+    pub(crate) f3: Option<f64>,
     #[serde(rename = "ref_6dB")]
-    f6: Option<f64>,
-    ref_band: Option<f64>,
+    pub(crate) f6: Option<f64>,
+    pub(crate) ref_band: Option<f64>,
+    pub(crate) ref_level: Option<f64>,
+    pub(crate) ref_from: Option<f64>,
+    pub(crate) ref_to: Option<f64>,
+    #[serde(alias = "dir_horizontal_p")]
+    pub(crate) directivity_horizontal_pos: Option<f64>,
+    #[serde(alias = "dir_horizontal_m")]
+    pub(crate) directivity_horizontal_neg: Option<f64>,
+    #[serde(alias = "dir_vertical_p")]
+    pub(crate) directivity_vertical_pos: Option<f64>,
+    #[serde(alias = "dir_vertical_m")]
+    pub(crate) directivity_vertical_neg: Option<f64>,
 }
 
 #[derive(Debug, Deserialize)]
 struct Sensitivity {
     computed: Option<f64>,
     sensitivity_1m: Option<Number>,
+    distance: Option<f64>,
+}
+
+/// Sensitivity values as presented on the website Data & EQ tab:
+/// declared (company) value and measured values with provenance.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct SensitivityDetail {
+    pub(crate) company: Option<f64>,
+    pub(crate) measured_1m: Option<f64>,
+    pub(crate) measured: Option<f64>,
+    pub(crate) distance_m: Option<f64>,
 }
 
 #[derive(Debug, Deserialize)]
 struct Specifications {
+    dispersion: Option<Dispersion>,
     sensitivity: Option<Number>,
     impedance: Option<Number>,
     weight: Option<Number>,
     size: Option<Size>,
     #[serde(rename = "SPL")]
     spl: Option<Spl>,
+}
+
+#[derive(Debug, Deserialize)]
+struct Dispersion {
+    horizontal: Option<Number>,
+    vertical: Option<Number>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -430,6 +463,53 @@ impl<'a> Summary<'a> {
         self.sensitivity_at_one_meter()
             .or_else(|| self.value(Metric::Sensitivity))
             .filter(|value| *value != 0.0)
+    }
+
+    pub(crate) fn estimates(self) -> Option<&'a Estimates> {
+        self.measurement.estimates.as_ref()
+    }
+
+    pub(crate) fn rating(self) -> Option<&'a Rating> {
+        self.measurement.pref_rating.as_ref()
+    }
+
+    pub(crate) fn rating_eq(self) -> Option<&'a Rating> {
+        self.measurement.pref_rating_eq.as_ref()
+    }
+
+    pub(crate) fn dispersion(self) -> Option<(f64, f64)> {
+        let dispersion = self
+            .measurement
+            .specifications
+            .as_ref()?
+            .dispersion
+            .as_ref()?;
+        Some((
+            dispersion.horizontal.as_ref().and_then(Number::value)?,
+            dispersion.vertical.as_ref().and_then(Number::value)?,
+        ))
+    }
+
+    pub(crate) fn sensitivity_detail(self) -> SensitivityDetail {
+        let data = self
+            .measurement
+            .computed_sensitivity
+            .as_ref()
+            .or(self.measurement.sensitivity.as_ref());
+        SensitivityDetail {
+            company: self
+                .measurement
+                .specifications
+                .as_ref()
+                .and_then(|specs| specs.sensitivity.as_ref())
+                .and_then(Number::value)
+                .filter(|value| *value != 0.0),
+            measured_1m: data
+                .and_then(|data| data.sensitivity_1m.as_ref())
+                .and_then(Number::value),
+            measured: data.and_then(|data| data.computed),
+            distance_m: data.and_then(|data| data.distance),
+        }
     }
 
     pub(crate) fn sensitivity_at_one_meter(self) -> Option<f64> {

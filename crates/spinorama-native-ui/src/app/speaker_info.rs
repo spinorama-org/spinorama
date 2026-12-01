@@ -124,17 +124,7 @@ impl SpinoramaApp {
             Metric::Weight,
             Metric::Impedance,
             Metric::PeakSpl,
-            Metric::Sensitivity,
-            Metric::F3,
-            Metric::F6,
         ];
-        let ratings = Metric::SCORES
-            .into_iter()
-            .filter_map(|metric| {
-                row.value(metric)
-                    .map(|value| (metric.label(), format!("{value:.2}")))
-            })
-            .collect::<Vec<_>>();
         let spec_labels = specs
             .into_iter()
             .filter_map(|metric| {
@@ -158,6 +148,70 @@ impl SpinoramaApp {
                 ))
             })
             .collect::<Vec<_>>();
+        // Sensitivity with provenance, estimates and directivity,
+        // mirroring the website Data & EQ tab.
+        let sensitivity = row.sensitivity_detail();
+        let mut sensitivity_facts: Vec<(&'static str, String)> = Vec::new();
+        if let Some(company) = sensitivity.company {
+            sensitivity_facts.push(("Company", format!("{company:.1} dB")));
+        }
+        if let Some(measured) = sensitivity.measured_1m {
+            sensitivity_facts.push((
+                "Measured at 1 m (300 Hz–3 kHz, 2.83 V)",
+                format!("{measured:.1} dB"),
+            ));
+            if let (Some(raw), Some(distance)) = (sensitivity.measured, sensitivity.distance_m)
+                && (distance - 1.0).abs() > f64::EPSILON
+            {
+                sensitivity_facts.push((
+                    "Measured at measurement distance",
+                    format!("{raw:.1} dB at {distance} m"),
+                ));
+            }
+        } else if let Some(measured) = sensitivity.measured {
+            sensitivity_facts.push((
+                "Measured (300 Hz–3 kHz, 2.83 V)",
+                format!("{measured:.1} dB"),
+            ));
+        }
+        let estimates = row.estimates();
+        let mut estimate_facts: Vec<(&'static str, String)> = Vec::new();
+        if let Some(estimates) = estimates {
+            if let Some(f3) = estimates.f3 {
+                estimate_facts.push(("-3 dB point", format!("{f3:.0} Hz")));
+            }
+            if let Some(f6) = estimates.f6 {
+                estimate_facts.push(("-6 dB point", format!("{f6:.0} Hz")));
+            }
+            if let (Some(level), Some(from), Some(to)) =
+                (estimates.ref_level, estimates.ref_from, estimates.ref_to)
+            {
+                estimate_facts.push((
+                    "Reference level",
+                    format!("{level:.1} dB over {from:.0}–{to:.0} Hz"),
+                ));
+            }
+            if let Some(band) = estimates.ref_band {
+                estimate_facts.push(("Frequency deviation", format!("{band:.1} dB")));
+            }
+        }
+        let mut directivity_facts: Vec<(&'static str, String)> = Vec::new();
+        if let Some(estimates) = estimates {
+            if let (Some(neg), Some(pos)) = (
+                estimates.directivity_horizontal_neg,
+                estimates.directivity_horizontal_pos,
+            ) {
+                directivity_facts.push(("Horizontal", format!("({neg:.0}°, {pos:.0}°)")));
+            }
+            if let (Some(neg), Some(pos)) = (
+                estimates.directivity_vertical_neg,
+                estimates.directivity_vertical_pos,
+            ) {
+                directivity_facts.push(("Vertical", format!("({neg:.0}°, {pos:.0}°)")));
+            }
+        }
+        let dispersion = row.dispersion();
+        let score_lines = score_narrative(row.rating(), row.rating_eq());
         let product = name.to_owned();
         let pair = row
             .value(Metric::ScoreEq)
@@ -194,11 +248,81 @@ impl SpinoramaApp {
             .when_some(row.notes().map(str::to_owned), |el, note| {
                 el.child(div().text_sm().text_color(theme.text_secondary).child(note))
             })
-            .when(!spec_labels.is_empty(), |el| {
-                el.child(fact_section("Specifications", spec_labels))
+            .when(!spec_labels.is_empty() || dispersion.is_some(), |el| {
+                let mut all_specs = spec_labels;
+                if let Some((horizontal, vertical)) = dispersion {
+                    all_specs.push((
+                        "Dispersion",
+                        format!("{horizontal:.0}° horizontal, {vertical:.0}° vertical"),
+                    ));
+                }
+                el.child(fact_section("Specifications", all_specs))
             })
-            .when(!ratings.is_empty() && row.score_is_meaningful(), |el| {
-                el.child(fact_section("Preference scores", ratings))
+            .when(!sensitivity_facts.is_empty(), |el| {
+                el.child(
+                    div()
+                        .id("speaker-sensitivity")
+                        .debug_selector(|| "speaker-sensitivity".into())
+                        .child(fact_section("Sensitivity", sensitivity_facts)),
+                )
+            })
+            .when(!estimate_facts.is_empty(), |el| {
+                el.child(
+                    div()
+                        .id("speaker-estimates")
+                        .debug_selector(|| "speaker-estimates".into())
+                        .child(fact_section("Estimates", estimate_facts)),
+                )
+            })
+            .when(!directivity_facts.is_empty(), |el| {
+                el.child(
+                    div()
+                        .id("speaker-directivity")
+                        .debug_selector(|| "speaker-directivity".into())
+                        .child(fact_section(
+                            "Directivity (-6 dB, 1-10 kHz)",
+                            directivity_facts,
+                        )),
+                )
+            })
+            .when(row.score_is_meaningful(), |el| {
+                el.child(
+                    div()
+                        .id("speaker-scores")
+                        .debug_selector(|| "speaker-scores".into())
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(
+                            div()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child("Preference scores"),
+                        )
+                        .children(score_lines.into_iter().enumerate().map(
+                            |(index, (line, detail))| {
+                                let accessible = match &detail {
+                                    Some(detail) => format!("{line} {detail}"),
+                                    None => line.clone(),
+                                };
+                                div()
+                                    .id(("speaker-score-line", index))
+                                    .role(Role::Group)
+                                    .aria_label(accessible)
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1()
+                                    .child(div().text_sm().child(line))
+                                    .when_some(detail, |el, detail| {
+                                        el.child(
+                                            div()
+                                                .text_sm()
+                                                .text_color(theme.text_secondary)
+                                                .child(detail),
+                                        )
+                                    })
+                            },
+                        )),
+                )
             })
             .when(!reviews.is_empty(), |el| {
                 el.child(div().font_weight(FontWeight::SEMIBOLD).child("Reviews"))
@@ -332,6 +456,86 @@ fn date_label(date: f64) -> Option<String> {
         return None;
     }
     Some(format!("{}-{}-{}", &text[..4], &text[4..6], &text[6..]))
+}
+
+/// Website-style preference-score sentences with component details
+/// (NBD/SM/LFQ/LFX), for the reference and EQ ratings.
+fn score_narrative(
+    rating: Option<&crate::catalog::Rating>,
+    rating_eq: Option<&crate::catalog::Rating>,
+) -> Vec<(String, Option<String>)> {
+    fn details(rating: &crate::catalog::Rating) -> Option<String> {
+        let mut groups = Vec::new();
+        let nbd: Vec<String> = [
+            ("ON", rating.nbd_on_axis),
+            ("LW", rating.nbd_listening_window),
+            ("SP", rating.nbd_sound_power),
+            ("PIR", rating.nbd_pred_in_room),
+        ]
+        .into_iter()
+        .filter_map(|(label, value)| value.map(|value| format!("{label} {value}")))
+        .collect();
+        if !nbd.is_empty() {
+            groups.push(format!("NBD: {}", nbd.join(", ")));
+        }
+        let sm: Vec<String> = [
+            ("SP", rating.sm_sound_power),
+            ("PIR", rating.sm_pred_in_room),
+        ]
+        .into_iter()
+        .filter_map(|(label, value)| value.map(|value| format!("{label} {value}")))
+        .collect();
+        if !sm.is_empty() {
+            groups.push(format!("SM: {}", sm.join(", ")));
+        }
+        if let Some(lfq) = rating.lfq {
+            groups.push(format!("LFQ {lfq}"));
+        }
+        if let Some(lfx) = rating.lfx_hz {
+            groups.push(format!("LFX {lfx} Hz"));
+        }
+        (!groups.is_empty()).then(|| format!("Details: {}", groups.join("; ")))
+    }
+    let mut lines = Vec::new();
+    match rating {
+        Some(rating) => lines.push((
+            match (rating.pref_score, rating.pref_score_wsub) {
+                (Some(score), Some(wsub)) => {
+                    format!(
+                        "Tonality (Preference) Score is {score} and would be {wsub} with a perfect subwoofer."
+                    )
+                }
+                (Some(score), None) => format!("Tonality (Preference) Score is {score}."),
+                _ => "Tonality (Preference) Score is *** (measurement is truncated at low frequencies).".into(),
+            },
+            details(rating),
+        )),
+        None => lines.push((
+            "Tonality (Preference) Score is *** (measurement is truncated at low frequencies).".into(),
+            None,
+        )),
+    }
+    match rating_eq {
+        Some(rating) => lines.push((
+            match (rating.pref_score, rating.pref_score_wsub) {
+                (Some(score), Some(wsub)) => {
+                    format!(
+                        "Tonality (Preference) Score is {score} with an EQ and would be {wsub} with a perfect subwoofer and the same EQ."
+                    )
+                }
+                (Some(score), None) => {
+                    format!("Tonality (Preference) Score is {score} with an EQ.")
+                }
+                _ => "Tonality (Preference) Score with EQ is *** (measurement is truncated at low frequencies).".into(),
+            },
+            details(rating),
+        )),
+        None => lines.push((
+            "Tonality (Preference) Score with EQ is *** (measurement is truncated at low frequencies).".into(),
+            None,
+        )),
+    }
+    lines
 }
 
 pub(super) fn fact_section(
