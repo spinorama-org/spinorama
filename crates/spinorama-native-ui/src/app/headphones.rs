@@ -1689,149 +1689,177 @@ impl SpinoramaApp {
                             })),
                     )
                 });
-        let body = body.when(!full_values && !compact, |el| {
-            let mut model = Facet::Category.display(&headphone.shape);
-            if !headphone.connectivity.is_empty() {
-                let connection = Facet::Connectivity.display(&headphone.connectivity);
-                model.push_str(&format!(" · {connection}"));
-            }
-            if let Some(price) = headphone.price() {
-                model.push_str(&format!(" · ${price:.2}"));
-            }
-            let score = if is_default {
-                "Score"
-            } else {
-                "Default measurement score"
-            };
-            let mut quality = format!("Measurement quality {}", measurement.quality);
-            if let Some(recommendation) = &measurement.recommendation {
-                quality.push_str(&format!(" · Recommended {recommendation}"));
-            }
-            if let Some(mv) = measurement
-                .sensitivity_mv
-                .as_ref()
-                .and_then(Number::value)
-                .filter(|mv| *mv > 0.0)
-            {
-                quality.push_str(&format!(" · {mv} mV at 94 dB SPL"));
-            }
-            el.child(
-                div()
-                    .id("headphone-model-facts")
-                    .role(Role::Group)
-                    .aria_label(model.clone())
-                    .text_color(theme.text_secondary)
-                    .child(model),
-            )
-            .when(
-                headphone.score.is_some() || headphone.score_eq.is_some(),
-                |el| {
-                    let scores = format!(
-                        "{score} {} · With EQ {}",
-                        display_score(headphone.score),
-                        display_score(headphone.score_eq),
-                    );
-                    el.child(
-                        div()
-                            .id("headphone-detail-scores")
-                            .role(Role::Group)
-                            .aria_label(scores.clone())
-                            .text_color(theme.text_secondary)
-                            .child(scores),
-                    )
-                },
-            )
-            .child(
-                div()
-                    .id("headphone-measurement-quality")
-                    .role(Role::Group)
-                    .aria_label(quality.clone())
-                    .text_sm()
-                    .text_color(theme.text_secondary)
-                    .child(quality),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap_2()
-                    .children(
-                        published_reviews(measurement_reviews(
-                            measurement.review.as_deref(),
-                            measurement.reviews.as_ref(),
-                        ))
-                        .enumerate()
-                        .map(|(index, (label, url))| {
-                            let id = format!("headphone-review-{index}");
+        let body =
+            body.when(!full_values && !compact, |el| {
+                let mut model = Facet::Category.display(&headphone.shape);
+                if !headphone.connectivity.is_empty() {
+                    let connection = Facet::Connectivity.display(&headphone.connectivity);
+                    model.push_str(&format!(" · {connection}"));
+                }
+                if let Some(price) = headphone.price() {
+                    model.push_str(&format!(" · ${price:.2}"));
+                }
+                let score = if is_default {
+                    "Score"
+                } else {
+                    "Default measurement score"
+                };
+                let mut quality = format!("Measurement quality {}", measurement.quality);
+                if let Some(recommendation) = &measurement.recommendation {
+                    quality.push_str(&format!(" · Recommended {recommendation}"));
+                }
+                if let Some(mv) = measurement
+                    .sensitivity_mv
+                    .as_ref()
+                    .and_then(Number::value)
+                    .filter(|mv| *mv > 0.0)
+                {
+                    quality.push_str(&format!(" · {mv} mV at 94 dB SPL"));
+                }
+                el.child(
+                    div()
+                        .id("headphone-model-facts")
+                        .role(Role::Group)
+                        .aria_label(model.clone())
+                        .text_color(theme.text_secondary)
+                        .child(model),
+                )
+                .when(
+                    headphone.score.is_some() || headphone.score_eq.is_some(),
+                    |el| {
+                        let scores = format!(
+                            "{score} {} · With EQ {}",
+                            display_score(headphone.score),
+                            display_score(headphone.score_eq),
+                        );
+                        el.child(
+                            div()
+                                .id("headphone-detail-scores")
+                                .role(Role::Group)
+                                .aria_label(scores.clone())
+                                .text_color(theme.text_secondary)
+                                .child(scores),
+                        )
+                    },
+                )
+                .child(
+                    div()
+                        .id("headphone-measurement-quality")
+                        .role(Role::Group)
+                        .aria_label(quality.clone())
+                        .text_sm()
+                        .text_color(theme.text_secondary)
+                        .child(quality),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap_2()
+                        .children(
+                            published_reviews(measurement_reviews(
+                                measurement.review.as_deref(),
+                                measurement.reviews.as_ref(),
+                            ))
+                            .enumerate()
+                            .map(|(index, (label, url))| {
+                                let id = format!("headphone-review-{index}");
+                                Self::plot_control_action(
+                                    id.clone(),
+                                    Button::new(id, label.clone()),
+                                    label,
+                                    cx,
+                                    move |_, _, cx| crate::links::open_website(url.as_str(), cx),
+                                )
+                            }),
+                        )
+                        .when(self.has_curve_data(), |el| {
+                            #[cfg(not(target_family = "wasm"))]
+                            {
+                                el.child(
+                                    div()
+                                        .id("generate-headphone-eq-area")
+                                        .debug_selector(|| "generate-headphone-eq".into())
+                                        .child(
+                                            Button::new(
+                                                "generate-headphone-eq-button",
+                                                if self.eq.generating {
+                                                    "Generating EQ…"
+                                                } else {
+                                                    "Generate EQ"
+                                                },
+                                            )
+                                            .on_click_event(cx.listener(|app, _, window, cx| {
+                                                app.generate_eq_on_device(window, cx);
+                                            })),
+                                        ),
+                                )
+                            }
+                            #[cfg(target_family = "wasm")]
+                            {
+                                el
+                            }
+                        })
+                        .when(
+                            GraphView::ALL
+                                .into_iter()
+                                .any(|view| view != GraphView::Reference && has_eq(view)),
+                            |el| {
+                                let name = graph.name.clone();
+                                el.child(Self::plot_control_action(
+                                    "headphone-eq-presets",
+                                    Button::new("headphone-eq-presets", "EQ presets"),
+                                    "EQ presets",
+                                    cx,
+                                    move |app, _, cx| {
+                                        app.open_eq(EqKind::Headphone, Some(name.clone()), cx)
+                                    },
+                                ))
+                            },
+                        ),
+                )
+                .when(headphone.measurements.len() > 1, |el| {
+                    el.child(div().flex().flex_wrap().gap_2().children(
+                        headphone.measurements.iter().map(|(version, measurement)| {
+                            let label = format!(
+                                "{} · {version}{}{}",
+                                measurement.origin,
+                                if version == &headphone.default_measurement {
+                                    " · Default"
+                                } else {
+                                    ""
+                                },
+                                if measurement.has_public_graphs() == Some(false) {
+                                    " · No public plots"
+                                } else {
+                                    ""
+                                },
+                            );
+                            let id = format!("hp-version-{version}");
+                            let selected = version == &graph.version;
+                            let version = version.clone();
                             Self::plot_control_action(
                                 id.clone(),
-                                Button::new(id, label.clone()),
+                                Button::new(id, label.clone())
+                                    .variant(ButtonVariant::Secondary)
+                                    .selected(selected),
                                 label,
                                 cx,
-                                move |_, _, cx| crate::links::open_website(url.as_str(), cx),
-                            )
-                        }),
-                    )
-                    .when(
-                        GraphView::ALL
-                            .into_iter()
-                            .any(|view| view != GraphView::Reference && has_eq(view)),
-                        |el| {
-                            let name = graph.name.clone();
-                            el.child(Self::plot_control_action(
-                                "headphone-eq-presets",
-                                Button::new("headphone-eq-presets", "EQ presets"),
-                                "EQ presets",
-                                cx,
                                 move |app, _, cx| {
-                                    app.open_eq(EqKind::Headphone, Some(name.clone()), cx)
+                                    app.headphones.selection.version = version.clone();
+                                    app.headphones.selection.view = GraphView::Reference;
+                                    app.prefer_public_headphone_plot();
+                                    app.headphones.reset_plot_view();
+                                    app.headphones.display = PlotOverrides::default();
+                                    app.load_headphone_plot(cx);
                                 },
-                            ))
-                        },
-                    ),
-            )
-            .when(headphone.measurements.len() > 1, |el| {
-                el.child(div().flex().flex_wrap().gap_2().children(
-                    headphone.measurements.iter().map(|(version, measurement)| {
-                        let label = format!(
-                            "{} · {version}{}{}",
-                            measurement.origin,
-                            if version == &headphone.default_measurement {
-                                " · Default"
-                            } else {
-                                ""
-                            },
-                            if measurement.has_public_graphs() == Some(false) {
-                                " · No public plots"
-                            } else {
-                                ""
-                            },
-                        );
-                        let id = format!("hp-version-{version}");
-                        let selected = version == &graph.version;
-                        let version = version.clone();
-                        Self::plot_control_action(
-                            id.clone(),
-                            Button::new(id, label.clone())
-                                .variant(ButtonVariant::Secondary)
-                                .selected(selected),
-                            label,
-                            cx,
-                            move |app, _, cx| {
-                                app.headphones.selection.version = version.clone();
-                                app.headphones.selection.view = GraphView::Reference;
-                                app.prefer_public_headphone_plot();
-                                app.headphones.reset_plot_view();
-                                app.headphones.display = PlotOverrides::default();
-                                app.load_headphone_plot(cx);
-                            },
-                        )
-                        .aria_selected(selected)
-                    }),
-                ))
-            })
-            .children(self.headphone_facts(headphone, measurement, cx))
-        });
+                            )
+                            .aria_selected(selected)
+                        }),
+                    ))
+                })
+                .children(self.headphone_facts(headphone, measurement, cx))
+            });
         let measurement_label = format!(
             "{} · {} · {}{}",
             source_name(&graph.origin),
@@ -2698,6 +2726,52 @@ mod tests {
         click(&mut cx, harman);
         click(&mut cx, pin);
         assert!(cx.debug_bounds(harman).is_none());
+    }
+
+    #[gpui::test]
+    async fn headphone_detail_offers_on_device_eq_generation(cx: &mut TestAppContext) {
+        cx.set_global(gpui_ui_kit::theme::ThemeState::new());
+        cx.set_global(gpui_design::DesignSystemState::new());
+        let window = cx.add_window(|_, cx| {
+            let mut app = SpinoramaApp::new_offline(cx);
+            app.page = Page::HeadphoneDetail;
+            app.headphones.catalog = Some(serde_json::from_str(CATALOG).unwrap());
+            app.headphones.load = LoadState::Loaded;
+            app.headphones.selection = Selection {
+                name: "Acme Buds".into(),
+                version: "new".into(),
+                ..Selection::default()
+            };
+            let figure = serde_json::json!({
+                "data":[
+                    {"name":"Response","x":[20.0,200.0,2000.0,20000.0],"y":[0.0,1.0,2.0,3.0]},
+                    {"name":"Target","x":[20.0,2000.0,20000.0],"y":[1.0,3.0,4.0]}
+                ],
+                "layout":{"xaxis":{"type":"log","range":[20.0_f64.log10(),20000.0_f64.log10()]}}
+            });
+            app.headphones.plot = Plot::Interactive(crate::api::parse_plot(&figure).unwrap());
+            app
+        });
+        cx.simulate_window_resize(window.into(), size(px(1200.0), px(900.0)));
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        cx.run_until_parked();
+        let at = cx
+            .debug_bounds("generate-headphone-eq")
+            .expect("generate EQ button")
+            .center();
+        cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+        // Generation runs on the background executor; by the time the
+        // test parks it has stored a preset and opened it.
+        let stored = window
+            .update(&mut cx, |app, _, _| {
+                app.local_state.values().generated_eq.iter().any(|entry| {
+                    entry.kind == crate::eq::EqKind::Headphone.key() && entry.product == "Acme Buds"
+                })
+            })
+            .unwrap();
+        assert!(stored, "generated preset is stored for the headphone");
     }
 
     #[gpui::test]
