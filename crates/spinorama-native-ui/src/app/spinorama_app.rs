@@ -210,6 +210,7 @@ pub struct SpinoramaApp {
     /// measurement on screen); see `crate::secure_window`.
     capture_protected: bool,
     pub(super) room_fit_ui: super::room_fit::RoomFitUi,
+    pub(super) speaker_picture: Option<(String, super::navigation::ProductPicture)>,
     pub(super) palette_open: bool,
     pub(super) palette_query: String,
     pub(super) palette_selected: usize,
@@ -520,6 +521,7 @@ impl SpinoramaApp {
             page: Page::Speaker,
             capture_protected: false,
             room_fit_ui: super::room_fit::RoomFitUi::default(),
+            speaker_picture: None,
             palette_open: false,
             palette_query: String::new(),
             palette_selected: 0,
@@ -713,7 +715,45 @@ impl SpinoramaApp {
         .detach();
     }
 
+    /// Loads the website product picture for the Data & EQ section.
+    pub(super) fn load_speaker_picture(&mut self, name: &str, cx: &mut Context<Self>) {
+        use super::navigation::{ProductPicture, speaker_picture_url};
+        if self
+            .speaker_picture
+            .as_ref()
+            .is_some_and(|(current, _)| current == name)
+        {
+            return;
+        }
+        let name = name.to_owned();
+        self.speaker_picture = Some((name.clone(), ProductPicture::Loading));
+        let assets = self.public_assets();
+        let url = speaker_picture_url(&name);
+        let task = self.data_task(
+            async move { assets.picture(url).await.map(|picture| picture.value) },
+            cx,
+        );
+        cx.spawn(async move |app: WeakEntity<Self>, cx| {
+            let picture = match task.await {
+                Ok(image) => ProductPicture::Ready(image),
+                Err(_) => ProductPicture::Unavailable,
+            };
+            let _ = app.update(cx, |app, cx| {
+                if app
+                    .speaker_picture
+                    .as_ref()
+                    .is_some_and(|(current, _)| *current == name)
+                {
+                    app.speaker_picture = Some((name.clone(), picture));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     pub(super) fn select_speaker(&mut self, speaker: String, cx: &mut Context<Self>) {
+        self.load_speaker_picture(&speaker, cx);
         let published = self
             .catalog
             .as_ref()
@@ -759,6 +799,7 @@ impl SpinoramaApp {
         graph: Option<usize>,
         cx: &mut Context<Self>,
     ) {
+        self.load_speaker_picture(&measurement.speaker.clone(), cx);
         if let Some(index) = graph {
             self.select_speaker_graph(index);
         }
@@ -3236,7 +3277,7 @@ mod display_tests {
             catalog["A Pair"]["measurements"]["alt"]["computed_sensitivity"] =
                 serde_json::json!({"computed": 80.4, "sensitivity_1m": 86.0, "distance": 2.0});
             catalog["A Pair"]["measurements"]["alt"]["specifications"] =
-                serde_json::json!({"sensitivity": 88.7, "dispersion": {"horizontal": 90, "vertical": 60}});
+                serde_json::json!({"sensitivity": 88.7, "dispersion": {"horizontal": 90, "vertical": 60}, "size": {"width": 480, "height": 810, "depth": 420}});
             catalog["A Pair"]["measurements"]["alt"]["estimates"] = serde_json::json!({
                 "ref_3dB": 54.0, "ref_6dB": 48.0, "ref_band": 1.9,
                 "ref_level": 84.0, "ref_from": 300.0, "ref_to": 3000.0,
@@ -3282,6 +3323,7 @@ mod display_tests {
         assert!(cx.debug_bounds("speaker-directivity").is_some());
         assert!(cx.debug_bounds("speaker-scores").is_some());
         assert!(cx.debug_bounds("speaker-eq-0").is_some());
+        assert!(cx.debug_bounds("speaker-size-diagram").is_some());
         if std::env::var("GPUI_A11Y_ACTIVE").as_deref() != Ok("0") {
             let tree = window
                 .update(&mut cx, |_, window, _| window.debug_a11y_tree_json())

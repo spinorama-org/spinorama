@@ -5,7 +5,7 @@ use crate::eq::EqKind;
 use crate::preferences::Units;
 use crate::speaker_search::category_label;
 use gpui::prelude::*;
-use gpui::{Context, Div, FontWeight, Role, Stateful, div, px};
+use gpui::{Context, Div, FontWeight, ObjectFit, Role, Stateful, div, img, px};
 use gpui_design::DesignExt;
 use gpui_ui_kit::theme::ThemeExt;
 use gpui_ui_kit::{Button, ButtonVariant};
@@ -211,6 +211,14 @@ impl SpinoramaApp {
             }
         }
         let dispersion = row.dispersion();
+        let size_mm = match (
+            row.specification_value(Metric::Width),
+            row.specification_value(Metric::Height),
+            row.specification_value(Metric::Depth),
+        ) {
+            (Some(width), Some(height), Some(depth)) => Some((width, height, depth)),
+            _ => None,
+        };
         let score_lines = score_narrative(row.rating(), row.rating_eq());
         // Inline EQ cards mirroring the website Data & EQ tab, when
         // the EQ library is loaded for this speaker.
@@ -252,6 +260,18 @@ impl SpinoramaApp {
             .when(!subtitle.is_empty(), |el| {
                 el.child(div().text_color(theme.text_secondary).child(subtitle))
             })
+            .when_some(self.speaker_picture_image(name), |el, image| {
+                el.child(
+                    div()
+                        .id("speaker-picture")
+                        .debug_selector(|| "speaker-picture".into())
+                        .w_full()
+                        .h(px(260.0))
+                        .flex()
+                        .justify_center()
+                        .child(img(image).h_full().object_fit(ObjectFit::Contain)),
+                )
+            })
             .child(fact_section(
                 "Measurement",
                 facts
@@ -277,6 +297,9 @@ impl SpinoramaApp {
                     ));
                 }
                 el.child(fact_section("Specifications", all_specs))
+            })
+            .when_some(size_mm, |el, (width, height, depth)| {
+                el.child(self.render_size_diagram(width, height, depth, cx))
             })
             .when(!sensitivity_facts.is_empty(), |el| {
                 el.child(
@@ -470,6 +493,16 @@ impl SpinoramaApp {
                             ))
                     }),
             )
+    }
+
+    /// Product picture for the Data & EQ header, once loaded.
+    fn speaker_picture_image(&self, name: &str) -> Option<std::sync::Arc<gpui::Image>> {
+        match self.speaker_picture.as_ref() {
+            Some((current, super::navigation::ProductPicture::Ready(image))) if current == name => {
+                Some(image.clone())
+            }
+            _ => None,
+        }
     }
 
     pub(super) fn render_speaker_info(&mut self, cx: &mut Context<Self>) -> Div {

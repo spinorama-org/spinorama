@@ -94,6 +94,7 @@ mod session;
 mod settings;
 mod settings_preview;
 mod similar;
+mod size_diagram;
 mod speaker_filters;
 mod speaker_info;
 mod spinorama_app;
