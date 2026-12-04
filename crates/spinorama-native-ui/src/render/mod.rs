@@ -1,4 +1,5 @@
 use d3rs::axis::AxisConfig;
+use d3rs::color::D3Color;
 use d3rs::grid::{GridConfig, render_grid};
 use d3rs::scale::{LinearScale, LogScale, Scale};
 use d3rs::shape::{CurveType, LineConfig, LinePoint, render_line};
@@ -22,6 +23,48 @@ mod callouts;
 pub mod generic;
 pub(crate) mod legend;
 pub(crate) mod plot_text;
+
+pub(crate) fn curve_color(
+    color: D3Color,
+    palette: crate::types::GraphPalette,
+    theme: &Theme,
+) -> D3Color {
+    if palette != crate::types::GraphPalette::Default
+        || theme.variant != gpui_ui_kit::theme::ThemeVariant::Dark
+    {
+        return color;
+    }
+    let luminance = |color: gpui::Rgba| {
+        let linear = |value: f32| {
+            if value <= 0.04045 {
+                value / 12.92
+            } else {
+                ((value + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * linear(color.r) + 0.7152 * linear(color.g) + 0.0722 * linear(color.b)
+    };
+    let minimum = 3.0 * (luminance(theme.surface) + 0.05) - 0.05;
+    let mut candidate = color.to_rgba();
+    while luminance(candidate) < minimum && candidate.r.min(candidate.g).min(candidate.b) < 0.98 {
+        candidate.r += (1.0 - candidate.r) * 0.24;
+        candidate.g += (1.0 - candidate.g) * 0.24;
+        candidate.b += (1.0 - candidate.b) * 0.24;
+    }
+    D3Color::from_rgba(candidate)
+}
+
+pub(crate) fn adapt_plot_colors(
+    plot: &mut crate::types::PlotData,
+    palette: crate::types::GraphPalette,
+    theme: &Theme,
+) {
+    for trace in &mut plot.traces {
+        if trace.mode != crate::types::TraceMode::None && trace.fill.is_none() {
+            trace.color = curve_color(trace.color, palette, theme);
+        }
+    }
+}
 
 /// Leaves roughly two dozen symbols across a typical frequency plot.
 /// Selection happens in screen space so linear and log grids behave alike.
@@ -377,7 +420,7 @@ pub fn freq_spl_plot_margins(
 /// than its container, and flex shrink then scales the chart row and
 /// the bottom-axis row by different factors, drifting the frequency
 /// labels away from the grid lines and curves.
-fn plot_area_width(total_width: f32, margins: &FreqSplPlotMargins) -> f32 {
+pub(crate) fn plot_area_width(total_width: f32, margins: &FreqSplPlotMargins) -> f32 {
     (total_width - margins.left_axis_width - margins.right_axis_width).max(1.0)
 }
 

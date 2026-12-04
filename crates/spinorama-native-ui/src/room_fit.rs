@@ -5,6 +5,8 @@
 
 // Rust guideline compliant 2026-02-21
 
+pub(crate) mod bass;
+
 const SPEED_OF_SOUND: f64 = 343.0;
 const MODE_CEILING_HZ: f64 = 300.0;
 const PILE_UP_HZ: f64 = 3.0;
@@ -31,8 +33,11 @@ pub(crate) struct RoomAnalysis {
     pub(crate) schroeder_hz: f64,
     /// (frequency, dimension) sorted by frequency.
     pub(crate) modes: Vec<(f64, &'static str)>,
+    #[cfg(test)]
     pub(crate) pile_ups: Vec<String>,
+    #[cfg(test)]
     pub(crate) spl_at_seat_1w: Option<f64>,
+    #[cfg(test)]
     pub(crate) watts_for_peaks: Option<f64>,
     pub(crate) verdicts: Vec<String>,
 }
@@ -81,24 +86,24 @@ pub(crate) fn analyze(room: RoomInput, speaker: SpeakerFit) -> RoomAnalysis {
     let watts_for_peaks = spl_at_seat_1w.map(|spl| 10f64.powf((PEAK_TARGET_DB - spl) / 10.0));
 
     let mut verdicts = Vec::new();
-    if let Some(f3) = speaker.f3_hz {
-        if let Some(&(lowest, _)) = modes.first() {
-            if f3 < lowest {
-                verdicts.push(format!(
-                    "Bass (-3 dB at {f3:.0} Hz) extends below the first room mode \
+    if let Some(f3) = speaker.f3_hz
+        && let Some(&(lowest, _)) = modes.first()
+    {
+        if f3 < lowest {
+            verdicts.push(format!(
+                "Bass (-3 dB at {f3:.0} Hz) extends below the first room mode \
                      ({lowest:.0} Hz): expect strong room gain in the pressure zone."
-                ));
-            } else if f3 < schroeder {
-                verdicts.push(format!(
-                    "Bass (-3 dB at {f3:.0} Hz) reaches into the modal region \
+            ));
+        } else if f3 < schroeder {
+            verdicts.push(format!(
+                "Bass (-3 dB at {f3:.0} Hz) reaches into the modal region \
                      (below {schroeder:.0} Hz): placement and EQ will shape the low end."
-                ));
-            } else {
-                verdicts.push(format!(
-                    "Bass rolls off at {f3:.0} Hz, above the modal region \
+            ));
+        } else {
+            verdicts.push(format!(
+                "Bass rolls off at {f3:.0} Hz, above the modal region \
                      ({schroeder:.0} Hz): add a subwoofer for the bottom octave."
-                ));
-            }
+            ));
         }
     }
     if !pile_ups.is_empty() {
@@ -128,8 +133,11 @@ pub(crate) fn analyze(room: RoomInput, speaker: SpeakerFit) -> RoomAnalysis {
         volume_m3: volume,
         schroeder_hz: schroeder,
         modes,
+        #[cfg(test)]
         pile_ups,
+        #[cfg(test)]
         spl_at_seat_1w,
+        #[cfg(test)]
         watts_for_peaks,
         verdicts,
     }

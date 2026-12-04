@@ -1,3 +1,5 @@
+mod editor;
+
 use super::SpinoramaApp;
 use super::catalogs::CatalogFreshness;
 use super::headphones::{HeadphoneList, HeadphoneSearch};
@@ -11,8 +13,8 @@ use crate::headphones::Sort;
 use crate::links;
 use gpui::prelude::*;
 use gpui::{
-    AccessibleAction, App, ClipboardItem, Context, Div, FontWeight, Role, Task, WeakEntity, Window,
-    div, px, uniform_list,
+    App, ClipboardItem, Context, Div, FontWeight, Role, Stateful, Task, WeakEntity, Window, div,
+    px, uniform_list,
 };
 use gpui_design::DesignExt;
 use gpui_ui_kit::theme::ThemeExt;
@@ -52,14 +54,19 @@ pub(super) struct Equalizer {
     pub(super) headphones: HeadphoneSearch,
     product: Option<String>,
     preset: Option<String>,
+    draft: Option<editor::Draft>,
     show_preview: bool,
     show_comparison: bool,
     pub(super) generating: bool,
+    #[cfg(not(target_family = "wasm"))]
+    pub(super) generation_setup: Option<super::autoeq_generate::GenerationInput>,
     pub(super) generation_status: Option<String>,
     pub(super) generated: Vec<crate::preferences::GeneratedEq>,
     file_revision: u64,
     file_action: Option<FileAction>,
     file_status: Option<String>,
+    export_open: bool,
+    filter_table_open: bool,
 }
 
 impl Equalizer {
@@ -113,11 +120,15 @@ impl Equalizer {
         let state = match result {
             Ok(library) => {
                 if self.kind == kind
+                    && self.back != Some(Page::Saved)
                     && let (Some(name), Some(key)) = (&self.product, &self.preset)
                     && library
                         .get(name)
                         .and_then(|product| product.preset(Some(key)))
                         .is_none()
+                    && !self.generated.iter().any(|entry| {
+                        entry.kind == kind.key() && &entry.product == name && &entry.key == key
+                    })
                 {
                     self.reset_preset(None);
                 }
@@ -153,16 +164,53 @@ impl Equalizer {
         )
     }
 
-    fn reset_preset(&mut self, preset: Option<String>) {
+    pub(super) fn reset_preset(&mut self, preset: Option<String>) {
+        self.draft = None;
         self.preset = preset;
         self.show_preview = false;
         self.file_revision = self.file_revision.wrapping_add(1);
         self.file_action = None;
         self.file_status = None;
+        self.export_open = false;
+        self.filter_table_open = false;
     }
 }
 
 impl SpinoramaApp {
+    pub(super) fn store_generated_preset(
+        &mut self,
+        kind: EqKind,
+        product: &str,
+        key: &str,
+        preset: Preset,
+    ) -> Result<(), String> {
+        let entry = crate::preferences::GeneratedEq {
+            kind: kind.key().to_owned(),
+            product: product.to_owned(),
+            key: key.to_owned(),
+            preset,
+        };
+        self.local_state
+            .update(|preferences| {
+                preferences.generated_eq.retain(|existing| {
+                    !(existing.kind == entry.kind
+                        && existing.product == entry.product
+                        && existing.key == entry.key)
+                });
+                preferences.generated_eq.push(entry.clone());
+                Ok(())
+            })
+            .map_err(|error| format!("Could not save the generated preset. {error}"))?;
+        self.eq.generated.retain(|existing| {
+            !(existing.kind == entry.kind
+                && existing.product == entry.product
+                && existing.key == entry.key)
+        });
+        self.eq.generated.push(entry);
+        self.eq.merge_generated(kind);
+        Ok(())
+    }
+
     pub(super) fn open_eq(
         &mut self,
         kind: EqKind,
@@ -183,20 +231,6 @@ impl SpinoramaApp {
         cx.notify();
     }
 
-    /// Opens one preset of a product in the EQ library (used by the
-    /// inline EQ cards on the speaker page).
-    pub(super) fn open_eq_preset(
-        &mut self,
-        kind: EqKind,
-        product: String,
-        key: String,
-        cx: &mut Context<Self>,
-    ) {
-        self.open_eq(kind, Some(product), cx);
-        self.eq.preset = Some(key);
-        cx.notify();
-    }
-
     pub(super) fn open_eq_link(
         &mut self,
         kind: EqKind,
@@ -210,10 +244,154 @@ impl SpinoramaApp {
         self.open_eq(kind, None, cx);
     }
 
+    pub(super) fn eq_job_status(&self) -> Option<Stateful<Div>> {
+        self.eq.generation_status.clone().map(|status| {
+            div()
+                .id("eq-generation-status")
+                .role(Role::Status)
+                .flex()
+                .items_center()
+                .gap_2()
+                .when(self.eq.generating, |el| {
+                    el.child(Spinner::new().size(SpinnerSize::Sm))
+                })
+                .child(status)
+        })
+    }
+
+    pub(super) fn render_saved_presets(&self, cx: &mut Context<Self>) -> Div {
+        let values = self.local_state.values();
+        let saved = values
+            .saved_eq
+            .iter()
+            .cloned()
+            .map(|preset| (preset, false));
+        let generated = values.generated_eq.iter().filter_map(|entry| {
+            let kind = match entry.kind.as_str() {
+                "speaker" => EqKind::Speaker,
+                "headphone" => EqKind::Headphone,
+                _ => return None,
+            };
+            Some((
+                crate::preferences::SavedEq {
+                    kind,
+                    product: entry.product.clone(),
+                    key: entry.key.clone(),
+                    label: entry.preset.display_name.clone(),
+                },
+                true,
+            ))
+        });
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .children(self.eq_job_status())
+            .when(
+                values.saved_eq.is_empty() && values.generated_eq.is_empty(),
+                |el| {
+                    el.child("Save a preset from the EQ library or generate EQ from a measurement.")
+                        .child(
+                            Button::new("saved-open-eq-library", "Open EQ library").on_click_event(
+                                cx.listener(|app, _, _, cx| app.open_eq(EqKind::Speaker, None, cx)),
+                            ),
+                        )
+                },
+            )
+            .children(
+                generated
+                    .chain(saved)
+                    .enumerate()
+                    .map(|(index, (preset, local))| {
+                        let source = if local {
+                            "On this device"
+                        } else {
+                            "Catalogue reference"
+                        };
+                        let label = format!("{} · {} · {source}", preset.product, preset.label);
+                        Button::new(("saved-preset", index), label).on_click_event(cx.listener(
+                            move |app, _, _, cx| {
+                                app.open_eq(preset.kind, Some(preset.product.clone()), cx);
+                                app.eq.reset_preset(Some(preset.key.clone()));
+                                cx.notify();
+                            },
+                        ))
+                    }),
+            )
+    }
+
+    fn toggle_saved_eq(&mut self, reference: crate::preferences::SavedEq, cx: &mut Context<Self>) {
+        let result = self.local_state.update(|preferences| {
+            let saved = &mut preferences.saved_eq;
+            if let Some(index) = saved.iter().position(|item| {
+                item.kind == reference.kind
+                    && item.product == reference.product
+                    && item.key == reference.key
+            }) {
+                saved.remove(index);
+            } else {
+                saved.push(reference);
+            }
+            Ok(())
+        });
+        self.eq.file_status = result.err();
+        cx.notify();
+    }
+
     pub(super) fn load_eq(&mut self, kind: EqKind, cx: &mut Context<Self>) {
         if !self.eq.library_loaded(kind) {
             self.refresh_catalog(cx);
         }
+    }
+
+    fn use_generated_eq_file(
+        &mut self,
+        preset: &Preset,
+        action: FileAction,
+        cx: &mut Context<Self>,
+    ) {
+        if self.eq.file_action.is_some() {
+            return;
+        }
+        let contents = match preset.equalizer_apo() {
+            Ok(contents) => contents,
+            Err(error) => {
+                self.eq.file_status = Some(error);
+                cx.notify();
+                return;
+            }
+        };
+        if action == FileAction::Copy {
+            cx.write_to_clipboard(ClipboardItem::new_string(contents));
+            self.eq.file_status = Some("Generated EQ file copied.".into());
+            cx.notify();
+            return;
+        }
+        self.eq.file_revision = self.eq.file_revision.wrapping_add(1);
+        let revision = self.eq.file_revision;
+        self.eq.file_action = Some(action);
+        self.eq.file_status = None;
+        let export = crate::eq_export::export_text(
+            cx,
+            "spinorama-generated-eq.txt".into(),
+            contents,
+            "Generated EQ file saved.",
+        );
+        cx.spawn(async move |app: WeakEntity<Self>, cx| {
+            let result = export.await;
+            let _ = app.update(cx, |app, cx| {
+                if app.eq.file_revision == revision {
+                    app.eq.file_action = None;
+                    app.eq.file_status = match result {
+                        Ok(message) => message.map(str::to_owned),
+                        Err(error) => Some(format!("{} {error}", action.error_message())),
+                    };
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        cx.notify();
     }
 
     fn use_eq_file(&mut self, url: String, action: FileAction, cx: &mut Context<Self>) {
@@ -283,27 +461,82 @@ impl SpinoramaApp {
             Some(LibraryLoad::Loaded { freshness, .. }) => Some(*freshness),
             _ => None,
         };
-        let body = match load {
-            Some(LibraryLoad::Loaded { library, .. }) => match self.page {
-                Page::EqPreset => self.render_eq_preset(library, cx),
-                _ => self.render_eq_library(library, cx),
-            },
-            Some(LibraryLoad::Error(error)) => div()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(self.tr(crate::strings::Text::CouldNotLoadEqCatalog))
-                .child(div().text_color(theme.text_secondary).child(error.clone()))
-                .when(self.online_requests, |el| {
-                    el.child(Self::catalog_refresh_button("eq-retry", "Retry", cx))
-                }),
-            _ => div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .child(Spinner::new().size(SpinnerSize::Sm))
-                .child(self.tr(crate::strings::Text::LoadingPublishedPresets)),
+        let mut local_presets = EqLibrary::default();
+        let local_selection = self.page == Page::EqPreset
+            && self.eq.generated.iter().any(|entry| {
+                entry.kind == self.eq.kind.key()
+                    && self.eq.product.as_ref() == Some(&entry.product)
+                    && self.eq.preset.as_ref().is_none_or(|key| key == &entry.key)
+            });
+        if local_selection && !self.eq.library_loaded(self.eq.kind) {
+            for entry in self
+                .eq
+                .generated
+                .iter()
+                .filter(|entry| entry.kind == self.eq.kind.key())
+            {
+                local_presets.insert_preset(&entry.product, &entry.key, entry.preset.clone());
+            }
+        }
+        let body = if self.page == Page::EqPreset
+            && let Some(draft) = &self.eq.draft
+        {
+            self.render_eq_editor(draft, cx)
+        } else {
+            match load {
+                Some(LibraryLoad::Loaded { library, .. }) => match self.page {
+                    Page::EqPreset => self.render_eq_preset(library, cx),
+                    _ => self.render_eq_library(library, cx),
+                },
+                _ if local_selection => self.render_eq_preset(&local_presets, cx),
+                Some(LibraryLoad::Error(error)) => div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(self.tr(crate::strings::Text::CouldNotLoadEqCatalog))
+                    .child(div().text_color(theme.text_secondary).child(error.clone()))
+                    .when(self.online_requests, |el| {
+                        el.child(Self::catalog_refresh_button("eq-retry", "Retry", cx))
+                    }),
+                _ => div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(Spinner::new().size(SpinnerSize::Sm))
+                    .child(self.tr(crate::strings::Text::LoadingPublishedPresets)),
+            }
         };
+        let library_picker = (self.page == Page::EqLibrary).then(|| {
+            div().flex().flex_wrap().gap_2().children(
+                [
+                    (EqKind::Speaker, "eq-library-speakers", "Speakers"),
+                    (EqKind::Headphone, "eq-library-headphones", "Headphones"),
+                ]
+                .map(|(kind, id, label)| {
+                    let active = self.eq.kind == kind;
+                    Self::plot_control_action(
+                        id,
+                        Button::new(id, label).selected(active).variant(if active {
+                            ButtonVariant::Primary
+                        } else {
+                            ButtonVariant::Secondary
+                        }),
+                        label,
+                        cx,
+                        move |app, window, cx| {
+                            if app.eq.kind != kind {
+                                super::navigation::dismiss_text_input(window, cx);
+                                app.close_analysis_select();
+                                app.eq.kind = kind;
+                                app.eq.reset_preset(None);
+                                app.load_eq(kind, cx);
+                                cx.notify();
+                            }
+                        },
+                    )
+                }),
+            )
+        });
         div()
             .size_full()
             .flex()
@@ -319,6 +552,8 @@ impl SpinoramaApp {
                     .flex_col()
                     .gap_2()
                     .p(px(design.spacing.card_padding))
+                    .children(library_picker)
+                    .children(self.eq_job_status())
                     .when_some(freshness, |el, freshness| {
                         el.children(self.catalog_notice(freshness, "EQ presets", cx))
                     })
@@ -355,14 +590,15 @@ impl SpinoramaApp {
                         .map(|rows| rows.into_iter().map(|(name, _)| name).collect())
                         .map_err(str::to_owned);
                 }
-                if search.active_filters() > 0 || !matches!(search.sort, Sort::Brand | Sort::Recent)
+                if search.active_filters() > 0
+                    || !matches!(search.filters.sort, Sort::Brand | Sort::Recent)
                 {
                     return Err(missing_catalog());
                 }
                 Ok(library.search_names(
                     &search.words,
-                    search.sort.uses_relevance(&search.words),
-                    search.reverse,
+                    search.filters.sort.uses_relevance(&search.words),
+                    search.filters.reverse,
                 ))
             }
         }
@@ -402,7 +638,7 @@ impl SpinoramaApp {
         let url = url.filter(|_| results.is_ok());
         let status = match &results {
             Ok(names) if names.is_empty() => "No products with EQ match your search.".to_owned(),
-            Ok(names) => format!("{} with published EQ", names.len()),
+            Ok(names) => format!("{} with EQ presets", names.len()),
             Err(error) => error.clone(),
         };
         let products: Vec<_> = results
@@ -410,13 +646,17 @@ impl SpinoramaApp {
             .into_iter()
             .filter_map(|name| {
                 let product = library.get(name)?;
-                let (_, default) = product.preset(None)?;
+                let (key, default) = product.preset(None)?;
                 let count = product.presets().count();
-                let details = if count == 1 {
-                    default.display_name.clone()
+                let source = if self.eq.generated.iter().any(|entry| {
+                    entry.kind == kind.key() && entry.product == name && entry.key == key
+                }) {
+                    "On this device"
                 } else {
-                    format!("{} · {count} presets", default.display_name)
+                    "Published"
                 };
+                let presets = if count == 1 { "preset" } else { "presets" };
+                let details = format!("{} · {count} {presets} · {source}", default.display_name);
                 Some((name.to_owned(), details))
             })
             .collect();
@@ -461,7 +701,11 @@ impl SpinoramaApp {
                     move |app, window, cx| {
                         dismiss_text_input(window, cx);
                         app.close_analysis_select();
-                        app.page = filter_page;
+                        if let Page::HeadphoneFilters(list) = filter_page {
+                            app.open_headphone_filters(list);
+                        } else {
+                            app.page = filter_page;
+                        }
                     },
                 )))
             })
@@ -561,54 +805,328 @@ impl SpinoramaApp {
         let Some((key, preset)) = product.preset(self.eq.preset.as_deref()) else {
             return body.child(self.tr(crate::strings::Text::NoPublishedEqPresets));
         };
+        let body = if self.eq.kind == EqKind::Speaker {
+            let product = name.clone();
+            let original = preset.clone();
+            body.child(
+                Button::new("tune-preset", "Tune a copy").on_click_event(cx.listener(
+                    move |app, _, _, cx| {
+                        app.start_eq_editor(product.clone(), Some(original.clone()), cx);
+                    },
+                )),
+            )
+        } else {
+            body
+        };
         let preview = self.eq.kind == EqKind::Speaker && key == "autoeq";
+        let generated = self.eq.generated.iter().any(|entry| {
+            entry.kind == self.eq.kind.key() && entry.product == *name && entry.key == key
+        });
         let preamp = format!("Preamp {:+.2} dB", preset.preamp_gain);
         let app = cx.entity().downgrade();
+        let count = product.presets().count();
+        let labels_width: f32 = product
+            .presets()
+            .map(|(_, preset)| {
+                crate::render::legend::label_width(
+                    &preset.display_name,
+                    14.0,
+                    FontWeight::MEDIUM,
+                    cx,
+                ) + 32.0
+            })
+            .sum();
+        let inline = count <= 3 && labels_width <= self.content_width;
+        let description = match preset.display_name.as_str() {
+            "AutomaticEQ (IIR)" if self.eq.kind == EqKind::Speaker => {
+                Some("Optimizes the preference score for far-field listening.")
+            }
+            "AutomaticEQ LW (IIR)" => {
+                Some("Flattens the listening window for near-field listening.")
+            }
+            "Graphic EQ 15 bands" => Some("Use with a 15-band graphic equalizer."),
+            "Graphic EQ 31 bands" => Some("Use with a 31-band graphic equalizer."),
+            "flipflop@ASR (IIR)" => Some("Designed by Audio Science Review contributor flipflop."),
+            "maiky76@ASR LW (IIR)" => Some(
+                "Designed by maiky76 to flatten the listening window for near-field listening.",
+            ),
+            "maiky76@ASR (IIR)" => Some(
+                "Designed by maiky76 to optimize the preference score for far-field listening.",
+            ),
+            _ => None,
+        };
         body.child(
             div()
                 .flex()
                 .flex_wrap()
                 .gap_2()
-                .children(
-                    product
-                        .presets()
-                        .enumerate()
-                        .map(|(index, (id, alternative))| {
-                            let id = id.to_owned();
-                            let selected = id == key;
-                            let app = app.clone();
-                            let select = move |cx: &mut App| {
+                .when(count == 1, |el| {
+                    el.child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(preset.display_name.clone()),
+                    )
+                })
+                .when(count > 1 && !inline, |el| {
+                    el.child(
+                        self.choose(
+                            "eq-preset-choice",
+                            None,
+                            key.to_owned(),
+                            product
+                                .presets()
+                                .map(|(id, preset)| (id.to_owned(), preset.display_name.clone()))
+                                .collect(),
+                            cx,
+                            |app, selected, _| app.eq.reset_preset(Some(selected)),
+                        )
+                        .aria_label("EQ preset")
+                        .width(self.content_width.min(360.0)),
+                    )
+                })
+                .when(count > 1 && inline, |el| {
+                    el.child(
+                        gpui_ui_kit::ButtonSet::new("eq-preset-set")
+                            .size(gpui_ui_kit::ButtonSetSize::Sm)
+                            .options(
+                                product
+                                    .presets()
+                                    .map(|(id, preset)| {
+                                        gpui_ui_kit::ButtonSetOption::new(
+                                            id.to_owned(),
+                                            preset.display_name.clone(),
+                                        )
+                                    })
+                                    .collect(),
+                            )
+                            .selected(key.to_owned())
+                            .option_wrapper(|index, button| {
+                                button
+                                    .debug_selector(move || format!("eq-preset-{index}"))
+                                    .into_any_element()
+                            })
+                            .on_change(move |id, _, cx| {
                                 let _ = app.update(cx, |app, cx| {
-                                    app.eq.reset_preset(Some(id.clone()));
+                                    app.eq.reset_preset(Some(id.to_string()));
                                     cx.notify();
                                 });
-                            };
-                            let accessible = select.clone();
-                            div()
-                                .id(("eq-preset-area", index))
-                                .debug_selector(move || format!("eq-preset-{index}"))
-                                .role(Role::Button)
-                                .aria_label(alternative.display_name.clone())
-                                .aria_selected(selected)
-                                .on_a11y_action(AccessibleAction::Click, move |_, _, cx| {
-                                    accessible(cx);
-                                })
-                                .child(
-                                    Button::new(
-                                        ("eq-preset", index),
-                                        alternative.display_name.clone(),
-                                    )
-                                    .selected(selected)
-                                    .variant(if selected {
-                                        ButtonVariant::Primary
-                                    } else {
-                                        ButtonVariant::Secondary
-                                    })
-                                    .on_click(move |_, cx| select(cx)),
-                                )
-                        }),
-                ),
+                            }),
+                    )
+                }),
         )
+        .child(
+            div()
+                .text_sm()
+                .text_color(theme.text_secondary)
+                .child(if generated {
+                    "Generated on this device"
+                } else {
+                    "Published preset"
+                })
+                .children(description.map(|description| div().child(description))),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .gap_2()
+                .child(
+                    Button::new("eq-all-products", "All products").on_click_event(cx.listener(
+                        |app, _, _, cx| {
+                            app.page = Page::EqLibrary;
+                            app.eq.product = None;
+                            app.eq.reset_preset(None);
+                            cx.notify();
+                        },
+                    )),
+                )
+                .when(generated || preset.file_url(self.eq.kind).is_some(), |el| {
+                    el.child(Self::plot_control_action(
+                        "eq-export-panel",
+                        Button::new(
+                            "eq-export-panel",
+                            if self.eq.export_open {
+                                "Hide export options"
+                            } else {
+                                "Export EQ"
+                            },
+                        )
+                        .variant(ButtonVariant::Primary)
+                        .expanded(self.eq.export_open),
+                        "Export equalizer preset",
+                        cx,
+                        |app, _, cx| {
+                            app.eq.export_open = !app.eq.export_open;
+                            cx.notify();
+                        },
+                    ))
+                }),
+        )
+        .when(self.eq.export_open, |el| {
+            el.child(
+                div()
+                    .text_sm()
+                    .child(format!("{name} · {} · {preamp}", preset.display_name)),
+            )
+        })
+        .when_some(
+            preset
+                .file_url(self.eq.kind)
+                .filter(|_| self.eq.export_open),
+            |el, url| {
+                let reference = crate::preferences::SavedEq {
+                    kind: self.eq.kind,
+                    product: name.clone(),
+                    key: key.to_owned(),
+                    label: preset.display_name.clone(),
+                };
+                let saved = self.local_state.values().saved_eq.iter().any(|item| {
+                    item.kind == reference.kind
+                        && item.product == reference.product
+                        && item.key == reference.key
+                });
+                let link = url.clone();
+                let file = url.clone();
+                let export = url.clone();
+                let busy = self.eq.file_action.is_some();
+                let copy_label = if self.eq.file_action == Some(FileAction::Copy) {
+                    "Copying…"
+                } else {
+                    "Copy EQ file"
+                };
+                el.child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap_2()
+                        .child(
+                            Button::new(
+                                "save-eq-reference",
+                                if saved {
+                                    "Remove from Saved"
+                                } else {
+                                    "Save preset"
+                                },
+                            )
+                            .selected(saved)
+                            .on_click_event(cx.listener(
+                                move |app, _, _, cx| app.toggle_saved_eq(reference.clone(), cx),
+                            )),
+                        )
+                        .child(Self::plot_control_action(
+                            "eq-open-file",
+                            Button::new("eq-open-file", self.tr(crate::strings::Text::OpenEqFile)),
+                            "Open EQ file",
+                            cx,
+                            move |_, _, cx| {
+                                crate::links::open_website(&url, cx);
+                            },
+                        ))
+                        .child(Self::plot_control_action(
+                            "eq-copy-file",
+                            Button::new("eq-copy-file", copy_label).disabled(busy),
+                            copy_label,
+                            cx,
+                            move |app, _, cx| app.use_eq_file(file.clone(), FileAction::Copy, cx),
+                        ))
+                        .when(crate::eq_export::available(cx), |el| {
+                            let label = if self.eq.file_action == Some(FileAction::Export) {
+                                "Exporting…"
+                            } else {
+                                "Export EQ file"
+                            };
+                            el.child(Self::plot_control_action(
+                                "eq-export-file",
+                                Button::new("eq-export-file", label).disabled(busy),
+                                label,
+                                cx,
+                                move |app, _, cx| {
+                                    app.use_eq_file(export.clone(), FileAction::Export, cx)
+                                },
+                            ))
+                        })
+                        .child(Self::plot_control_action(
+                            "eq-copy-link",
+                            Button::new(
+                                "eq-copy-link",
+                                self.tr(crate::strings::Text::CopyFileLink),
+                            ),
+                            "Copy file link",
+                            cx,
+                            move |app, _, cx| {
+                                if app.eq.file_action == Some(FileAction::Copy) {
+                                    app.eq.file_revision = app.eq.file_revision.wrapping_add(1);
+                                    app.eq.file_action = None;
+                                }
+                                cx.write_to_clipboard(ClipboardItem::new_string(link.clone()));
+                                app.eq.file_status = Some("File link copied.".into());
+                            },
+                        )),
+                )
+            },
+        )
+        .when(generated && self.eq.export_open, |el| {
+            let for_clipboard = preset.clone();
+            let for_export = preset.clone();
+            let busy = self.eq.file_action.is_some();
+            el.child(div().text_sm().child("Equalizer APO text preset"))
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap_2()
+                        .child(
+                            Button::new("copy-generated-eq", "Copy EQ file")
+                                .disabled(busy)
+                                .on_click_event(cx.listener(move |app, _, _, cx| {
+                                    app.use_generated_eq_file(&for_clipboard, FileAction::Copy, cx);
+                                })),
+                        )
+                        .when(crate::eq_export::available(cx), |el| {
+                            el.child(
+                                Button::new(
+                                    "export-generated-eq",
+                                    if busy {
+                                        "Exporting…"
+                                    } else {
+                                        "Export EQ file"
+                                    },
+                                )
+                                .disabled(busy)
+                                .on_click_event(cx.listener(move |app, _, _, cx| {
+                                    app.use_generated_eq_file(&for_export, FileAction::Export, cx);
+                                })),
+                            )
+                        }),
+                )
+        })
+        .when_some(self.eq.file_status.clone(), |el, status| {
+            el.child(div().text_color(theme.text_secondary).child(status))
+        })
+        .when_some(preset.guidance(), |el, guidance| {
+            el.child(
+                div()
+                    .text_sm()
+                    .text_color(theme.text_secondary)
+                    .child(guidance),
+            )
+        })
+        .when(super::use_phone_display(self.content_width), |el| {
+            el.child(
+                Button::new(
+                    "eq-filter-layout",
+                    if self.eq.filter_table_open {
+                        "Compact filters"
+                    } else {
+                        "Filter table"
+                    },
+                )
+                .on_click_event(cx.listener(|app, _, _, cx| {
+                    app.eq.filter_table_open = !app.eq.filter_table_open;
+                    cx.notify();
+                })),
+            )
+        })
         .child(
             div()
                 .id("eq-preamp")
@@ -618,72 +1136,6 @@ impl SpinoramaApp {
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(preamp),
         )
-        .when_some(preset.file_url(self.eq.kind), |el, url| {
-            let link = url.clone();
-            let file = url.clone();
-            let export = url.clone();
-            let busy = self.eq.file_action.is_some();
-            let copy_label = if self.eq.file_action == Some(FileAction::Copy) {
-                "Copying…"
-            } else {
-                "Copy EQ file"
-            };
-            el.child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap_2()
-                    .child(Self::plot_control_action(
-                        "eq-open-file",
-                        Button::new("eq-open-file", self.tr(crate::strings::Text::OpenEqFile)),
-                        "Open EQ file",
-                        cx,
-                        move |_, _, cx| {
-                            crate::links::open_website(&url, cx);
-                        },
-                    ))
-                    .child(Self::plot_control_action(
-                        "eq-copy-file",
-                        Button::new("eq-copy-file", copy_label).disabled(busy),
-                        copy_label,
-                        cx,
-                        move |app, _, cx| app.use_eq_file(file.clone(), FileAction::Copy, cx),
-                    ))
-                    .when(crate::eq_export::available(cx), |el| {
-                        let label = if self.eq.file_action == Some(FileAction::Export) {
-                            "Exporting…"
-                        } else {
-                            "Export EQ file"
-                        };
-                        el.child(Self::plot_control_action(
-                            "eq-export-file",
-                            Button::new("eq-export-file", label).disabled(busy),
-                            label,
-                            cx,
-                            move |app, _, cx| {
-                                app.use_eq_file(export.clone(), FileAction::Export, cx)
-                            },
-                        ))
-                    })
-                    .child(Self::plot_control_action(
-                        "eq-copy-link",
-                        Button::new("eq-copy-link", self.tr(crate::strings::Text::CopyFileLink)),
-                        "Copy file link",
-                        cx,
-                        move |app, _, cx| {
-                            if app.eq.file_action == Some(FileAction::Copy) {
-                                app.eq.file_revision = app.eq.file_revision.wrapping_add(1);
-                                app.eq.file_action = None;
-                            }
-                            cx.write_to_clipboard(ClipboardItem::new_string(link.clone()));
-                            app.eq.file_status = Some("File link copied.".into());
-                        },
-                    )),
-            )
-        })
-        .when_some(self.eq.file_status.clone(), |el, status| {
-            el.child(div().text_color(theme.text_secondary).child(status))
-        })
         .child(self.render_eq_filter_table(preset, cx))
         .when(product.presets().count() > 1, |el| {
             el.child(
@@ -732,7 +1184,71 @@ impl SpinoramaApp {
             .when(self.eq.show_preview, |el| {
                 el.child(self.render_public_picture(&url, None, cx))
             })
+            .child(self.eq_diagnostics(name, cx))
         })
+    }
+
+    fn eq_diagnostics(&self, name: &str, cx: &mut Context<Self>) -> Div {
+        let Some(catalog) = &self.catalog else {
+            return div();
+        };
+        let Some(measurement) = catalog.default_measurement(name) else {
+            return div();
+        };
+        let images = catalog.plot_images(&measurement).unwrap_or_default();
+        let graphs: Vec<_> = crate::types::GRAPH_CATALOG
+            .iter()
+            .enumerate()
+            .filter(|(_, graph)| {
+                (graph.measurement.starts_with("filters_") || graph.measurement == "spider")
+                    && images.iter().any(|image| image == graph.measurement)
+            })
+            .collect();
+        let pair = self.catalog_eq_pair(name, &measurement.version).is_some();
+        div()
+            .flex()
+            .flex_wrap()
+            .gap_2()
+            .when(pair, |el| {
+                let measurement = measurement.clone();
+                el.child(Self::plot_control_action(
+                    "eq-open-graph-pairs",
+                    Button::new("eq-open-graph-pairs", "Graph vs EQ")
+                        .variant(ButtonVariant::Secondary),
+                    "Compare original and EQ measurement graphs",
+                    cx,
+                    move |app, _, cx| {
+                        app.speaker_back = Page::EqPreset;
+                        app.show_catalog_variant(measurement.clone(), None, cx);
+                        app.select_product_section(
+                            false,
+                            super::product_workspace::Section::GraphEq,
+                            cx,
+                        );
+                    },
+                ))
+            })
+            .when(!graphs.is_empty(), |el| {
+                el.child(
+                    self.choice_picker(
+                        "eq-diagnostic-graph",
+                        None,
+                        None,
+                        graphs
+                            .iter()
+                            .map(|(index, graph)| (*index, graph.label.to_owned()))
+                            .collect(),
+                        cx,
+                        move |app, index, _, cx| {
+                            app.speaker_back = Page::EqPreset;
+                            app.show_catalog_variant(measurement.clone(), Some(index), cx);
+                        },
+                    )
+                    .placeholder("EQ diagnostic graphs")
+                    .aria_label("EQ diagnostic graphs")
+                    .width(self.content_width.min(300.0)),
+                )
+            })
     }
 
     /// Overlays every published preset's locally computed magnitude
@@ -811,6 +1327,7 @@ impl SpinoramaApp {
 
     pub(super) fn render_eq_filter_table(&self, preset: &Preset, cx: &App) -> Div {
         let theme = cx.theme();
+        let compact = super::use_phone_display(self.content_width) && !self.eq.filter_table_open;
         let row = |cols: [String; 4]| {
             div()
                 .flex()
@@ -827,17 +1344,39 @@ impl SpinoramaApp {
             .flex()
             .flex_col()
             .text_sm()
-            .child(
-                row(["Filter", "Hz", "Gain (dB)", "Q"].map(str::to_owned))
-                    .font_weight(FontWeight::SEMIBOLD),
-            )
+            .when(!compact, |el| {
+                el.child(
+                    row(["Filter", "Hz", "Gain (dB)", "Q"].map(str::to_owned))
+                        .font_weight(FontWeight::SEMIBOLD),
+                )
+            })
             .children(preset.peq.iter().enumerate().map(|(index, filter)| {
                 let kind = filter.label();
                 let frequency = filter.freq.to_string();
                 let gain = format!("{:+.2}", filter.gain);
                 let q = format!("{:.2}", filter.q);
                 let label = format!("{kind}, {frequency} Hz, gain {gain} dB, Q {q}");
-                row([kind.into(), frequency, gain, q])
+                let filter_row = if compact {
+                    div()
+                        .flex()
+                        .flex_col()
+                        .py_2()
+                        .border_b_1()
+                        .border_color(theme.border)
+                        .child(
+                            div()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(format!("{kind} · {frequency} Hz")),
+                        )
+                        .child(
+                            div()
+                                .text_color(theme.text_secondary)
+                                .child(format!("{gain} dB · Q {q}")),
+                        )
+                } else {
+                    row([kind.into(), frequency, gain, q])
+                };
+                filter_row
                     .id(("eq-filter-row", index))
                     .role(Role::Group)
                     .aria_label(label)
@@ -851,6 +1390,49 @@ mod tests {
     use crate::published_catalog::CatalogFile;
     use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext, size};
     use sha2::{Digest, Sha256};
+
+    #[gpui::test]
+    async fn generated_preset_exports_offline_without_a_published_library(cx: &mut TestAppContext) {
+        cx.set_global(gpui_ui_kit::theme::ThemeState::new());
+        cx.set_global(gpui_design::DesignSystemState::new());
+        let directory = tempfile::tempdir().unwrap();
+        let mut local = crate::preferences::LocalState::open(Some(directory.path()));
+        let preset: Preset = serde_json::from_str(
+            r#"{"display_name":"Office EQ","filename":"","preamp_gain":-3.2,"peq":[{"type":3,"freq":90.5,"Q":1.2,"dbGain":-2.1}]}"#,
+        ).unwrap();
+        local
+            .update(|values| {
+                values.generated_eq.push(crate::preferences::GeneratedEq {
+                    kind: "speaker".into(),
+                    product: "Office".into(),
+                    key: "room-eq".into(),
+                    preset: preset.clone(),
+                });
+                Ok(())
+            })
+            .unwrap();
+        let window = cx.add_window(|_, cx| {
+            let mut app = SpinoramaApp::with_local_state(local, cx);
+            app.open_saved_category(super::super::navigation::SavedCategory::Eq);
+            app
+        });
+        window
+            .update(cx, |app, _, cx| {
+                app.open_eq(EqKind::Speaker, Some("Office".into()), cx);
+                app.eq.reset_preset(Some("room-eq".into()));
+                assert!(app.eq.library(EqKind::Speaker).is_none());
+                app.use_generated_eq_file(&preset, FileAction::Export, cx);
+            })
+            .unwrap();
+        assert!(cx.did_prompt_for_new_path());
+        let destination = directory.path().join("office.txt");
+        cx.simulate_new_path_selection(|_| Some(destination.clone()));
+        cx.run_until_parked();
+        assert_eq!(
+            std::fs::read_to_string(destination).unwrap(),
+            "Preamp: -3.20 dB\n\nFilter 1: ON PK Fc 90.50 Hz Gain -2.10 dB Q 1.200\n",
+        );
+    }
 
     #[gpui::test]
     async fn eq_preset_comparison_overlays_every_preset_response(cx: &mut TestAppContext) {
@@ -1042,6 +1624,7 @@ mod tests {
                 "{tree}"
             );
         }
+        click(&mut cx, "eq-export-panel");
         click(&mut cx, "eq-copy-link");
         let text = window
             .update(&mut cx, |app, _, cx| {

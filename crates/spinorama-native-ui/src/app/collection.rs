@@ -1,7 +1,4 @@
-//! Owned / wishlist collection with price watch, persisted in
-//! preferences. Entries render toggle buttons on product pages
-//! and a section on the Explore page with price changes since the
-//! product was added.
+//! Wishlist and Owned products stored on this device.
 
 use gpui::prelude::*;
 use gpui::{Context, Div, FontWeight, div};
@@ -9,8 +6,18 @@ use gpui_design::DesignExt;
 use gpui_ui_kit::theme::ThemeExt;
 use gpui_ui_kit::{Button, ButtonVariant};
 
+use super::navigation::product_result_row;
 use super::spinorama_app::SpinoramaApp;
 use crate::catalog::Metric;
+use crate::preferences::CollectionEntry;
+
+#[derive(Default)]
+pub(super) struct CollectionUi {
+    filter: Option<bool>,
+    picker: Option<(&'static str, String)>,
+    removed: Option<CollectionEntry>,
+    status: Option<String>,
+}
 
 impl SpinoramaApp {
     /// `Some(owned)` when the product is in the collection.
@@ -23,39 +30,111 @@ impl SpinoramaApp {
             .map(|entry| entry.owned)
     }
 
-    fn toggle_collection(
-        &mut self,
-        kind: &'static str,
-        name: String,
-        owned: bool,
-        price: Option<f64>,
-        cx: &mut Context<Self>,
-    ) {
-        let _ = self.local_state.update(|preferences| {
-            let existing = preferences
+    fn save_collection_product(&mut self, product: CollectionEntry, cx: &mut Context<Self>) {
+        let prior_removal = self
+            .collection_ui
+            .removed
+            .as_ref()
+            .is_some_and(|entry| entry.kind == product.kind && entry.name == product.name);
+        let result = self.local_state.update(|preferences| {
+            if let Some(entry) = preferences
                 .collection
-                .iter()
-                .position(|entry| entry.kind == kind && entry.name == name);
-            match existing {
-                Some(index) if preferences.collection[index].owned == owned => {
-                    preferences.collection.remove(index);
-                }
-                Some(index) => preferences.collection[index].owned = owned,
-                None => preferences
-                    .collection
-                    .push(crate::preferences::CollectionEntry {
-                        kind: kind.to_owned(),
-                        name,
-                        owned,
-                        price_at_add: price,
-                    }),
+                .iter_mut()
+                .find(|entry| entry.kind == product.kind && entry.name == product.name)
+            {
+                entry.owned = product.owned;
+            } else {
+                preferences.collection.push(product);
             }
             Ok(())
         });
+        if result.is_ok() {
+            self.collection_ui.picker = None;
+            if prior_removal {
+                self.collection_ui.removed = None;
+            }
+        }
+        self.collection_ui.status = result.err();
         cx.notify();
     }
 
-    /// Own / Wishlist toggle pair for a product page.
+    fn remove_collection_product(&mut self, kind: &str, name: &str, cx: &mut Context<Self>) {
+        let mut removed = None;
+        let result = self.local_state.update(|preferences| {
+            if let Some(index) = preferences
+                .collection
+                .iter()
+                .position(|entry| entry.kind == kind && entry.name == name)
+            {
+                removed = Some(preferences.collection.remove(index));
+            }
+            Ok(())
+        });
+        if result.is_ok() {
+            self.collection_ui.picker = None;
+            self.collection_ui.removed = removed;
+        }
+        self.collection_ui.status = result.err();
+        cx.notify();
+    }
+
+    fn restore_collection_product(&mut self, cx: &mut Context<Self>) {
+        let Some(entry) = self.collection_ui.removed.clone() else {
+            return;
+        };
+        let result = self.local_state.update(|preferences| {
+            if !preferences
+                .collection
+                .iter()
+                .any(|product| product.kind == entry.kind && product.name == entry.name)
+            {
+                preferences.collection.push(entry);
+            }
+            Ok(())
+        });
+        if result.is_ok() {
+            self.collection_ui.removed = None;
+        }
+        self.collection_ui.status = result.err();
+        cx.notify();
+    }
+
+    fn collection_notice(&self, product: Option<(&str, &str)>, cx: &mut Context<Self>) -> Div {
+        let theme = cx.theme();
+        let removed = self.collection_ui.removed.as_ref().filter(|entry| {
+            product.is_none_or(|(kind, name)| entry.kind == kind && entry.name == name)
+        });
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .when_some(self.collection_ui.status.clone(), |el, status| {
+                el.child(
+                    div()
+                        .text_sm()
+                        .text_color(theme.text_secondary)
+                        .child(status),
+                )
+            })
+            .when_some(removed, |el, entry| {
+                el.child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .child(format!("Removed {}", entry.name))
+                        .child(Self::plot_control_action(
+                            "collection-undo",
+                            Button::new("collection-undo-button", "Undo"),
+                            "Undo removal",
+                            cx,
+                            |app, _, cx| app.restore_collection_product(cx),
+                        )),
+                )
+            })
+    }
+
     pub(super) fn render_collection_buttons(
         &self,
         kind: &'static str,
@@ -63,27 +142,75 @@ impl SpinoramaApp {
         price: Option<f64>,
         cx: &mut Context<Self>,
     ) -> Div {
-        let state = self.collection_state(kind, &name);
-        let toggle =
-            |id: &'static str, label: &'static str, owned: bool, cx: &mut Context<Self>| {
-                let name = name.clone();
-                div()
-                    .id(gpui::ElementId::Name(format!("{id}-area").into()))
-                    .debug_selector(move || id.into())
-                    .child(
-                        Button::new(format!("{id}-button"), label)
-                            .variant(ButtonVariant::Secondary)
-                            .selected(state == Some(owned))
-                            .on_click_event(cx.listener(move |app, _, _, cx| {
-                                app.toggle_collection(kind, name.clone(), owned, price, cx);
-                            })),
-                    )
-            };
+        let saved = self.collection_state(kind, &name);
+        let label = match saved {
+            Some(true) => "Owned",
+            Some(false) => "Wishlist",
+            None => "Save product",
+        };
+        let open = self
+            .collection_ui
+            .picker
+            .as_ref()
+            .is_some_and(|(category, product)| *category == kind && product == &name);
+        let product = name.clone();
+        let notice = self.collection_notice(Some((kind, &name)), cx);
         div()
             .flex()
+            .flex_col()
             .gap_2()
-            .child(toggle("collection-own", "Own it", true, cx))
-            .child(toggle("collection-wishlist", "Wishlist", false, cx))
+            .child(Self::plot_control_action(
+                "collection-save",
+                Button::new("collection-save-button", label).selected(saved.is_some()),
+                "Choose a collection",
+                cx,
+                move |app, _, cx| {
+                    app.collection_ui.status = None;
+                    app.collection_ui.picker = (!open).then(|| (kind, product.clone()));
+                    cx.notify();
+                },
+            ))
+            .when(open, |el| {
+                el.child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap_2()
+                        .children(
+                            [
+                                ("collection-wishlist", "Wishlist", false),
+                                ("collection-own", "Owned", true),
+                            ]
+                            .map(|(id, label, owned)| {
+                                let entry = CollectionEntry {
+                                    kind: kind.into(),
+                                    name: name.clone(),
+                                    owned,
+                                    price_at_add: price,
+                                };
+                                Self::plot_control_action(
+                                    id,
+                                    Button::new(id, label).selected(saved == Some(owned)),
+                                    label,
+                                    cx,
+                                    move |app, _, cx| {
+                                        app.save_collection_product(entry.clone(), cx)
+                                    },
+                                )
+                            }),
+                        )
+                        .when(saved.is_some(), |el| {
+                            el.child(
+                                Button::new("collection-remove", "Remove")
+                                    .variant(ButtonVariant::Destructive)
+                                    .on_click_event(cx.listener(move |app, _, _, cx| {
+                                        app.remove_collection_product(kind, &name, cx);
+                                    })),
+                            )
+                        }),
+                )
+            })
+            .child(notice)
     }
 
     fn collection_price(&self, entry: &crate::preferences::CollectionEntry) -> Option<f64> {
@@ -106,67 +233,109 @@ impl SpinoramaApp {
         }
     }
 
-    /// Explore section: collected products with price movement.
+    /// Saved section: collected products with price movement.
     pub(super) fn render_collection_section(&mut self, cx: &mut Context<Self>) -> Div {
         let theme = cx.theme();
         let entries = self.local_state.values().collection.clone();
-        let mut section = div().flex().flex_col().gap_2().child(
-            div()
-                .font_weight(FontWeight::BOLD)
-                .text_color(theme.text_secondary)
-                .child(self.tr(crate::strings::Text::MyCollection)),
-        );
-        if entries.is_empty() {
-            return section.child(
-                div()
-                    .text_sm()
-                    .text_color(theme.text_secondary)
-                    .child("Mark products as owned or wishlisted on their pages."),
-            );
+        let filter = self.collection_ui.filter;
+        let mut section = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div().flex().flex_wrap().gap_2().children(
+                    [
+                        ("collection-all", "All", None),
+                        ("collection-wanted", "Wishlist", Some(false)),
+                        ("collection-owned", "Owned", Some(true)),
+                    ]
+                    .map(|(id, label, value)| {
+                        Self::plot_control(
+                            id,
+                            Button::new(id, label).selected(filter == value),
+                            label,
+                            cx,
+                            move |app| app.collection_ui.filter = value,
+                        )
+                    }),
+                ),
+            )
+            .child(self.collection_notice(None, cx));
+        if !entries
+            .iter()
+            .any(|entry| filter.is_none_or(|owned| entry.owned == owned))
+        {
+            return section
+                .child("Save a product to your Wishlist or mark it as Owned from its summary.")
+                .child(
+                    Button::new("collection-browse", "Browse products").on_click_event(
+                        cx.listener(|app, _, _, cx| {
+                            app.page = super::navigation::Page::Browse;
+                            cx.notify();
+                        }),
+                    ),
+                );
         }
-        for (index, entry) in entries.into_iter().enumerate() {
+        for (index, entry) in entries
+            .into_iter()
+            .enumerate()
+            .filter(|(_, entry)| filter.is_none_or(|owned| entry.owned == owned))
+        {
             let current = self.collection_price(&entry);
-            let delta = match (entry.price_at_add, current) {
-                (Some(was), Some(now)) if was > 0.0 && (now - was).abs() > 0.5 => {
-                    format!(" · ${was:.0} → ${now:.0}")
-                }
-                (None, Some(now)) => format!(" · ${now:.0}"),
-                (Some(was), _) => format!(" · added at ${was:.0}"),
-                _ => String::new(),
+            let price = |value: Option<f64>| {
+                value.map_or_else(|| "Unavailable".into(), |value| format!("USD {value:.0}"))
             };
+            let pricing = format!(
+                "Catalog price when added {} · Latest catalog price {}",
+                price(entry.price_at_add),
+                price(current)
+            );
             let kind = entry.kind.clone();
             let name = entry.name.clone();
-            let label = format!(
-                "{} · {}{}",
-                entry.name,
-                if entry.owned { "Owned" } else { "Wishlist" },
-                delta
-            );
+            let collection = if entry.owned { "Owned" } else { "Wishlist" };
+            let app = cx.entity().downgrade();
             section = section.child(
                 div()
-                    .id(gpui::ElementId::NamedInteger(
-                        "collection-entry".into(),
-                        index as u64,
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(product_result_row(
+                        "collection-entry",
+                        index,
+                        entry.name.clone(),
+                        collection.into(),
+                        cx,
+                        move |_, cx| {
+                            let _ = app.update(cx, |app, cx| {
+                                if kind == "speaker" {
+                                    app.open_catalog_speaker(&name, cx);
+                                } else {
+                                    app.open_headphone(name.clone(), cx);
+                                }
+                            });
+                        },
                     ))
-                    .debug_selector(move || format!("collection-entry-{index}"))
-                    .role(gpui::Role::Button)
-                    .aria_label(format!("Open {}", entry.name))
-                    .tab_index(0)
-                    .px_3()
-                    .py_2()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(theme.border)
-                    .cursor_pointer()
-                    .hover(|el| el.bg(theme.surface_hover))
-                    .on_click(cx.listener(move |app, _, _, cx| {
-                        if kind == "speaker" {
-                            app.open_catalog_speaker(&name, cx);
-                        } else {
-                            app.open_headphone(name.clone(), cx);
-                        }
-                    }))
-                    .child(label),
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .flex_wrap()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .text_sm()
+                                    .text_color(theme.text_secondary)
+                                    .child(pricing),
+                            )
+                            .child(
+                                Button::new(("collection-remove-saved", index), "Remove")
+                                    .aria_label(format!("Remove {}", entry.name))
+                                    .on_click_event(cx.listener(move |app, _, _, cx| {
+                                        app.remove_collection_product(&entry.kind, &entry.name, cx);
+                                    })),
+                            ),
+                    ),
             );
         }
         section
@@ -181,7 +350,7 @@ mod tests {
     use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext, px, size};
 
     #[gpui::test]
-    async fn owning_a_speaker_persists_and_lists_in_explore(cx: &mut TestAppContext) {
+    async fn owning_a_speaker_persists_and_lists_in_saved(cx: &mut TestAppContext) {
         cx.set_global(gpui_ui_kit::theme::ThemeState::new());
         cx.set_global(gpui_design::DesignSystemState::new());
         let directory = tempfile::tempdir().unwrap();
@@ -195,6 +364,12 @@ mod tests {
         });
         cx.simulate_window_resize(window.into(), size(px(1200.0), px(900.0)));
         let mut cx = VisualTestContext::from_window(window.into(), cx);
+        cx.run_until_parked();
+        let details = cx.debug_bounds("open-speaker-info").unwrap().center();
+        cx.simulate_click(details, Modifiers::default());
+        cx.run_until_parked();
+        let save = cx.debug_bounds("collection-save").unwrap().center();
+        cx.simulate_click(save, Modifiers::default());
         cx.run_until_parked();
         let at = cx
             .debug_bounds("collection-own")
@@ -210,7 +385,7 @@ mod tests {
         assert_eq!(entries[0].price_at_add, Some(100.0));
         window
             .update(&mut cx, |app, _, cx| {
-                app.page = Page::Explore;
+                app.page = Page::Saved;
                 cx.notify();
             })
             .unwrap();

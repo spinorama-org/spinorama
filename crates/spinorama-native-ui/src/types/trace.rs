@@ -125,6 +125,7 @@ pub struct PlotLayout {
     /// Secondary y axis (`yaxis2`), e.g. DI in CEA2034 or `filters_eq`.
     pub y_axis2: Option<AxisLayout>,
     pub annotations: Vec<Annotation>,
+    pub(crate) fit_annotations: bool,
     /// Radial range for polar figures (`polar.radialaxis.range`).
     pub polar_radial_range: Option<(f64, f64)>,
     /// Payload `layout.hide_zero_line`: suppress the 0 dB reference line.
@@ -144,6 +145,7 @@ pub struct GenericTrace {
     /// Numeric y values.
     pub y: Vec<f64>,
     pub(crate) phase: Option<std::sync::Arc<PhaseSamples>>,
+    pub(crate) phase_wraps: Vec<f64>,
     /// Grid values for contour/surface traces, row-major.
     pub z: Vec<f64>,
     /// Category labels for bar / categorical-polar traces.
@@ -181,6 +183,7 @@ impl GenericTrace {
             x: Vec::new(),
             y: Vec::new(),
             phase: None,
+            phase_wraps: Vec::new(),
             z: Vec::new(),
             categories: Vec::new(),
             theta: Vec::new(),
@@ -236,6 +239,7 @@ impl GenericTrace {
         let values = phase.unwrapped(remove_delay);
         self.x.clear();
         self.y.clear();
+        self.phase_wraps.clear();
         for (&frequency, &sample) in phase.frequency.iter().zip(values) {
             let value = if wrap {
                 (sample + 180.0).rem_euclid(360.0) - 180.0
@@ -246,6 +250,18 @@ impl GenericTrace {
                 && let Some((last, previous)) = self.x.last().copied().zip(self.y.last())
                 && (value - previous).abs() > 180.0
             {
+                let (next, boundary) = if value > *previous {
+                    (value - 360.0, -180.0)
+                } else {
+                    (value + 360.0, 180.0)
+                };
+                let fraction = if next == *previous {
+                    0.5
+                } else {
+                    (boundary - previous) / (next - previous)
+                };
+                let crossing = last * (frequency / last).powf(fraction.clamp(0.0, 1.0));
+                self.phase_wraps.push(crossing);
                 // Break the stroke at the preceding frequency. Both real samples
                 // stay available to the cursor, with no interpolation across the wrap.
                 self.x.push(last);

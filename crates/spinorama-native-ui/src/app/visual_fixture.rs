@@ -143,6 +143,7 @@ impl SpinoramaApp {
         &mut self,
         capture: &NativeCapture,
         saved_picture: Option<Arc<Image>>,
+        cx: &mut Context<Self>,
     ) -> Result<(), String> {
         self.local_state.update(|preferences| {
             preferences.appearance = Some(capture.appearance);
@@ -162,12 +163,92 @@ impl SpinoramaApp {
         })?;
         self.graph_options.text_size = capture.text_size;
         match capture.screen {
-            Screen::Browse => {
+            Screen::Browse | Screen::BrowseMenu => {
+                self.root_menu_open = capture.screen == Screen::BrowseMenu;
                 self.catalog = Some(statistics_catalog()?);
                 self.catalog_load = LoadState::Loaded;
                 self.page = Page::Browse;
             }
-            Screen::Statistics | Screen::StatisticsExpanded | Screen::StatisticsBins => {
+            Screen::SpeakerFilters | Screen::Ranking => {
+                self.catalog = Some(statistics_catalog()?);
+                self.catalog_load = LoadState::Loaded;
+                self.page = if capture.screen == Screen::Ranking {
+                    Page::Ranking
+                } else {
+                    self.browse.filter_draft = Some(self.browse.search.clone());
+                    Page::SpeakerFilters(crate::app::navigation::SpeakerList::Browse)
+                };
+            }
+            Screen::RankingMeasurements => {
+                self.catalog = Some(speaker_catalog()?);
+                self.catalog_load = LoadState::Loaded;
+                self.analysis.rank_measurements = Some(SPEAKER.into());
+                self.page = Page::RankingMeasurements;
+            }
+            Screen::HeadphoneBrowse | Screen::HeadphoneRanking | Screen::HeadphoneFilters => {
+                let (catalog, _, _) = headphone_fixture()?;
+                self.headphones.catalog = Some(catalog);
+                self.headphones.load = LoadState::Loaded;
+                self.page = match capture.screen {
+                    Screen::HeadphoneRanking => Page::HeadphoneRanking,
+                    _ => Page::HeadphoneBrowse,
+                };
+                if capture.screen == Screen::HeadphoneFilters {
+                    self.open_headphone_filters(crate::app::headphones::HeadphoneList::Browse);
+                }
+            }
+            Screen::Explore => self.page = Page::Explore,
+            Screen::CompareSetup | Screen::CompareSpeakerPicker => {
+                self.catalog = Some(statistics_catalog()?);
+                self.catalog_load = LoadState::Loaded;
+                self.page = Page::Compare;
+                if capture.screen == Screen::CompareSpeakerPicker {
+                    self.compare
+                        .toggle(crate::app::compare::Picker::Speaker(0), true);
+                }
+            }
+            Screen::Similar => {
+                self.catalog = Some(speaker_catalog()?);
+                self.catalog_load = LoadState::Loaded;
+                self.open_explore(Page::Similar, cx);
+            }
+            Screen::SavedMeasurements | Screen::LocalMeasurement | Screen::ImportPreview => {
+                self.install_local_capture(capture.screen, cx)?;
+            }
+            Screen::RoomFit => self.open_room_fit(cx),
+            Screen::SettingsIndex | Screen::SettingsCharts => {
+                self.page = Page::Settings;
+                if capture.screen == Screen::SettingsCharts {
+                    self.settings.category = Some(crate::app::settings::SettingsCategory::Charts);
+                }
+            }
+            Screen::Help => self.open_help(cx),
+            Screen::OpenLink => self.open_website_link("Invalid measurement link", cx),
+            Screen::CommandSearch => {
+                self.page = Page::Browse;
+                self.catalog = Some(speaker_catalog()?);
+                self.catalog_load = LoadState::Loaded;
+                self.install_palette_capture();
+            }
+            Screen::EqLibrary | Screen::EqPreset => {
+                let mut presets = crate::eq::EqLibrary::default();
+                let preset = serde_json::from_value(serde_json::json!({
+                    "display_name":"AutomaticEQ (IIR)",
+                    "filename":"./datas/eq/KEF R3/iir-autoeq.txt",
+                    "preamp_gain":-2.8,
+                    "peq":[{"type":3,"freq":540.0,"Q":1.1,"dbGain":0.7}]
+                }))
+                .map_err(|error| error.to_string())?;
+                presets.insert_preset(SPEAKER, "autoeq", preset);
+                self.eq
+                    .install_library(crate::eq::EqKind::Speaker, Ok(presets), true, true);
+                let product = (capture.screen == Screen::EqPreset).then(|| SPEAKER.into());
+                self.open_eq(crate::eq::EqKind::Speaker, product, cx);
+            }
+            Screen::Statistics
+            | Screen::StatisticsExpanded
+            | Screen::StatisticsBins
+            | Screen::StatisticsConfigure => {
                 self.catalog = Some(statistics_catalog()?);
                 self.catalog_load = LoadState::Loaded;
                 self.page = Page::Statistics;
@@ -191,13 +272,14 @@ impl SpinoramaApp {
                 self.headphones.install_capture(catalog, graph, plot);
                 self.display_open = capture.screen == Screen::HeadphoneDisplay;
                 self.graph_dropdown_open = capture.screen == Screen::HeadphonePicker;
-                self.page = if capture.screen == Screen::HeadphoneDetail {
-                    Page::HeadphoneDetail
+                self.page = Page::HeadphoneDetail;
+                self.headphone_section = if capture.screen == Screen::HeadphoneDetail {
+                    crate::app::product_workspace::Section::Summary
                 } else {
-                    Page::HeadphoneDetail
+                    crate::app::product_workspace::Section::Graphs
                 };
             }
-            screen => self.install_speaker_capture(screen, saved_picture)?,
+            screen => self.install_speaker_capture(screen, saved_picture, cx)?,
         }
         Ok(())
     }
@@ -218,8 +300,13 @@ impl SpinoramaApp {
         &mut self,
         screen: Screen,
         saved_picture: Option<Arc<Image>>,
+        cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        let catalog = speaker_catalog()?;
+        let catalog = if screen == Screen::GraphGallery {
+            serde_json::from_value(json!({(SPEAKER): {"default_measurement":"asr","measurements":{"asr":{"origin":"ASR","plot_images":{"reference":["CEA2034","SPL Horizontal Contour"],"eq":[]}}}}})).map_err(|error| error.to_string())?
+        } else {
+            speaker_catalog()?
+        };
         let measurement = catalog
             .default_measurement(SPEAKER)
             .ok_or("The speaker fixture has no default measurement.")?;
@@ -230,11 +317,36 @@ impl SpinoramaApp {
         self.page = Page::Speaker;
         self.current_section = PlotSection::CEA2034;
         match screen {
-            Screen::SpeakerDetail | Screen::Cea2034 => {
-                if screen == Screen::SpeakerDetail {
-                    self.page = Page::Speaker;
-                }
+            Screen::SpeakerDetail
+            | Screen::SpeakerDetails
+            | Screen::SpeakerGraphs
+            | Screen::Cea2034
+            | Screen::GraphGallery
+            | Screen::MeasurementPicker
+            | Screen::GraphSearch
+            | Screen::Curves => {
+                self.speaker_section = crate::app::product_workspace::Section::Graphs;
                 self.install_cea_fixture()?;
+                match screen {
+                    Screen::SpeakerDetail | Screen::SpeakerDetails => self.page = Page::SpeakerInfo,
+                    Screen::GraphGallery => {
+                        self.page = Page::GraphGallery;
+                        self.install_gallery_capture(
+                            &[
+                                ("CEA2034", decode(CEA)?),
+                                ("SPL Horizontal Contour", decode(CONTOUR)?),
+                            ],
+                            cx,
+                        )?;
+                    }
+                    Screen::MeasurementPicker => self.measurement_query = Some(String::new()),
+                    Screen::GraphSearch => self.graph_search = Some("On Axis".into()),
+                    Screen::Curves => {
+                        self.display_open = true;
+                        self.display_curves_open = true;
+                    }
+                    _ => {}
+                }
             }
             Screen::Contour
             | Screen::ContourBands
@@ -338,17 +450,7 @@ impl SpinoramaApp {
                 self.show_published_measurement(measurement);
                 self.published_picture = PublishedPicture::capture(url, result);
             }
-            Screen::Browse
-            | Screen::Statistics
-            | Screen::StatisticsExpanded
-            | Screen::StatisticsBins
-            | Screen::HeadphoneDetail
-            | Screen::HeadphonePlot
-            | Screen::HeadphonePicker
-            | Screen::HeadphoneDisplay
-            | Screen::HeadphoneValues => {
-                unreachable!("non-speaker screens are installed separately");
-            }
+            _ => unreachable!("non-speaker screens are installed separately"),
         }
         Ok(())
     }

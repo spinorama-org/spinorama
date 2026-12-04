@@ -139,6 +139,20 @@ fn speaker_slug(name: &str) -> String {
 }
 
 impl ProductLink {
+    pub(crate) fn description(&self) -> String {
+        [
+            Some(self.name.as_str()),
+            Some(&self.origin),
+            Some(&self.version),
+            self.graph.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ")
+    }
+
     pub(crate) fn speaker(
         &self,
         catalog: &Catalog,
@@ -463,6 +477,7 @@ pub(crate) fn statistics(params: &Params) -> SavedStatistics {
     SavedStatistics {
         query,
         filter: filter(params),
+        view: None,
     }
 }
 
@@ -770,6 +785,7 @@ mod tests {
                 power: "passive".into(),
                 quality: "high,medium".into(),
             },
+            view: None,
         };
         let url = statistics_url(&saved).unwrap();
         let link = Link::parse(website_url(&url).unwrap()).unwrap();

@@ -238,5 +238,9 @@ pub fn main_entry() {
             _ => break,
         }
     }
+    if let Err(error) = api::api_base() {
+        eprintln!("{}: {error}", api::ENV_API_BASE_URL);
+        std::process::exit(2);
+    }
     run_app();
 }

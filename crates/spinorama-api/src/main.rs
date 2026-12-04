@@ -165,6 +165,20 @@ impl Store {
         })
     }
 
+    fn public_catalog(&self) -> Response {
+        let mut json = String::from("{");
+        for (name, record) in &self.records {
+            if json.len() > 1 {
+                json.push(',');
+            }
+            json.push_str(&serde_json::Value::String(name.clone()).to_string());
+            json.push(':');
+            json.push_str(record);
+        }
+        json.push('}');
+        Response::json_text(200, json)
+    }
+
     fn parse_record(&self, name: &str) -> Option<Value> {
         self.records
             .get(name)
@@ -1105,6 +1119,8 @@ fn route(state: &State, request: &Request) -> Response {
         return Response::json(405, &serde_json::json!({ "detail": "Method Not Allowed" }));
     }
     match segments.as_slice() {
+        ["v1", "catalog", "speakers"] => state.speakers.public_catalog(),
+        ["v1", "catalog", "headphones"] => state.headphones.public_catalog(),
         ["v1", "brands"] => Response::json(200, &serde_json::json!(state.speakers.brands)),
         ["v1", "speakers"] => {
             Response::json(200, &serde_json::json!(state.speakers.names_for(app)))
@@ -1335,6 +1351,8 @@ fn openapi_spec() -> String {
         "paths": {
             "/v1/brands": { "get": operation("List brands") },
             "/v1/speakers": { "get": operation("List speakers") },
+            "/v1/catalog/speakers": { "get": operation("Public speaker metadata indexed by speaker name") },
+            "/v1/catalog/headphones": { "get": operation("Public headphone metadata indexed by headphone name") },
             "/v1/speaker/{speaker_name}/metadata": { "get": operation("Speaker metadata") },
             "/v1/speaker/{speaker_name}/versions": { "get": operation("Speaker versions") },
             "/v1/speaker/{speaker_name}/version/{speaker_version}/measurements": { "get": operation("Measurement names") },

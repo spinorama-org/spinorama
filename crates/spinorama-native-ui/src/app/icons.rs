@@ -2,19 +2,93 @@
 //! `src/website/svg/` (Font Awesome Free, CC BY 4.0) and rendered
 //! with GPUI's raw-data SVG support, tinted by text color.
 
-use gpui::{Pixels, Styled, Svg, px, svg};
+use std::sync::{Arc, LazyLock};
+
+use gpui::{
+    Image, ImageFormat, IntoElement, ObjectFit, Pixels, Styled, StyledImage, Svg, img, px, svg,
+};
+
+pub(super) fn source_logo(origin: &str) -> Option<impl IntoElement> {
+    const LOGOS: &[(&str, &[u8])] = &[
+        (
+            "Audio Science Review",
+            include_bytes!("../../../../datas/icons/icon-asr-32x32.webp"),
+        ),
+        (
+            "Erin's Audio Corner",
+            include_bytes!("../../../../datas/icons/icon-eac-32x32.webp"),
+        ),
+        (
+            "Genelec",
+            include_bytes!("../../../../datas/icons/icon-genelec-32x32.webp"),
+        ),
+        (
+            "KEF",
+            include_bytes!("../../../../datas/icons/icon-kef-32x32.webp"),
+        ),
+        (
+            "Neumann",
+            include_bytes!("../../../../datas/icons/icon-neumann-32x32.webp"),
+        ),
+        (
+            "JBL",
+            include_bytes!("../../../../datas/icons/icon-jbl-32x32.webp"),
+        ),
+        (
+            "Danley",
+            include_bytes!("../../../../datas/icons/icon-danley-32x32.webp"),
+        ),
+        (
+            "Perlisten",
+            include_bytes!("../../../../datas/icons/icon-perlisten-32x32.webp"),
+        ),
+        (
+            "Ascend Acoustics",
+            include_bytes!("../../../../datas/icons/icon-ascendacoustics-32x32.webp"),
+        ),
+        (
+            "Sigberg Audio",
+            include_bytes!("../../../../datas/icons/icon-sigbergaudio-32x32.webp"),
+        ),
+    ];
+    static IMAGES: LazyLock<Vec<Arc<Image>>> = LazyLock::new(|| {
+        LOGOS
+            .iter()
+            .map(|(_, bytes)| Arc::new(Image::from_bytes(ImageFormat::Webp, bytes.to_vec())))
+            .collect()
+    });
+    let origin = crate::catalog::source_name(origin);
+    let index = LOGOS
+        .iter()
+        .position(|(name, _)| name.eq_ignore_ascii_case(origin))?;
+    Some(
+        img(IMAGES[index].clone())
+            .size(px(16.0))
+            .flex_none()
+            .object_fit(ObjectFit::Contain),
+    )
+}
 
 /// Icon files from the website sprite set, embedded at build time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum WebsiteIcon {
+    Menu,
+    Help,
+    Settings,
+    Saved,
+    Compare,
+    Similar,
+    Table,
+    Statistics,
+    Home,
+    Speaker,
+    Headphones,
     Search,
     Sliders,
     Sort,
     ChartLine,
-    User,
     Shapes,
     Plug,
-    Copyright,
     DollarSign,
     WeightScale,
     RulerVertical,
@@ -32,14 +106,23 @@ pub(super) enum WebsiteIcon {
 impl WebsiteIcon {
     fn bytes(self) -> &'static [u8] {
         match self {
+            Self::Menu => include_bytes!("../../../../src/website/svg/bars.svg"),
+            Self::Help => include_bytes!("../../../../src/website/svg/circle-question.svg"),
+            Self::Settings => include_bytes!("../../../../src/website/svg/gear.svg"),
+            Self::Saved => include_bytes!("../../../../src/website/svg/database.svg"),
+            Self::Compare => include_bytes!("../../../../src/website/svg/scale-unbalanced.svg"),
+            Self::Similar => include_bytes!("../../../../src/website/svg/scale-balanced.svg"),
+            Self::Table => include_bytes!("../../../../src/website/svg/table.svg"),
+            Self::Statistics => include_bytes!("../../../../src/website/svg/chart-column.svg"),
+            Self::Speaker => include_bytes!("../../../../src/website/svg/speaker.svg"),
+            Self::Headphones => include_bytes!("../../../../src/website/svg/headphones.svg"),
+            Self::Home => include_bytes!("../../../../src/website/svg/house.svg"),
             Self::Search => include_bytes!("../../../../src/website/svg/search.svg"),
             Self::Sliders => include_bytes!("../../../../src/website/svg/sliders.svg"),
             Self::Sort => include_bytes!("../../../../src/website/svg/sort.svg"),
             Self::ChartLine => include_bytes!("../../../../src/website/svg/chart-line.svg"),
-            Self::User => include_bytes!("../../../../src/website/svg/user.svg"),
             Self::Shapes => include_bytes!("../../../../src/website/svg/shapes.svg"),
             Self::Plug => include_bytes!("../../../../src/website/svg/plug.svg"),
-            Self::Copyright => include_bytes!("../../../../src/website/svg/copyright.svg"),
             Self::DollarSign => include_bytes!("../../../../src/website/svg/dollar-sign.svg"),
             Self::WeightScale => include_bytes!("../../../../src/website/svg/weight-scale.svg"),
             Self::RulerVertical => {
@@ -114,92 +197,6 @@ pub(super) fn icon_size() -> Pixels {
     px(16.0)
 }
 
-/// Tint for the website volume-danger icons (Bulma danger).
-pub(super) fn danger_color() -> gpui::Hsla {
-    gpui::hsla(348.0 / 360.0, 1.0, 0.61, 1.0)
-}
-
-/// Tint for the website volume-info icons (Bulma info).
-pub(super) fn info_color() -> gpui::Hsla {
-    gpui::hsla(204.0 / 360.0, 0.86, 0.53, 1.0)
-}
-
-/// Tint for the website volume-success icons (Bulma success).
-pub(super) fn success_color() -> gpui::Hsla {
-    gpui::hsla(141.0 / 360.0, 0.71, 0.48, 1.0)
-}
-
-/// Website 0-100 bucket for a preference score
-/// (`spinorama-generate::scaled_pref_score`).
-pub(super) fn scaled_pref_score(pref_score: f64) -> f64 {
-    for (threshold, scaled) in [
-        (7.0, 100.0),
-        (6.5, 90.0),
-        (6.0, 80.0),
-        (5.5, 70.0),
-        (5.0, 60.0),
-        (4.5, 50.0),
-        (4.0, 40.0),
-        (3.0, 30.0),
-        (2.0, 20.0),
-        (1.0, 10.0),
-    ] {
-        if pref_score > threshold {
-            return scaled;
-        }
-    }
-    0.0
-}
-
-/// Website 0-100 bucket for an LFX frequency.
-pub(super) fn scaled_lfx_hz(lfx_hz: f64) -> f64 {
-    for (threshold, scaled) in [
-        (25.0, 100.0),
-        (30.0, 90.0),
-        (35.0, 80.0),
-        (40.0, 70.0),
-        (50.0, 60.0),
-        (60.0, 50.0),
-        (70.0, 40.0),
-        (80.0, 30.0),
-        (100.0, 10.0),
-    ] {
-        if lfx_hz < threshold {
-            return scaled;
-        }
-    }
-    0.0
-}
-
-/// Website 0-100 bucket for a reference-band flatness.
-pub(super) fn scaled_flatness(flatness: f64) -> f64 {
-    for (threshold, scaled) in [
-        (2.0, 100.0),
-        (2.25, 90.0),
-        (2.5, 80.0),
-        (3.0, 70.0),
-        (4.0, 50.0),
-        (5.0, 30.0),
-        (6.0, 10.0),
-    ] {
-        if flatness < threshold {
-            return scaled;
-        }
-    }
-    0.0
-}
-
-/// Volume icon level 0-3 for a 0-100 scaled value (website
-/// `icon_value`); unknown values are level 0.
-pub(super) fn volume_level(scaled: Option<f64>) -> u8 {
-    match scaled {
-        Some(value) if value > 90.0 => 3,
-        Some(value) if value > 60.0 => 2,
-        Some(value) if value > 30.0 => 1,
-        _ => 0,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::WebsiteIcon;
@@ -211,10 +208,8 @@ mod tests {
             WebsiteIcon::Sliders,
             WebsiteIcon::Sort,
             WebsiteIcon::ChartLine,
-            WebsiteIcon::User,
             WebsiteIcon::Shapes,
             WebsiteIcon::Plug,
-            WebsiteIcon::Copyright,
             WebsiteIcon::DollarSign,
             WebsiteIcon::WeightScale,
             WebsiteIcon::RulerVertical,

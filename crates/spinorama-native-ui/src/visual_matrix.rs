@@ -39,10 +39,73 @@ const PHONE_LANDSCAPE: Viewport = Viewport {
     scale_factor: NATIVE_CAPTURE_SCALE,
 };
 
+const REDESIGN_VIEWPORTS: [Viewport; 6] = [
+    Viewport {
+        id: "phone-small",
+        label: "Small phone",
+        width: 320,
+        height: 568,
+        scale_factor: NATIVE_CAPTURE_SCALE,
+    },
+    BROWSER_VIEWPORTS[1],
+    PHONE_LANDSCAPE,
+    Viewport {
+        id: "tablet-portrait",
+        label: "Tablet portrait",
+        width: 768,
+        height: 1024,
+        scale_factor: NATIVE_CAPTURE_SCALE,
+    },
+    Viewport {
+        id: "tablet-landscape",
+        label: "Tablet landscape",
+        width: 1024,
+        height: 768,
+        scale_factor: NATIVE_CAPTURE_SCALE,
+    },
+    Viewport {
+        id: "desktop-wide",
+        label: "Wide desktop",
+        width: 1440,
+        height: 900,
+        scale_factor: NATIVE_CAPTURE_SCALE,
+    },
+];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub(crate) enum Screen {
     Browse,
+    BrowseMenu,
+    SpeakerFilters,
+    Ranking,
+    RankingMeasurements,
+    HeadphoneBrowse,
+    HeadphoneRanking,
+    HeadphoneFilters,
+    GraphSearch,
+    SpeakerGraphs,
+    SpeakerDetails,
+    GraphGallery,
+    MeasurementPicker,
+    Curves,
+    CompareSetup,
+    CompareSpeakerPicker,
+    Similar,
+    Explore,
+    StatisticsConfigure,
+    EqLibrary,
+    EqPreset,
+    SavedMeasurements,
+    LocalMeasurement,
+    ImportPreview,
+    RoomFit,
+    SettingsIndex,
+    SettingsCharts,
+    Help,
+    OpenLink,
+    CommandSearch,
+
     SpeakerDetail,
     Compare,
     ComparePaired,
@@ -72,6 +135,36 @@ impl Screen {
     fn slug(self) -> &'static str {
         match self {
             Self::Browse => "browse",
+            Self::BrowseMenu => "browse-menu",
+            Self::SpeakerFilters => "speaker-filters",
+            Self::Ranking => "ranking",
+            Self::RankingMeasurements => "ranking-measurements",
+            Self::HeadphoneBrowse => "headphone-browse",
+            Self::HeadphoneRanking => "headphone-ranking",
+            Self::HeadphoneFilters => "headphone-filters",
+            Self::GraphSearch => "graph-search",
+            Self::SpeakerGraphs => "speaker-graphs",
+            Self::SpeakerDetails => "speaker-details",
+            Self::GraphGallery => "graph-gallery",
+            Self::MeasurementPicker => "measurement-picker",
+            Self::Curves => "curves",
+            Self::CompareSetup => "compare-setup",
+            Self::CompareSpeakerPicker => "compare-speaker-picker",
+            Self::Similar => "similar",
+            Self::Explore => "explore",
+            Self::StatisticsConfigure => "statistics-configure",
+            Self::EqLibrary => "eq-library",
+            Self::EqPreset => "eq-preset",
+            Self::SavedMeasurements => "saved-measurements",
+            Self::LocalMeasurement => "local-measurement",
+            Self::ImportPreview => "import-preview",
+            Self::RoomFit => "room-fit",
+            Self::SettingsIndex => "settings-index",
+            Self::SettingsCharts => "settings-charts",
+            Self::Help => "help",
+            Self::OpenLink => "open-link",
+            Self::CommandSearch => "command-search",
+
             Self::SpeakerDetail => "speaker-detail",
             Self::Compare => "compare",
             Self::ComparePaired => "compare-paired",
@@ -112,6 +205,35 @@ pub(crate) fn native_captures() -> Vec<NativeCapture> {
     let mut captures = Vec::new();
     for screen in [
         Screen::Browse,
+        Screen::BrowseMenu,
+        Screen::SpeakerFilters,
+        Screen::Ranking,
+        Screen::RankingMeasurements,
+        Screen::HeadphoneBrowse,
+        Screen::HeadphoneRanking,
+        Screen::HeadphoneFilters,
+        Screen::GraphSearch,
+        Screen::SpeakerGraphs,
+        Screen::SpeakerDetails,
+        Screen::GraphGallery,
+        Screen::MeasurementPicker,
+        Screen::Curves,
+        Screen::CompareSetup,
+        Screen::CompareSpeakerPicker,
+        Screen::Similar,
+        Screen::Explore,
+        Screen::StatisticsConfigure,
+        Screen::EqLibrary,
+        Screen::EqPreset,
+        Screen::SavedMeasurements,
+        Screen::LocalMeasurement,
+        Screen::ImportPreview,
+        Screen::RoomFit,
+        Screen::SettingsIndex,
+        Screen::SettingsCharts,
+        Screen::Help,
+        Screen::OpenLink,
+        Screen::CommandSearch,
         Screen::SpeakerDetail,
         Screen::Compare,
         Screen::ComparePaired,
@@ -139,6 +261,49 @@ pub(crate) fn native_captures() -> Vec<NativeCapture> {
         let mut viewports = BROWSER_VIEWPORTS.to_vec();
         if matches!(
             screen,
+            Screen::Browse
+                | Screen::Cea2034
+                | Screen::HeadphoneDetail
+                | Screen::Compare
+                | Screen::Statistics
+                | Screen::SpeakerFilters
+                | Screen::Ranking
+                | Screen::RankingMeasurements
+                | Screen::HeadphoneBrowse
+                | Screen::HeadphoneRanking
+                | Screen::HeadphoneFilters
+                | Screen::GraphSearch
+                | Screen::SpeakerGraphs
+                | Screen::SpeakerDetails
+                | Screen::GraphGallery
+                | Screen::MeasurementPicker
+                | Screen::Curves
+                | Screen::CompareSetup
+                | Screen::CompareSpeakerPicker
+                | Screen::BrowseMenu
+                | Screen::Similar
+                | Screen::Explore
+                | Screen::StatisticsConfigure
+                | Screen::EqLibrary
+                | Screen::EqPreset
+                | Screen::SavedMeasurements
+                | Screen::LocalMeasurement
+                | Screen::ImportPreview
+                | Screen::RoomFit
+                | Screen::SettingsIndex
+                | Screen::SettingsCharts
+                | Screen::Help
+                | Screen::OpenLink
+                | Screen::CommandSearch
+        ) {
+            for viewport in REDESIGN_VIEWPORTS {
+                if !viewports.iter().any(|existing| existing.id == viewport.id) {
+                    viewports.push(viewport);
+                }
+            }
+        }
+        if matches!(
+            screen,
             Screen::Cea2034
                 | Screen::CompareFull
                 | Screen::ComparePairedFull
@@ -154,7 +319,10 @@ pub(crate) fn native_captures() -> Vec<NativeCapture> {
                 | Screen::HeadphonePicker
                 | Screen::HeadphoneDisplay
                 | Screen::HeadphoneValues
-        ) {
+        ) && !viewports
+            .iter()
+            .any(|existing| existing.id == PHONE_LANDSCAPE.id)
+        {
             viewports.push(PHONE_LANDSCAPE);
         }
         for mut viewport in viewports {

@@ -73,6 +73,7 @@ pub(crate) fn export_text(
     }
     #[cfg(any(target_os = "android", target_os = "ios"))]
     {
+        let _ = saved_message;
         let result = cx
             .try_global::<EqFileExporter>()
             .ok_or_else(|| "The system file picker is unavailable.".to_owned())

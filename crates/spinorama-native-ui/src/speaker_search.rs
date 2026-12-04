@@ -72,6 +72,7 @@ pub(crate) const SORTS: &[Rank] = &[
     Rank::Metric(Metric::Depth),
 ];
 
+#[derive(Clone, PartialEq)]
 pub(crate) struct SpeakerSearch {
     pub(crate) brand: String,
     pub(crate) category: String,

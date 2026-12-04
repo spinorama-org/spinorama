@@ -13,6 +13,9 @@ impl SpinoramaApp {
         // Options-bar palette overrides the view colours (DI curves keep
         // their parent curve's colour, as in `cea2034_colors`).
         let display = self.speaker_display();
+        for color in colors.values_mut() {
+            *color = crate::render::curve_color(*color, display.palette, &theme);
+        }
         for (index, name) in [
             "On Axis",
             "Listening Window",
@@ -104,15 +107,14 @@ impl SpinoramaApp {
             }
         };
 
-        let (aspect_height, height_fraction) = if self.chart_only {
-            (0.5, 0.78)
+        let height_fraction = if self.chart_only {
+            0.78
         } else if self.page == navigation::Page::Speaker {
-            // Use more vertical space in the full-screen portrait view.
-            (0.72, 0.72)
+            0.72
         } else {
-            (0.5, 0.6)
+            0.6
         };
-        let panel = self.frequency_panel(aspect_height, height_fraction, &ds);
+        let panel = self.frequency_panel(height_fraction, CEA2034_CURVES.iter().copied(), cx);
         let chart_width = panel.legend.plot_width;
         let chart_height = panel.height;
 
@@ -331,7 +333,7 @@ impl SpinoramaApp {
 
         let legend = display
             .legend
-            .then(|| self.render_legend(&colors, panel.legend.is_side(), &ds, &theme, cx));
+            .then(|| self.render_legend(&colors, &panel.legend, cx));
         self.finish_frequency_panel(panel, header, interactive_chart, legend, &theme, &ds)
     }
 }

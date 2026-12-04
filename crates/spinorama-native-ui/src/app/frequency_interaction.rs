@@ -375,6 +375,7 @@ impl SpinoramaApp {
 
     pub(super) fn supports_frequency_inspection(&self) -> bool {
         self.page == Page::Speaker
+            && self.speaker_section.is_single_graph()
             && !self.chart_only
             && !self.pictures_only()
             && match self.current_section {
@@ -654,9 +655,7 @@ impl SpinoramaApp {
                 return;
             };
             if event.phase == TouchPhase::Moved {
-                let at = f64::from(f32::from(
-                    (event.position.x - bounds.origin.x) / bounds.size.width,
-                ));
+                let at = f64::from((event.position.x - bounds.origin.x) / bounds.size.width);
                 app.zoom_frequency(at, f64::from(1.0 + event.delta));
                 cx.stop_propagation();
                 cx.notify();
@@ -833,9 +832,9 @@ impl SpinoramaApp {
         else {
             return false;
         };
-        self.select_frequency(f64::from(f32::from(
+        self.select_frequency(f64::from(
             (position.x - bounds.origin.x) / bounds.size.width,
-        )));
+        ));
         true
     }
 
@@ -1003,6 +1002,33 @@ impl SpinoramaApp {
                                     .text_color(theme.text_secondary)
                                     .text_size(px(design.typography.small_size * font_scale))
                                     .child(context),
+                            )
+                        })
+                        .when(location.is_some(), |el| {
+                            let frequency = a.x;
+                            el.child(
+                                Button::new(("focus-chart-note", index), "Show on chart")
+                                    .aria_label(format!("Inspect the chart at {frequency:.1} Hz"))
+                                    .size(ButtonSize::Sm)
+                                    .on_click_event(cx.listener(move |app, _, _, cx| {
+                                        if let Some(view) = app.frequency_viewport() {
+                                            let frequency =
+                                                frequency.clamp(view.original.0, view.original.1);
+                                            if frequency < view.visible.0
+                                                || frequency > view.visible.1
+                                            {
+                                                let span = view.scale(view.visible.1)
+                                                    - view.scale(view.visible.0);
+                                                app.set_frequency_range(view.clamped_range(
+                                                    view.scale(frequency) - span * 0.5,
+                                                    span,
+                                                ));
+                                            }
+                                            app.active_inspection_mut().set_notes_open(false);
+                                            app.active_inspection_mut().set_cursor(frequency);
+                                            cx.notify();
+                                        }
+                                    })),
                             )
                         })
                 })),
@@ -1257,7 +1283,7 @@ impl SpinoramaApp {
                     );
                     div()
                         .id(("plot-value-row", index))
-                        .debug_selector(move || format!("plot-value-row-{index}").into())
+                        .debug_selector(move || format!("plot-value-row-{index}"))
                         .role(Role::ListItem)
                         .aria_label(format!("{}, {quantity}, {value}", reading.name))
                         .flex()
@@ -1703,6 +1729,7 @@ mod tests {
                 assert!((app.active_frequency_cursor().unwrap() - freq).abs() < 1e-8);
             })
             .unwrap();
+        click(&mut cx, "open-root-menu");
         click(&mut cx, "reset-plot-view");
         window
             .update(&mut cx, |app, _, _| {

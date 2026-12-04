@@ -6,7 +6,8 @@ use super::directivity_controls::OrbitSnapshot;
 #[cfg(any(target_os = "android", target_os = "ios", test))]
 use super::headphones::HeadphoneList;
 use super::headphones::HeadphoneSearch;
-use super::navigation::{Page, SpeakerList};
+use super::navigation::{Page, ProductGallery, SpeakerList};
+use super::product_workspace::Section;
 use crate::links::{self, Destination, Link};
 use crate::preferences::{ComparisonView, PlotOverrides, SavedComparison};
 use crate::types::inspection::InspectionSession;
@@ -39,6 +40,10 @@ pub(super) struct SimilarSession {
 pub(super) struct MeasurementSession {
     link: String,
     pub(super) expanded: bool,
+    #[serde(default)]
+    gallery: bool,
+    #[serde(default)]
+    pub(super) section: Section,
     pub(super) inspection: InspectionSession,
     pub(super) display: PlotOverrides,
     #[serde(default)]
@@ -56,14 +61,23 @@ struct CatalogReturn {
     scroll_y: f32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     ranked_speaker: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    catalog_kind: Option<ProductGallery>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    catalog_grid: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    headphone_filters: Option<String>,
 }
 
 impl CatalogReturn {
     #[cfg(any(target_os = "android", target_os = "ios", test))]
     fn capture(app: &SpinoramaApp, page: Page) -> Option<Self> {
+        let from_catalog = page == Page::Browse
+            || (page == Page::RankingMeasurements
+                && app.analysis.ranking_measurements_back == Page::Browse);
         let (link, scroll) = match page {
             Page::Browse | Page::Ranking | Page::RankingMeasurements => {
-                let (path, list) = if page == Page::Browse {
+                let (path, list) = if from_catalog {
                     ("index.html", SpeakerList::Browse)
                 } else {
                     ("scores.html", SpeakerList::Ranking)
@@ -92,6 +106,13 @@ impl CatalogReturn {
             } else {
                 None
             },
+            catalog_kind: if from_catalog { app.browse.kind } else { None },
+            catalog_grid: from_catalog.then_some(app.browse.grid),
+            headphone_filters: if from_catalog {
+                app.headphones.browse.share_url(HeadphoneList::Browse)
+            } else {
+                None
+            },
         })
     }
 
@@ -106,19 +127,30 @@ impl CatalogReturn {
                 } else {
                     SpeakerList::Ranking
                 };
+                if matches!(link.destination, Destination::Browse) {
+                    app.browse.kind = self.catalog_kind;
+                    if let Some(grid) = self.catalog_grid {
+                        app.browse.grid = grid;
+                    }
+                    if let Some(url) = &self.headphone_filters
+                        && let Ok(url) = links::website_url(url)
+                    {
+                        app.headphones.browse = HeadphoneSearch::from_params(&links::params(&url));
+                    }
+                }
                 let state = list.state_mut(app);
                 state.restore(&params);
                 (list.page(), &state.scroll)
             }
-            Destination::Headphones | Destination::HeadphoneRanking => {
+            Destination::Headphones => {
+                app.open_headphones_link(Page::HeadphoneBrowse, &params, cx);
+                (Page::Browse, &app.browse.scroll)
+            }
+            Destination::HeadphoneRanking => {
                 app.load_headphones(cx);
-                let (page, state) = if matches!(link.destination, Destination::Headphones) {
-                    (Page::HeadphoneBrowse, &mut app.headphones.browse)
-                } else {
-                    (Page::HeadphoneRanking, &mut app.headphones.ranking)
-                };
+                let state = &mut app.headphones.ranking;
                 *state = HeadphoneSearch::from_params(&params);
-                (page, &state.scroll)
+                (Page::HeadphoneRanking, &state.scroll)
             }
             _ => return None,
         };
@@ -132,9 +164,10 @@ impl CatalogReturn {
             };
             scroll.base_handle.set_offset(point(px(0.0), px(y)));
         }
-        if page == Page::Ranking
+        if matches!(page, Page::Ranking | Page::Browse)
             && let Some(speaker) = &self.ranked_speaker
         {
+            app.analysis.ranking_measurements_back = page;
             app.analysis.rank_measurements = Some(speaker.clone());
             return Some(Page::RankingMeasurements);
         }
@@ -214,12 +247,28 @@ impl MeasurementSession {
             .unwrap_or(default)
     }
 
-    pub(super) fn restore_speaker(&self, app: &mut SpinoramaApp) {
+    pub(super) fn restore_speaker(&self, app: &mut SpinoramaApp, cx: &mut Context<SpinoramaApp>) {
         #[cfg(any(target_os = "android", target_os = "ios", test))]
         if let Some(statistics) = self.statistics_back.as_deref() {
             app.analysis.restore_session(statistics.clone());
             app.speaker_back = Page::Statistics;
         }
+        app.speaker_section = if matches!(self.section, Section::Details | Section::Summary) {
+            app.page = Page::SpeakerInfo;
+            Section::Graphs
+        } else {
+            self.section
+        };
+        if self.gallery
+            || (self.section == Section::Eq
+                && app
+                    .selected_version
+                    .as_ref()
+                    .is_some_and(|v| !v.ends_with("_eq")))
+        {
+            app.select_product_section(false, self.section, cx);
+        }
+        app.product_chart_expanded = self.expanded && self.section.is_single_graph();
         app.view_display = self.display;
         app.frequency_inspection.restore(self.inspection);
         if let Some(speaker) = self.speaker {
@@ -372,32 +421,42 @@ pub(crate) mod activity {
                         .map(|request| request.measurements[1].speaker.clone()),
                 }),
                 Page::Statistics => View::Statistics(Box::new(self.analysis.session()?)),
-                Page::Speaker => View::Measurement(Box::new(MeasurementSession {
-                    link: links::speaker_url(
-                        &self.selected_published_plot()?,
-                        Some(self.speaker_graph_index()?),
-                    ),
-                    expanded: false,
-                    inspection: self.frequency_inspection.session(),
-                    display: self.view_display,
-                    speaker: Some(SpeakerPlotView {
-                        spl_zoom: self.freq_spl_zoom.is_zoomed().then(|| PlotViewport {
-                            frequency: self.freq_spl_zoom.x_domain(),
-                            level: self.freq_spl_zoom.y_domain(),
+                Page::Speaker | Page::SpeakerInfo | Page::GraphGallery => {
+                    View::Measurement(Box::new(MeasurementSession {
+                        link: links::speaker_url(
+                            &self.selected_published_plot()?,
+                            Some(self.speaker_graph_index()?),
+                        ),
+                        gallery: self.page == Page::GraphGallery,
+                        expanded: self.product_chart_expanded,
+                        section: if self.page == Page::SpeakerInfo {
+                            super::Section::Details
+                        } else {
+                            self.speaker_section
+                        },
+                        inspection: self.frequency_inspection.session(),
+                        display: self.view_display,
+                        speaker: Some(SpeakerPlotView {
+                            spl_zoom: self.freq_spl_zoom.is_zoomed().then(|| PlotViewport {
+                                frequency: self.freq_spl_zoom.x_domain(),
+                                level: self.freq_spl_zoom.y_domain(),
+                            }),
+                            contour: self.contour_inspection.session(),
+                            directivity: DirectivityView::capture(self),
                         }),
-                        contour: self.contour_inspection.session(),
-                        directivity: DirectivityView::capture(self),
-                    }),
-                    catalog_back: CatalogReturn::capture(self, self.speaker_back),
-                    statistics_back: if self.speaker_back == Page::Statistics {
-                        self.analysis.session().map(Box::new)
-                    } else {
-                        None
-                    },
-                })),
+                        catalog_back: CatalogReturn::capture(self, self.speaker_back),
+                        statistics_back: if self.speaker_back == Page::Statistics {
+                            self.analysis.session().map(Box::new)
+                        } else {
+                            None
+                        },
+                    }))
+                }
                 Page::HeadphoneDetail => View::Measurement(Box::new(MeasurementSession {
                     link: self.headphone_graph()?.url("html"),
-                    expanded: false,
+                    gallery: false,
+                    expanded: self.product_chart_expanded,
+                    section: self.headphone_section,
                     inspection: self.headphones.inspection.session(),
                     display: self.headphones.display,
                     speaker: None,
@@ -551,6 +610,7 @@ mod tests {
             app.analysis.rank_measurements = Some("Test Speaker".into());
             app.page = Page::RankingMeasurements;
             app.open_website_link(link, cx);
+            app.product_chart_expanded = true;
             app.freq_spl_zoom.set_viewport(100.0, 4000.0, -25.0, 5.0);
             app.frequency_inspection.set_cursor(710.0);
             app
@@ -575,6 +635,7 @@ mod tests {
                 app.catalog_load = LoadState::Loaded;
                 app.advance_website_link(cx);
                 assert_eq!(app.page, Page::Speaker);
+                assert!(app.product_chart_expanded);
                 assert_eq!(app.selected_version.as_deref(), Some("review #2_eq"));
                 assert_eq!(app.speaker_back, Page::RankingMeasurements);
                 assert_eq!(

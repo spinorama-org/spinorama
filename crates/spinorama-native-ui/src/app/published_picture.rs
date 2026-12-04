@@ -23,6 +23,7 @@ pub(super) fn plot_picture(image: Arc<Image>, width: f32) -> Img {
 #[derive(Default)]
 pub(super) struct PublishedPicture {
     url: String,
+    rendition: Option<String>,
     published: bool,
     revision: u64,
     result: Option<Result<PlotImage, String>>,
@@ -52,7 +53,7 @@ impl SpinoramaApp {
     pub(super) fn data_task<T: Send + 'static>(
         &self,
         work: impl Future<Output = Result<T, String>> + Send + 'static,
-        cx: &Context<Self>,
+        cx: &gpui::App,
     ) -> gpui::Task<Result<T, String>> {
         let runtime = self.runtime.clone();
         let online = self.online_requests;
@@ -66,7 +67,7 @@ impl SpinoramaApp {
     }
 
     #[cfg(target_family = "wasm")]
-    pub(super) fn data_task<T, F>(&self, work: F, _: &Context<Self>) -> F
+    pub(super) fn data_task<T, F>(&self, work: F, _: &gpui::App) -> F
     where
         F: Future<Output = Result<T, String>>,
     {
@@ -79,20 +80,50 @@ impl SpinoramaApp {
         published: bool,
         cx: &mut Context<Self>,
     ) {
-        if self.published_picture.url != url || self.published_picture.published != published {
-            self.load_public_picture(url.to_owned(), published, cx);
+        self.ensure_picture_rendition(url, published, None, cx);
+    }
+
+    pub(super) fn ensure_picture_rendition(
+        &mut self,
+        url: &str,
+        published: bool,
+        rendition: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.published_picture.url != url
+            || self.published_picture.published != published
+            || self.published_picture.rendition != rendition
+        {
+            self.load_public_picture(url.to_owned(), published, rendition, cx);
         }
     }
 
-    fn load_public_picture(&mut self, url: String, published: bool, cx: &mut Context<Self>) {
+    fn load_public_picture(
+        &mut self,
+        url: String,
+        published: bool,
+        rendition: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
         self.published_picture.revision = self.published_picture.revision.wrapping_add(1);
         self.published_picture.url = url.clone();
         self.published_picture.published = published;
+        self.published_picture.rendition = rendition.clone();
         self.published_picture.result = None;
         let revision = self.published_picture.revision;
         let mut assets = self.public_assets();
         assets.online &= published;
-        let task = self.data_task(async move { assets.picture(url).await }, cx);
+        let task = self.data_task(
+            async move {
+                if let Some(rendition) = rendition
+                    && let Ok(picture) = assets.picture(rendition).await
+                {
+                    return Ok(picture);
+                }
+                assets.picture(url).await
+            },
+            cx,
+        );
         cx.spawn(async move |app: WeakEntity<Self>, cx| {
             let result = task.await;
             let _ = app.update(cx, |app, cx| {
@@ -138,10 +169,16 @@ impl SpinoramaApp {
                             .child(source),
                     )
                 })
-                .child(plot_picture(image.value.clone(), self.content_width)),
+                .child(
+                    plot_picture(image.value.clone(), self.content_width)
+                        .max_h(px((self.content_height
+                            - super::navigation::TOOLBAR_HEIGHT * 2.)
+                            .max(1.))),
+                ),
             Some(Err(error)) => {
                 let url = url.to_owned();
                 let published = self.published_picture.published;
+                let rendition = self.published_picture.rendition.clone();
                 let message = if published {
                     format!("Plot image unavailable. {error}")
                 } else {
@@ -157,7 +194,12 @@ impl SpinoramaApp {
                     .when(self.online_requests && published, |el| {
                         el.child(Button::new("public-picture-retry", "Retry").on_click_event(
                             cx.listener(move |app, _, _, cx| {
-                                app.load_public_picture(url.clone(), published, cx)
+                                app.load_public_picture(
+                                    url.clone(),
+                                    published,
+                                    rendition.clone(),
+                                    cx,
+                                )
                             }),
                         ))
                     })

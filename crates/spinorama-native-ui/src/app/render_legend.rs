@@ -17,20 +17,33 @@ impl SpinoramaApp {
                     && !trace.name.is_empty()
                     && listed.insert(trace.name.as_str())
             })
-            .map(|trace| (trace.name.clone(), label(&trace.name)));
+            .map(|trace| (trace.name.clone(), label(&trace.name), trace.color));
         self.render_curve_list(curves, hidden, edit_hidden, cx)
     }
 
     fn render_curve_list(
         &self,
-        curves: impl Iterator<Item = (String, String)>,
+        curves: impl Iterator<Item = (String, String, D3Color)>,
         hidden: &HashSet<String>,
         edit_hidden: fn(&mut Self) -> &mut HashSet<String>,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let theme = cx.theme();
-        let mut curves = curves.peekable();
-        frequency_interaction::scrollable_plot_list(
+        let curves: Vec<_> = curves.collect();
+        let names: HashSet<_> = curves.iter().map(|(name, _, _)| name.clone()).collect();
+        let has_hidden = hidden.iter().any(|name| names.contains(name));
+        let query = self.curves_query.to_lowercase();
+        let app = cx.entity().downgrade();
+        let mut prior_group = None;
+        let mut matches = curves
+            .into_iter()
+            .enumerate()
+            .filter(|(_, (name, label, _))| {
+                let text = format!("{name} {label}").to_lowercase();
+                query.split_whitespace().all(|term| text.contains(term))
+            })
+            .peekable();
+        let list = frequency_interaction::scrollable_plot_list(
             div()
                 .id("plot-curve-list")
                 .debug_selector(|| "plot-curve-list".into())
@@ -40,39 +53,125 @@ impl SpinoramaApp {
         .min_h_0()
         .flex()
         .flex_col()
-        .when(curves.peek().is_none(), |el| {
-            el.child("No curves available.")
-        })
-        .children(curves.enumerate().map(|(index, (name, label))| {
-            let visible = !hidden.contains(&name);
-            Self::legend_toggle(("plot-curve", index), &label, visible, cx, move |app| {
-                let hidden = edit_hidden(app);
-                if !hidden.remove(&name) {
-                    hidden.insert(name.clone());
-                }
+        .when(matches.peek().is_none(), |el| {
+            el.child(if query.is_empty() {
+                "No curves available.".into()
+            } else {
+                format!("No curves match ‘{}’.", self.curves_query.trim())
             })
-            .debug_selector(move || format!("plot-curve-{index}"))
-            .flex_shrink_0()
+        })
+        .children(matches.map(|(index, (name, label, color))| {
+            let group = if self.page == navigation::Page::Compare {
+                name.chars()
+                    .next()
+                    .filter(|&side| matches!(side, 'A' | 'B') && name.contains(" · "))
+            } else {
+                None
+            };
+            let heading = group.filter(|_| group != prior_group);
+            prior_group = group;
+            let visible = !hidden.contains(&name);
+            div()
+                .flex()
+                .flex_col()
+                .flex_none()
+                .when_some(heading, |el, side| {
+                    el.child(
+                        div()
+                            .id(("curve-group", side as usize))
+                            .role(Role::Heading)
+                            .aria_level(2)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(format!("Measurement {side}")),
+                    )
+                })
+                .child(
+                    Self::legend_toggle(("plot-curve", index), &label, visible, cx, move |app| {
+                        let hidden = edit_hidden(app);
+                        if !hidden.remove(&name) {
+                            hidden.insert(name.clone());
+                        }
+                    })
+                    .debug_selector(move || format!("plot-curve-{index}"))
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .min_h(px(48.0))
+                    .py_1()
+                    .px_2()
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .cursor_pointer()
+                    .hover(|el| el.bg(theme.surface_hover))
+                    .child(if group == Some('B') {
+                        div()
+                            .flex()
+                            .gap_1()
+                            .children(
+                                (0..3).map(|_| div().w(px(4.0)).h(px(2.0)).bg(color.to_rgba())),
+                            )
+                            .into_any_element()
+                    } else {
+                        Self::legend_swatch(None, color)
+                    })
+                    .child(div().min_w_0().flex_1().child(label))
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_sm()
+                            .text_color(theme.text_secondary)
+                            .child(if visible { "Shown" } else { "Hidden" }),
+                    ),
+                )
+        }));
+        div()
+            .id("curve-controls")
             .flex()
-            .items_center()
+            .flex_col()
             .gap_2()
-            // A full row is a 44-point touch target on mobile.
-            .min_h(px(44.0))
-            .py_1()
-            .px_2()
-            .border_b_1()
-            .border_color(theme.border)
-            .cursor_pointer()
-            .hover(|el| el.bg(theme.surface_hover))
-            .child(div().min_w_0().flex_1().child(label))
+            .min_h_0()
+            .child(text_input::with_software_keyboard_search(
+                gpui_ui_kit::SearchBar::new("filter-curves")
+                    .aria_label("Search curves")
+                    .placeholder("Search curves")
+                    .value(self.curves_query.clone())
+                    .on_change(move |value, _, cx| {
+                        let _ = app.update(cx, |app, cx| {
+                            app.curves_query = value.to_owned();
+                            app.curves_scroll.set_offset(Point::default());
+                            cx.notify();
+                        });
+                    }),
+            ))
             .child(
                 div()
-                    .flex_none()
-                    .text_sm()
-                    .text_color(theme.text_secondary)
-                    .child(if visible { "Shown" } else { "Hidden" }),
+                    .flex()
+                    .flex_wrap()
+                    .gap_1()
+                    .child(Self::plot_control_action(
+                        "show-all-curves",
+                        Button::new("show-all-curves", "Show all").disabled(!has_hidden),
+                        "Show all curves in this graph",
+                        cx,
+                        move |app, _, cx| {
+                            edit_hidden(app).retain(|name| !names.contains(name));
+                            cx.notify();
+                        },
+                    ))
+                    .child(Self::plot_control_action(
+                        "restore-default-curves",
+                        Button::new("restore-default-curves", "Restore defaults")
+                            .disabled(hidden.is_empty()),
+                        "Restore default curve visibility",
+                        cx,
+                        move |app, _, cx| {
+                            edit_hidden(app).clear();
+                            cx.notify();
+                        },
+                    )),
             )
-        }))
+            .child(list)
     }
 
     fn speaker_has_curves(&self) -> bool {
@@ -91,17 +190,29 @@ impl SpinoramaApp {
 
     fn speaker_curve_list(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         match self.current_section {
-            PlotSection::CEA2034 => Some(
-                self.render_curve_list(
-                    CEA2034_CURVES
-                        .iter()
-                        .filter(|&&name| self.cea2034_curves.contains_key(name))
-                        .map(|&name| (name.to_owned(), name.to_owned())),
-                    &self.hidden_cea2034_curves,
-                    |app| &mut app.hidden_cea2034_curves,
-                    cx,
-                ),
-            ),
+            PlotSection::CEA2034 => {
+                let colors = cea2034_colors();
+                Some(
+                    self.render_curve_list(
+                        CEA2034_CURVES
+                            .iter()
+                            .filter(|&&name| self.cea2034_curves.contains_key(name))
+                            .map(|&name| {
+                                (
+                                    name.to_owned(),
+                                    name.to_owned(),
+                                    colors
+                                        .get(name)
+                                        .copied()
+                                        .unwrap_or(D3Color::rgb(90, 104, 120)),
+                                )
+                            }),
+                        &self.hidden_cea2034_curves,
+                        |app| &mut app.hidden_cea2034_curves,
+                        cx,
+                    ),
+                )
+            }
             PlotSection::HorizontalSPL => self.directivity_curve_list("horizontal", cx),
             PlotSection::VerticalSPL => self.directivity_curve_list("vertical", cx),
             PlotSection::FrequencyChart => {
@@ -154,14 +265,22 @@ impl SpinoramaApp {
     fn render_legend(
         &self,
         colors: &HashMap<&'static str, D3Color>,
-        sidebar: bool,
-        ds: &DesignSystem,
-        theme: &Theme,
+        layout: &crate::render::legend::LegendLayout,
         cx: &mut Context<Self>,
     ) -> Div {
+        let ds = cx.design();
+        let theme = cx.theme();
+        let sidebar = layout.is_side();
         let font_size = (12.0 * self.font_scale()).round();
-        let row_height = (font_size * 1.25).ceil().max(18.0);
-        let labels = self.speaker_display().legend_labels;
+        let minimum = if crate::app::use_phone_display(self.content_width)
+            && !self.compact_frequency_plot()
+        {
+            32.0
+        } else {
+            18.0
+        };
+        let row_height = (font_size * 1.25).ceil().max(minimum);
+        let labels = layout.labels;
 
         div()
             .flex()

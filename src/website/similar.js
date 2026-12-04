@@ -32,24 +32,20 @@ function getNearSpeakers(metadata) {
     return [metaSpeakers, speakers.sort()];
 }
 
-function makeImage(src, alt) {
+function makeFigure(alt, caption) {
     const img = document.createElement('img');
-    if (src) img.src = src;
     img.alt = alt;
     img.loading = 'lazy';
     img.decoding = 'async';
     img.style.maxWidth = '100%';
     img.style.height = 'auto';
-    return img;
-}
 
-function makeFigure(src, alt, caption) {
     const figure = document.createElement('figure');
     const cap = document.createElement('figcaption');
     cap.className = 'is-size-7 has-text-weight-semibold';
     cap.textContent = caption;
     figure.appendChild(cap);
-    figure.appendChild(makeImage(src, alt));
+    figure.appendChild(img);
     return figure;
 }
 
@@ -78,15 +74,17 @@ getMetadata()
                 container.classList.add('graph-similar-pair');
                 container.replaceChildren(
                     makeFigure(
-                        constructSpeakerImageUrl(metaSpeakers, measurement, nameA, null, null),
                         `${measurement} for ${nameA}`,
                         `${nameA} (reference)`
                     ),
-                    makeFigure(constructSpeakerImageUrl(metaSpeakers, measurement, nameB, null, null), `${measurement} for ${nameB}`, nameB)
+                    makeFigure(`${measurement} for ${nameB}`, nameB)
                 );
                 for (const [index, speaker] of [nameA, nameB].entries()) {
                     const image = container.querySelectorAll('figure img')[index];
-                    const loadPicture = () => loadPreferredSingleImage(image, constructPreferredSpeakerImageUrl(metaSpeakers, measurement, speaker, null, null, 900));
+                    const loadPicture = () => {
+                        image.src = constructSpeakerImageUrl(metaSpeakers, measurement, speaker, null, null);
+                        loadPreferredSingleImage(image, constructPreferredSpeakerImageUrl(metaSpeakers, measurement, speaker, null, null, 900));
+                    };
                     plotWhenVisible(image, [speaker], measurement, loadPicture);
                 }
             };
@@ -95,7 +93,6 @@ getMetadata()
                 return;
             }
             const figure = makeFigure(
-                null,
                 `${measurement} comparison: ${nameA} vs ${nameB}`,
                 `${nameA} (reference) vs ${nameB}`
             );
@@ -117,7 +114,10 @@ getMetadata()
             }
             const element = document.createElement('div');
             image.before(element);
-            const graphs = names.map(speaker => ({ speaker, measurement, version: metaSpeakers[speaker].default_measurement }));
+            const graphs = names.map(speaker => {
+                const { default_measurement: version, measurements } = metaSpeakers[speaker];
+                return { speaker, measurement, version, origin: measurements[version]?.origin, publicApi: measurements[version]?.public_api };
+            });
             const draw = () => renderMeasurementPlot(element, graphs, options).then(rendered => {
                 if (!element.isConnected) return;
                 if (rendered) image.remove();

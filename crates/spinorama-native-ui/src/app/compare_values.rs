@@ -166,7 +166,7 @@ impl SpinoramaApp {
                     let label = format!("{name}, {quantity}, A {} {}, B {} {}", a.0, a.1, b.0, b.1);
                     div()
                         .id(("compare-value-row", index))
-                        .debug_selector(move || format!("compare-value-row-{index}").into())
+                        .debug_selector(move || format!("compare-value-row-{index}"))
                         .role(Role::ListItem)
                         .aria_label(label)
                         .flex()

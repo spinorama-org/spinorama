@@ -18,7 +18,7 @@ pub(crate) type PlotImage = Published<Arc<Image>>;
 
 const MAX_ASSET_BYTES: u64 = 8 * 1024 * 1024;
 
-fn dev_asset_url(url: &str) -> Option<String> {
+pub(crate) fn dev_asset_url(url: &str) -> Option<String> {
     let site = crate::api::dev_site()?;
     let path = url.strip_prefix(crate::catalog::SITE)?;
     Some(format!("{site}{path}"))
@@ -85,7 +85,7 @@ impl PublicAssets {
         .await
     }
 
-    async fn load<T>(
+    pub(crate) async fn load<T>(
         &self,
         url: String,
         parse: fn(&[u8]) -> Result<T, String>,

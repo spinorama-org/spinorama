@@ -36,12 +36,16 @@ pub(crate) struct ComparisonView {
     pub(crate) inspection: InspectionSession,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub(crate) hidden: BTreeSet<String>,
+    #[serde(default)]
+    pub(crate) side_display: [PlotOverrides; 2],
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub(crate) struct SavedStatistics {
     pub(crate) query: Query,
     pub(crate) filter: Filter,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) view: Option<crate::app::StatisticsView>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -163,6 +167,13 @@ pub(crate) struct PlotOverrides {
 }
 
 impl PlotOverrides {
+    pub(crate) fn keep_explicit_layers(mut self, before: Self, edit: Self) -> Self {
+        self.trend = edit.trend.or(before.trend);
+        self.zones = edit.zones.or(before.zones);
+        self.annotations = edit.annotations.or(before.annotations);
+        self
+    }
+
     pub(crate) fn between(base: GraphDisplayOptions, view: GraphDisplayOptions) -> Self {
         Self {
             trend: (view.trend != base.trend).then_some(view.trend),
@@ -331,6 +342,8 @@ pub(crate) struct Preferences {
     /// EQ presets generated on this device.
     #[serde(default)]
     pub(crate) generated_eq: Vec<GeneratedEq>,
+    #[serde(default)]
+    pub(crate) saved_eq: Vec<SavedEq>,
     /// Frequency-response curves imported from user files.
     #[serde(default)]
     pub(crate) imported_measurements: Vec<ImportedMeasurement>,
@@ -346,7 +359,7 @@ pub(crate) struct Preferences {
 }
 
 /// One imported user measurement, downsampled for storage.
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub(crate) struct ImportedMeasurement {
     pub(crate) name: String,
     pub(crate) points: Vec<(f64, f64)>,
@@ -368,6 +381,14 @@ pub(crate) struct GeneratedEq {
     pub(crate) product: String,
     pub(crate) key: String,
     pub(crate) preset: crate::eq::Preset,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub(crate) struct SavedEq {
+    pub(crate) kind: crate::eq::EqKind,
+    pub(crate) product: String,
+    pub(crate) key: String,
+    pub(crate) label: String,
 }
 
 impl Preferences {
@@ -407,6 +428,7 @@ impl Default for Preferences {
             theme: None,
             language: None,
             generated_eq: Vec::new(),
+            saved_eq: Vec::new(),
             imported_measurements: Vec::new(),
             followed_brands: Vec::new(),
             seen_speakers: Vec::new(),
@@ -474,7 +496,14 @@ impl LocalState {
             let directory = path.parent()?;
             if let Some(site) = crate::api::dev_site() {
                 use sha2::{Digest, Sha256};
-                let key = format!("{:x}", Sha256::digest(site));
+                let base = crate::api::api_base().ok()?;
+                // Keep existing /v1 caches. Other API paths can host distinct catalogues on the same site.
+                let scope = if base.strip_prefix(site) == Some("v1") {
+                    site
+                } else {
+                    base
+                };
+                let key = format!("{:x}", Sha256::digest(scope));
                 return Some(directory.join("dev-catalogs").join(key));
             }
             return Some(directory.to_path_buf());
@@ -493,6 +522,14 @@ impl LocalState {
             return Some(path.with_file_name("public-assets-v1"));
         }
         None
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn eq_job_path(&self) -> Option<std::path::PathBuf> {
+        match &self.storage {
+            Storage::File(path) => Some(path.with_file_name("eq-generation-v1")),
+            _ => None,
+        }
     }
 
     pub(crate) fn update(

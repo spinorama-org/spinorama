@@ -12,6 +12,47 @@ the public API. The measurement record includes the original source and licence.
 When numerical data is unavailable, the app displays the published graph if one
 exists. Recent published images can also be opened offline.
 
+## Tune a speaker EQ
+
+Open a speaker’s **EQ → Create EQ** to start flat, or select **Tune a copy** in an
+existing preset. Pick a measured curve to compare it with the filtered response as
+you edit frequency, gain, Q, or preamp. **EQ gain** shows the filter transfer alone.
+Use the headroom control to reduce preamp gain when a boost would exceed 0 dB.
+**Save preset** adds the result to that speaker’s local EQ library for export.
+
+## Model bass in your room
+
+Open **Room fit** from Explore, or from a speaker’s Details page under **Jump to**.
+Enter the rectangular room dimensions, choose a furnishing and a listening distance,
+and optionally select a measured speaker. Move the source and listener along three
+axes and change frequency to see peaks and nulls on the listener-height slice. A
+mirrored second sub plays the same signal at equal gain. The seat graph covers
+20–200 Hz. With a speaker selected, it compares the measured on-axis response with
+the estimated response at the listening position.
+
+The interactive preview uses third-order image sources with uniform wall absorption.
+Levels are relative to one omnidirectional source at one metre. The prediction
+assumes the selected speaker radiates omnidirectionally in this bass range.
+On desktop, **Run Sonium** uses Sonium’s fast-hybrid room solver for the current
+geometry. Install the Sonium Python bindings and NumPy in a Python environment,
+then launch the app with that interpreter, for example:
+
+```sh
+SPINORAMA_SONIUM_PYTHON=/path/to/venv/bin/python cargo run -p spinorama-native-ui --bin spinorama
+```
+
+## Use a local API
+
+```sh
+SPINORAMA_API_BASE=http://127.0.0.1:8000/v1 cargo run --release -p spinorama-native-ui --bin spinorama
+```
+
+Browse, Compare and Similar use the catalogue on the configured host. If the host
+serves only the API, the app reads the public speaker and headphone metadata through
+the API. Website pictures and EQ files require the corresponding assets on that host.
+The app caches the catalogue separately for offline use. An explicit `--dev` URL
+takes precedence over the environment variable.
+
 ## Refresh a saved catalog
 
 Browse, Compare, Similar, rankings, Statistics, and the EQ libraries can use
@@ -92,10 +133,11 @@ headphone measurement and graph. The app restores the full-screen state,
 frequency zoom and cursor, and plot display overrides. On a speaker contour,
 it also restores the selected view, frequency, and angle.
 
-**Graph gallery** shows the published plot images for the selected speaker
-measurement. The reference and EQ measurements can have different plots.
-When viewing public images, the graph picker uses that same list. **Copy
-link** shares the exact published graph.
+**Graph** and **EQ** open a gallery for the selected measurement. The app plots
+available numerical data on the device. A private measurement can still show
+its published image. **Graph vs EQ** places the reference and corrected plots
+side by side on desktop and stacks them on a phone. Gallery figures keep their
+aspect ratio as the available width and height change. Select a plot to enlarge it.
 
 Open an **On Axis** graph, then choose **Display**. **Phase** appears when the
 measurement includes a phase trace. **Wrap phase** switches between the ±180°
@@ -348,7 +390,7 @@ Open **Data & EQ** to see the selected measurement's source and reviews.
 If the catalog includes a license link for that measurement, open it with
 **Measurement license**.
 
-Open a speaker, choose a measurement version, then select **Graph gallery**.
+Open a speaker, choose a measurement version, then select **Graph**.
 Select a preview to open the full-screen graph. Use **Gallery** to return to
 the same position.
 
@@ -571,6 +613,32 @@ Serve the files with
 `Cross-Origin-Opener-Policy: same-origin` and
 `Cross-Origin-Embedder-Policy: require-corp` for shared memory. The viewer
 fetches measurements from the public Spinorama API.
+
+## Run the regression tests
+
+From the repository root, run `make test-native` for native unit and GPUI
+interaction tests. On a Metal-capable Mac, run `make test-native-replay` to
+exercise the app against a local HTTP fixture and compare its screenshots.
+The replay uses the Python interpreter selected by `PYTHON` and requires
+Pillow. CI uses Pillow 13.0.0.
+
+The fixture includes a downsampled public Cambridge Audio LR S measurement from
+Erin’s Audio Corner. The replay checks a recorded 1 kHz value in the reference
+plot and uses a synthetic 3 dB correction to catch swapped EQ panels. Other
+journeys check anonymous and keyed access, delayed responses during selection
+changes, ranking navigation, and decoded photo reuse after scrolling.
+
+Replays write screenshots and HTTP requests to `target/native-replay`. A visual
+difference also writes the baseline, actual frame, and highlighted pixels in
+`differences/`. The pull-request suite covers desktop and phone. To include
+the nightly dark theme with large text, run
+`make test-native-replay NATIVE_REPLAY_FLAGS=--matrix`. Review the captures
+before updating the reference images with
+`python scripts/compare_native_visuals.py target/native-replay --matrix --approve`.
+
+Run `npm run test:dev -- tests/dev/measurement_data.test.js` to check the web
+loader against public Cambridge and KEF measurements on dev.spinorama.org.
+Set `SPINORAMA_TEST_URL` to test another deployment.
 
 ## Capture native screens
 

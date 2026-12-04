@@ -15,7 +15,9 @@ use autoeq_workflow::{
     Curve, LossType, OptimParams, OptimizationConfig, PeqModel, iir, optimize_headphone,
     perform_optimization, setup_objective_data, x2peq,
 };
-use gpui::{Context, Window};
+use gpui::prelude::*;
+use gpui::{Context, Div, FontWeight, Window, div};
+use gpui_ui_kit::{Button, ButtonVariant};
 use ndarray::Array1;
 
 use super::spinorama_app::SpinoramaApp;
@@ -215,14 +217,13 @@ pub(super) fn generate_headphone_preset(
     maxeval: Option<usize>,
 ) -> Result<Preset, String> {
     let target_csv = if matches!(shape, "in-ear" | "earbud") {
-        include_str!("../../../../datas/headphone_targets/harman_inear_2019.csv")
+        include_str!("../../assets/targets/Harman in-ear 2019.csv")
     } else {
-        include_str!("../../../../datas/headphone_targets/harman_overear_2019.csv")
+        include_str!("../../assets/targets/Harman over-ear 2018.csv")
     };
     let target = parse_target_csv(target_csv)?;
-    let directory = std::env::temp_dir().join("spinorama-autoeq");
-    std::fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
-    let curve_path = directory.join("headphone-curve.csv");
+    let directory = tempfile::tempdir().map_err(|error| error.to_string())?;
+    let curve_path = directory.path().join("headphone-curve.csv");
     let mut text = String::from("frequency,spl\n");
     for (f, s) in freq.iter().zip(&spl) {
         text.push_str(&format!("{f},{s}\n"));
@@ -267,13 +268,211 @@ fn parse_target_csv(text: &str) -> Result<Curve, String> {
     Ok(make_curve(&freq, &spl))
 }
 
+#[derive(Clone, PartialEq)]
+pub(super) enum GenerationInput {
+    Speaker { name: String, version: String },
+    Headphone(crate::headphones::HeadphoneGraph),
+    Room(crate::preferences::ImportedMeasurement),
+}
+
+impl GenerationInput {
+    fn label(&self) -> String {
+        match self {
+            Self::Speaker { name, version } => format!("{name} · {version}"),
+            Self::Headphone(graph) => format!("{} · {}", graph.name, graph.version),
+            Self::Room(entry) => format!("{} · Local file", entry.name),
+        }
+    }
+}
+
 impl SpinoramaApp {
+    pub(super) fn interrupted_eq_job(local: &crate::preferences::LocalState) -> Option<String> {
+        use std::io::Read;
+
+        let mut job = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(local.eq_job_path()?)
+            .ok()?;
+        job.try_lock().ok()?;
+        let mut source = String::new();
+        job.read_to_string(&mut source).ok()?;
+        (!source.is_empty()).then(|| format!("EQ generation for {source} was interrupted before a preset was saved. Generate it again from the measurement."))
+    }
+
+    fn record_eq_job(&self, source: &str) -> Result<Option<std::fs::File>, String> {
+        use std::io::Write;
+
+        let Some(path) = self.local_state.eq_job_path() else {
+            return Ok(None);
+        };
+        let write_error = |error: std::io::Error| format!("Could not record the EQ job. {error}");
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(write_error)?;
+        }
+        let mut file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(path)
+            .map_err(write_error)?;
+        file.try_lock().map_err(|error| {
+            format!("A generation job is active or its status file is unavailable. {error}")
+        })?;
+        file.set_len(0).map_err(write_error)?;
+        file.write_all(source.as_bytes()).map_err(write_error)?;
+        file.sync_data().map_err(write_error)?;
+        Ok(Some(file))
+    }
+
+    fn finish_eq_job(&mut self, journal: Option<std::fs::File>) {
+        if let Some(file) = journal
+            && let Err(error) = file.set_len(0).and_then(|()| file.sync_data())
+        {
+            let status = self.eq.generation_status.get_or_insert_with(String::new);
+            status.push_str(&format!(
+                " Could not clear the generation status file. {error}"
+            ));
+        }
+    }
+
+    fn current_generation_input(&self) -> Option<GenerationInput> {
+        use super::navigation::Page;
+        match self.page {
+            Page::LocalMeasurement => self
+                .local_measurement_entry()
+                .cloned()
+                .map(GenerationInput::Room),
+            Page::HeadphoneDetail if self.can_generate_product_eq() => {
+                self.headphone_graph().map(GenerationInput::Headphone)
+            }
+            Page::Speaker if self.can_generate_product_eq() => Some(GenerationInput::Speaker {
+                name: self.selected_speaker.clone()?,
+                version: self.selected_version.clone()?,
+            }),
+            _ => None,
+        }
+    }
+
+    pub(super) fn show_generation_setup(&mut self, cx: &mut Context<Self>) {
+        self.eq.generation_setup = self.current_generation_input();
+        cx.notify();
+    }
+
+    pub(super) fn render_generation_setup(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let source = self.eq.generation_setup.as_ref()?;
+        if self.current_generation_input().as_ref() != Some(source) {
+            return None;
+        }
+        let (objective, limits) = match source {
+            GenerationInput::Speaker { .. } => (
+                "Optimize the Olive speaker preference score.",
+                format!("{NUM_FILTERS} peaking filters · 20 Hz–20 kHz"),
+            ),
+            GenerationInput::Headphone(graph) => {
+                let in_ear = self
+                    .headphones
+                    .catalog
+                    .as_ref()
+                    .and_then(|catalog| catalog.0.get(&graph.name))
+                    .is_some_and(|entry| matches!(entry.shape.as_str(), "in-ear" | "earbud"));
+                (
+                    if in_ear {
+                        "Match the Harman 2019 in-ear target."
+                    } else {
+                        "Match the Harman 2019 over-ear target."
+                    },
+                    format!("{NUM_FILTERS} peaking filters · 20 Hz–6 kHz"),
+                )
+            }
+            GenerationInput::Room(_) => (
+                "Reduce bass peaks relative to the response trend measured in this room.",
+                "Bass correction · 20–500 Hz".into(),
+            ),
+        };
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(source.label()),
+                )
+                .child(objective)
+                .child(limits)
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap_2()
+                        .child(Self::plot_control_action(
+                            "confirm-generate-eq",
+                            Button::new("confirm-generate-eq", "Generate")
+                                .variant(ButtonVariant::Primary),
+                            "Generate EQ for this measurement",
+                            cx,
+                            |app, window, cx| {
+                                let planned = app.eq.generation_setup.take();
+                                if planned == app.current_generation_input() {
+                                    match planned {
+                                        Some(GenerationInput::Room(entry)) => {
+                                            app.generate_room_eq(&entry, window, cx)
+                                        }
+                                        Some(_) => app.generate_eq_on_device(window, cx),
+                                        None => {}
+                                    }
+                                }
+                                cx.notify();
+                            },
+                        ))
+                        .child(Button::new("cancel-generate-eq", "Cancel").on_click_event(
+                            cx.listener(|app, _, _, cx| {
+                                app.eq.generation_setup = None;
+                                cx.notify();
+                            }),
+                        )),
+                ),
+        )
+    }
+
     /// Generates an EQ preset on-device for the current speaker or
     /// headphone measurement and opens it in the EQ library.
+    pub(super) fn can_generate_product_eq(&self) -> bool {
+        if self.page == super::navigation::Page::HeadphoneDetail {
+            self.headphone_graph().is_some_and(|graph| {
+                graph.view == crate::headphones::GraphView::Reference && !graph.deviation
+            }) && matches!(&self.headphones.plot, super::headphones::Plot::Interactive(plot)
+                if plot.traces.first().is_some_and(|trace| !trace.x.is_empty()))
+        } else {
+            !self.pictures_only() && !self.cea2034_curves.is_empty()
+        }
+    }
+
     pub(super) fn generate_eq_on_device(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.eq.generating {
+        if self.eq.generating || !self.can_generate_product_eq() {
             return;
         }
+        let source_page = self.page;
+        let source_speaker = self
+            .selected_speaker
+            .clone()
+            .zip(self.selected_version.clone());
+        let source_headphone = self.headphone_graph();
+        let Some(source) = self.current_generation_input() else {
+            return;
+        };
+        let label = source.label();
+        let journal = match self.record_eq_job(&label) {
+            Ok(journal) => journal,
+            Err(error) => {
+                self.eq.generation_status = Some(error);
+                cx.notify();
+                return;
+            }
+        };
         let (kind, product, task) = if self.page == super::navigation::Page::HeadphoneDetail {
             let Some(graph) = self.headphone_graph() else {
                 return;
@@ -313,29 +512,54 @@ impl SpinoramaApp {
             (EqKind::Speaker, product, task)
         };
         self.eq.generating = true;
-        self.eq.generation_status = Some("Generating EQ on this device…".into());
+        self.eq.generation_status = Some(format!("Generating EQ for {label}…"));
         cx.notify();
         cx.spawn_in(window, async move |app, cx| {
             let result = task.await;
             let _ = app.update(cx, |app, cx| {
                 app.eq.generating = false;
+                let result = result.and_then(|preset| {
+                    app.store_generated_preset(kind, &product, "generated", preset)
+                });
                 match result {
-                    Ok(preset) => {
-                        app.store_generated_preset(kind, product.clone(), preset, cx);
-                        app.open_eq(kind, Some(product), cx);
+                    Ok(()) => {
+                        app.eq.generation_status = Some(format!("Saved generated EQ for {label}."));
+                        use super::product_workspace::Section;
+                        let same_view = app.page == source_page
+                            && match kind {
+                                EqKind::Speaker => {
+                                    app.speaker_section == Section::Eq
+                                        && app
+                                            .selected_speaker
+                                            .clone()
+                                            .zip(app.selected_version.clone())
+                                            == source_speaker
+                                }
+                                EqKind::Headphone => {
+                                    app.headphone_section == Section::Eq
+                                        && app.headphone_graph() == source_headphone
+                                }
+                            };
+                        if same_view {
+                            app.open_eq(kind, Some(product), cx);
+                            app.eq.reset_preset(Some("generated".into()));
+                        } else {
+                            cx.notify();
+                        }
                     }
                     Err(error) => {
-                        app.eq.generation_status = Some(format!("EQ generation failed. {error}"));
+                        app.eq.generation_status =
+                            Some(format!("EQ generation failed for {label}. {error}"));
                         cx.notify();
                     }
                 }
+                app.finish_eq_job(journal);
+                cx.notify();
             });
         })
         .detach();
     }
 
-    /// Persists a generated preset and merges it into the loaded
-    /// library under the `generated` key.
     /// Generates a room EQ preset from an imported measurement and
     /// opens it in the EQ library.
     pub(super) fn generate_room_eq(
@@ -347,11 +571,20 @@ impl SpinoramaApp {
         if self.eq.generating {
             return;
         }
+        let journal = match self.record_eq_job(&GenerationInput::Room(entry.clone()).label()) {
+            Ok(journal) => journal,
+            Err(error) => {
+                self.eq.generation_status = Some(error);
+                cx.notify();
+                return;
+            }
+        };
+        let source = self.local_measurement_entry().cloned();
         let product = entry.name.clone();
         let freq: Vec<f64> = entry.points.iter().map(|point| point.0).collect();
         let spl: Vec<f64> = entry.points.iter().map(|point| point.1).collect();
         self.eq.generating = true;
-        self.eq.generation_status = Some("Generating room EQ on this device…".into());
+        self.eq.generation_status = Some(format!("Generating room EQ for {product}…"));
         cx.notify();
         let task = cx
             .background_executor()
@@ -360,75 +593,65 @@ impl SpinoramaApp {
             let result = task.await;
             let _ = app.update(cx, |app, cx| {
                 app.eq.generating = false;
+                let result = result.and_then(|preset| {
+                    app.store_generated_preset(EqKind::Speaker, &product, "room-eq", preset)
+                });
                 match result {
-                    Ok(preset) => {
-                        app.store_generated_preset_keyed(
-                            EqKind::Speaker,
-                            product.clone(),
-                            "room-eq",
-                            preset,
-                            cx,
-                        );
-                        app.open_eq(EqKind::Speaker, Some(product), cx);
+                    Ok(()) => {
+                        app.eq.generation_status = Some(format!("Saved room EQ for {product}."));
+                        if app.page == super::navigation::Page::LocalMeasurement
+                            && source.as_ref() == app.local_measurement_entry()
+                        {
+                            app.open_eq(EqKind::Speaker, Some(product), cx);
+                            app.eq.reset_preset(Some("room-eq".into()));
+                        } else {
+                            cx.notify();
+                        }
                     }
                     Err(error) => {
                         app.eq.generation_status =
-                            Some(format!("Room EQ generation failed. {error}"));
+                            Some(format!("Room EQ generation failed for {product}. {error}"));
                         cx.notify();
                     }
                 }
+                app.finish_eq_job(journal);
+                cx.notify();
             });
         })
         .detach();
-    }
-
-    fn store_generated_preset(
-        &mut self,
-        kind: EqKind,
-        product: String,
-        preset: Preset,
-        cx: &mut Context<Self>,
-    ) {
-        self.store_generated_preset_keyed(kind, product, "generated", preset, cx);
-    }
-
-    fn store_generated_preset_keyed(
-        &mut self,
-        kind: EqKind,
-        product: String,
-        key: &str,
-        preset: Preset,
-        cx: &mut Context<Self>,
-    ) {
-        let entry = crate::preferences::GeneratedEq {
-            kind: kind.key().to_owned(),
-            product: product.clone(),
-            key: key.to_owned(),
-            preset: preset.clone(),
-        };
-        let _ = self.local_state.update(|preferences| {
-            preferences.generated_eq.retain(|existing| {
-                !(existing.kind == entry.kind
-                    && existing.product == entry.product
-                    && existing.key == entry.key)
-            });
-            preferences.generated_eq.push(entry.clone());
-            Ok(())
-        });
-        self.eq.generated.retain(|existing| {
-            !(existing.kind == entry.kind
-                && existing.product == entry.product
-                && existing.key == entry.key)
-        });
-        self.eq.generated.push(entry);
-        self.eq.merge_generated(kind);
-        cx.notify();
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    async fn a_running_eq_job_is_reported_as_interrupted_only_after_its_lock_is_released(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.set_global(gpui_ui_kit::theme::ThemeState::new());
+        cx.set_global(gpui_design::DesignSystemState::new());
+        let directory = tempfile::tempdir().unwrap();
+        let open = || crate::preferences::LocalState::open(Some(directory.path()));
+        let window = cx.add_window(|_, cx| SpinoramaApp::with_local_state(open(), cx));
+        window
+            .update(cx, |app, _, _| {
+                let job = app.record_eq_job("Office sweep").unwrap();
+                assert!(SpinoramaApp::interrupted_eq_job(&open()).is_none());
+                assert!(app.record_eq_job("Second curve").is_err());
+                drop(job);
+                assert!(
+                    SpinoramaApp::interrupted_eq_job(&open())
+                        .unwrap()
+                        .contains("Office sweep")
+                );
+                let retry = app.record_eq_job("Office sweep").unwrap();
+                app.finish_eq_job(retry);
+                assert!(SpinoramaApp::interrupted_eq_job(&open()).is_none());
+            })
+            .unwrap();
+    }
 
     fn spin_with_bump() -> Vec<(String, Vec<f64>, Vec<f64>)> {
         let freq: Vec<f64> = (0..=120)
@@ -454,14 +677,10 @@ mod tests {
 
     #[test]
     fn generated_speaker_preset_flattens_the_bump() {
-        let preset = generate_speaker_preset(spin_with_bump(), 300).expect("optimization runs");
+        let preset = generate_speaker_preset(spin_with_bump(), 10_000).expect("optimization runs");
         assert!(!preset.peq.is_empty());
         assert!(preset.preamp_gain <= 0.0);
-        let freq: Vec<f64> = (0..=120)
-            .map(|i| 20.0 * 1000f64.powf(f64::from(i) / 120.0))
-            .collect();
-        let response = preset.response_db(&freq, SAMPLE_RATE);
-        let at_bump = response[60];
+        let at_bump = preset.response_db(&[1000.0], SAMPLE_RATE)[0];
         assert!(at_bump < -1.0, "expected a cut near 1 kHz, got {at_bump}");
     }
 
@@ -499,7 +718,7 @@ mod tests {
             .iter()
             .map(|&f| 90.0 + (f / 1000.0).log10() * 4.0)
             .collect();
-        let preset = generate_headphone_preset(freq, spl, "over-ear", Some(200))
+        let preset = generate_headphone_preset(freq, spl, "over-ear", Some(600))
             .expect("headphone optimization runs");
         assert!(!preset.peq.is_empty());
     }

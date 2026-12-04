@@ -157,16 +157,15 @@ impl Facet {
                 headphone
                     .measurements
                     .iter()
-                    .filter_map(move |(version, measurement)| {
-                        (self == Self::Reviewer).then(|| {
-                            if measurement.origin.eq_ignore_ascii_case("Misc")
-                                && version.starts_with("misc-")
-                            {
-                                Cow::Owned(reviewer_version(version))
-                            } else {
-                                Cow::Borrowed(measurement.origin.as_str())
-                            }
-                        })
+                    .filter(move |_| self == Self::Reviewer)
+                    .map(|(version, measurement)| {
+                        if measurement.origin.eq_ignore_ascii_case("Misc")
+                            && version.starts_with("misc-")
+                        {
+                            Cow::Owned(reviewer_version(version))
+                        } else {
+                            Cow::Borrowed(measurement.origin.as_str())
+                        }
                     }),
             )
             .filter(|value| !value.is_empty())

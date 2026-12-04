@@ -2,7 +2,7 @@ use super::{SpinoramaApp, navigation::Page};
 use crate::render::{freq_spl_bottom_axis_height, legend::LegendLayout};
 use crate::types::{GraphRenderer, LoadState, PlotSection};
 use gpui::prelude::*;
-use gpui::{AnyElement, Context, Div, FontWeight, div, px};
+use gpui::{AnyElement, App, Context, Div, FontWeight, div, px};
 use gpui_design::{DesignExt, DesignSystem};
 use gpui_ui_kit::theme::{Theme, ThemeExt};
 
@@ -30,13 +30,14 @@ impl FrequencyPanel {
                 let height = px(height);
                 el.h(height).line_height(height).truncate()
             })
+            .when(self.title_row.is_none(), |el| el.whitespace_normal())
             .child(title);
         if let Some(action) = action {
             div()
                 .flex()
-                .items_center()
+                .items_start()
                 .gap_2()
-                .child(title.flex_1().min_w_0().truncate())
+                .child(title.flex_1().min_w_0())
                 .child(div().flex_shrink_0().child(action))
         } else {
             title
@@ -114,12 +115,13 @@ impl SpinoramaApp {
         self.compact_plot() && self.contour_view().is_some()
     }
 
-    pub(super) fn frequency_panel(
+    pub(super) fn frequency_panel<'a>(
         &self,
-        aspect: f32,
         height_fraction: f32,
-        ds: &DesignSystem,
+        names: impl IntoIterator<Item = &'a str>,
+        cx: &App,
     ) -> FrequencyPanel {
+        let ds = cx.design();
         let display = self.speaker_display();
         let compact = self.compact_plot();
         let gap = if compact {
@@ -127,7 +129,7 @@ impl SpinoramaApp {
         } else {
             ds.spacing.section_gap * 1.5
         };
-        let legend = LegendLayout::new(self.content_width, gap, display.visible_legend());
+        let legend = LegendLayout::for_names(self.content_width, gap, display, names, cx);
         let width = legend.plot_width;
         let title_size = ds.typography.large_size * self.font_scale();
         let title_row = compact.then(|| (title_size * 1.25).ceil());
@@ -135,10 +137,13 @@ impl SpinoramaApp {
             // One scrollable row with the same padding on either side of the text.
             (12.0 * self.font_scale() * 1.25).ceil().max(18.0) + ds.spacing.control_padding_y * 2.0
         });
-        let preferred = (width * aspect).min(self.content_height * height_fraction);
+        let text_scale = self.freq_spl_text_scale(width);
+        let margins = crate::render::freq_spl_plot_margins(width, true, text_scale);
+        let data_width = crate::render::plot_area_width(width, &margins);
+        let preferred = (data_width / 1.8).min(self.content_height * height_fraction);
         // The bottom axis labels render below the field, so the
         // field must leave room for them within the content slot.
-        let axis = freq_spl_bottom_axis_height(width, self.freq_spl_text_scale(width));
+        let axis = freq_spl_bottom_axis_height(width, text_scale);
         let height = title_row.map_or(
             preferred
                 .min(self.content_height - axis)
@@ -199,7 +204,14 @@ impl SpinoramaApp {
                         ),
                 )
             } else {
-                legend
+                legend_scroll(
+                    "frequency-legend-scroll",
+                    legend,
+                    panel.legend.is_side(),
+                    panel.height,
+                    self.font_scale(),
+                    ds,
+                )
             }
         });
         div()
@@ -213,4 +225,30 @@ impl SpinoramaApp {
                     .arrange(div().flex().flex_col().gap(gap), plot, legend),
             )
     }
+}
+
+pub(super) fn legend_scroll(
+    id: &'static str,
+    legend: Div,
+    sidebar: bool,
+    plot_height: f32,
+    text_scale: f32,
+    ds: &DesignSystem,
+) -> Div {
+    let row = (12.0 * text_scale * 1.25).ceil().max(18.0);
+    let height = if sidebar {
+        plot_height
+    } else {
+        5.0 * row + 4.0 * ds.spacing.section_gap + 2.0 * ds.spacing.card_padding
+    };
+    div().child(
+        div()
+            .id(id)
+            .max_h(px(height))
+            .w_full()
+            .overflow_y_scroll()
+            .child(legend.when(sidebar, |legend| {
+                legend.flex_col().flex_nowrap().items_start()
+            })),
+    )
 }

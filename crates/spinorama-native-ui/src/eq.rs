@@ -1,7 +1,9 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::fmt::Write;
 
-#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, Hash, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
 pub(crate) enum EqKind {
     #[default]
     Speaker,
@@ -31,7 +33,7 @@ impl EqKind {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 #[serde(transparent)]
 pub(crate) struct EqLibrary(BTreeMap<String, ProductPresets>);
 
@@ -159,6 +161,34 @@ impl ProductPresets {
 }
 
 impl Preset {
+    pub(crate) fn equalizer_apo(&self) -> Result<String, String> {
+        let mut text = format!("Preamp: {:+.2} dB\n\n", self.preamp_gain);
+        for (index, filter) in self.peq.iter().enumerate() {
+            let prefix = match filter.kind {
+                0 => "LPQ",
+                1 => "HPQ",
+                2 => "BP",
+                3 => "PK",
+                4 => "NO",
+                5 => "LS",
+                6 => "HS",
+                kind => return Err(format!("Unsupported Equalizer APO filter type {kind}.")),
+            };
+            let gain = match filter.kind {
+                3 | 5 | 6 => format!(" Gain {:+.2} dB", filter.gain),
+                _ => String::new(),
+            };
+            let _ = writeln!(
+                text,
+                "Filter {}: ON {prefix} Fc {:.2} Hz{gain} Q {:.3}",
+                index + 1,
+                filter.freq,
+                filter.q
+            );
+        }
+        Ok(text)
+    }
+
     /// Usage guidance shown by the website next to known preset
     /// families (Data & EQ tab).
     pub(crate) fn guidance(&self) -> Option<&'static str> {
@@ -221,14 +251,6 @@ fn biquad_magnitude_db(
     let w0 = 2.0 * PI * freq / sample_rate;
     let (sin, cos) = w0.sin_cos();
     let alpha = sin / (2.0 * q.max(0.01));
-    // Shelf slope from Q (Equalizer APO convention, S = 1 bandwidth).
-    let shelf_alpha =
-        sin / 2.0 * ((std::f64::consts::LN_2 / 2.0) * ((a + 1.0) / (a - 1.0).abs() + 1.0)).sqrt();
-    let shelf_alpha = if shelf_alpha.is_finite() {
-        shelf_alpha
-    } else {
-        alpha
-    };
     let (b0, b1, b2, a0, a1, a2) = match kind {
         // Low-pass
         0 => (
@@ -270,7 +292,7 @@ fn biquad_magnitude_db(
         4 => (1.0, -2.0 * cos, 1.0, 1.0 + alpha, -2.0 * cos, 1.0 - alpha),
         // Low shelf
         5 => {
-            let two_sqrt_a_alpha = 2.0 * a.sqrt() * shelf_alpha;
+            let two_sqrt_a_alpha = 2.0 * a.sqrt() * alpha;
             (
                 a * ((a + 1.0) - (a - 1.0) * cos + two_sqrt_a_alpha),
                 2.0 * a * ((a - 1.0) - (a + 1.0) * cos),
@@ -282,7 +304,7 @@ fn biquad_magnitude_db(
         }
         // High shelf
         6 => {
-            let two_sqrt_a_alpha = 2.0 * a.sqrt() * shelf_alpha;
+            let two_sqrt_a_alpha = 2.0 * a.sqrt() * alpha;
             (
                 a * ((a + 1.0) + (a - 1.0) * cos + two_sqrt_a_alpha),
                 -2.0 * a * ((a - 1.0) + (a + 1.0) * cos),
@@ -380,6 +402,17 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn changing_shelf_q_changes_the_shoulders_and_preserves_the_midpoint() {
+        for kind in [5, 6] {
+            let response = |q, at| biquad_magnitude_db(kind, 100., 8., q, 48_000., at);
+            assert!((response(0.5, 70.) - response(1.4, 70.)).abs() > 1.);
+            for q in [0.5, 1.4] {
+                assert!((response(q, 100.) - 4.).abs() < 1e-8);
+            }
+        }
+    }
 
     #[test]
     fn headphone_defaults_and_original_file_urls_follow_published_metadata() {

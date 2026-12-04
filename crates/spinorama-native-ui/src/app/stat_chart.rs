@@ -67,7 +67,6 @@ impl Viewport {
         self.span < 1.0
     }
 
-    #[cfg(any(target_os = "android", target_os = "ios", test))]
     pub(super) fn validated(self) -> Self {
         let (x, y) = self.origin;
         if (MIN_SPAN..=1.0).contains(&self.span)

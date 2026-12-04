@@ -66,21 +66,24 @@ impl HeadphoneList {
 #[derive(Default)]
 pub(super) struct HeadphoneSearch {
     pub(super) words: String,
+    pub(super) filters: HeadphoneFilters,
+    pub(super) scroll: UniformListScrollHandle,
+    /// Current result page, 1-based (0 is treated as 1).
+    pub(super) page: usize,
+}
+
+/// Headphones per page, matching the website list pagination.
+pub(super) const HEADPHONE_PAGE_SIZE: usize = 20;
+
+#[derive(Clone, Default, PartialEq)]
+pub(super) struct HeadphoneFilters {
     facets: [String; FILTERS.len()],
     quality: [bool; QUALITIES.len()],
     price_min: String,
     price_max: String,
     pub(super) sort: Sort,
     pub(super) reverse: bool,
-    pub(super) scroll: UniformListScrollHandle,
-    /// Current result page, 1-based (0 is treated as 1).
-    pub(super) page: usize,
-    /// Product pictures for the catalogue gallery.
-    pub(super) pictures: super::navigation::ProductPictures,
 }
-
-/// Headphones per page, matching the website list pagination.
-pub(super) const HEADPHONE_PAGE_SIZE: usize = 20;
 
 impl HeadphoneSearch {
     pub(super) fn reset_scroll(&mut self) {
@@ -97,23 +100,25 @@ impl HeadphoneSearch {
         });
         Self {
             words: get("search").to_owned(),
-            facets: FILTERS.map(|(facet, _)| {
-                let value = get(facet.parameter());
-                // Older app links used `connectivity` for the website's `power` filter.
-                if facet == Facet::Connectivity && !params.contains_key(facet.parameter()) {
-                    get("connectivity").to_owned()
-                } else {
-                    value.to_owned()
-                }
-            }),
-            quality,
-            price_min: get("priceMin").to_owned(),
-            price_max: get("priceMax").to_owned(),
-            sort: Sort::ALL
-                .into_iter()
-                .find(|sort| get("sort") == sort.parameter())
-                .unwrap_or_default(),
-            reverse: get("reverse") == "true",
+            filters: HeadphoneFilters {
+                facets: FILTERS.map(|(facet, _)| {
+                    let value = get(facet.parameter());
+                    // Older app links used `connectivity` for the website's `power` filter.
+                    if facet == Facet::Connectivity && !params.contains_key(facet.parameter()) {
+                        get("connectivity").to_owned()
+                    } else {
+                        value.to_owned()
+                    }
+                }),
+                quality,
+                price_min: get("priceMin").to_owned(),
+                price_max: get("priceMax").to_owned(),
+                sort: Sort::ALL
+                    .into_iter()
+                    .find(|sort| get("sort") == sort.parameter())
+                    .unwrap_or_default(),
+                reverse: get("reverse") == "true",
+            },
             ..Self::default()
         }
     }
@@ -122,27 +127,28 @@ impl HeadphoneSearch {
         let mut url = reqwest::Url::parse(SITE).ok()?.join(list.path()).ok()?;
         {
             let mut params = url.query_pairs_mut();
-            params.append_pair("sort", self.sort.parameter());
-            if self.reverse && !self.sort.uses_relevance(&self.words) {
+            params.append_pair("sort", self.filters.sort.parameter());
+            if self.filters.reverse && !self.filters.sort.uses_relevance(&self.words) {
                 params.append_pair("reverse", "true");
             }
             let quality = QUALITIES
                 .into_iter()
-                .zip(self.quality)
-                .filter_map(|(label, selected)| selected.then(|| label.to_ascii_lowercase()))
+                .zip(self.filters.quality)
+                .filter(|&(_, selected)| selected)
+                .map(|(label, _)| label.to_ascii_lowercase())
                 .collect::<Vec<_>>()
                 .join(",");
             for (key, value) in [
                 ("search", self.words.as_str()),
                 ("quality", quality.as_str()),
-                ("priceMin", self.price_min.trim()),
-                ("priceMax", self.price_max.trim()),
+                ("priceMin", self.filters.price_min.trim()),
+                ("priceMax", self.filters.price_max.trim()),
             ]
             .into_iter()
             .chain(
                 FILTERS
                     .into_iter()
-                    .zip(&self.facets)
+                    .zip(&self.filters.facets)
                     .map(|((facet, _), value)| (facet.parameter(), value.as_str())),
             ) {
                 if !value.is_empty() {
@@ -154,27 +160,31 @@ impl HeadphoneSearch {
     }
 
     pub(super) fn active_filters(&self) -> usize {
-        self.facets.iter().filter(|value| !value.is_empty()).count()
-            + usize::from(self.quality.into_iter().any(|selected| selected))
+        self.filters
+            .facets
+            .iter()
+            .filter(|value| !value.is_empty())
+            .count()
+            + usize::from(self.filters.quality.into_iter().any(|selected| selected))
             + usize::from(
-                [&self.price_min, &self.price_max]
+                [&self.filters.price_min, &self.filters.price_max]
                     .into_iter()
                     .any(|value| !value.trim().is_empty()),
             )
     }
 
     fn clear_filters(&mut self) {
-        self.facets = Default::default();
-        self.quality = Default::default();
-        self.price_min.clear();
-        self.price_max.clear();
+        self.filters.facets = Default::default();
+        self.filters.quality = Default::default();
+        self.filters.price_min.clear();
+        self.filters.price_max.clear();
         self.reset_scroll();
     }
 
     pub(super) fn reset_filters_and_sort(&mut self) {
         self.clear_filters();
-        self.sort = Sort::default();
-        self.reverse = false;
+        self.filters.sort = Sort::default();
+        self.filters.reverse = false;
     }
 
     fn price_bounds(&self) -> Result<(Option<f64>, Option<f64>), &'static str> {
@@ -189,8 +199,8 @@ impl HeadphoneSearch {
                 .map(Some)
                 .ok_or("Enter a finite price in USD.")
         };
-        let min = bound(&self.price_min)?;
-        let max = bound(&self.price_max)?;
+        let min = bound(&self.filters.price_min)?;
+        let max = bound(&self.filters.price_max)?;
         if min.zip(max).is_some_and(|(min, max)| min > max) {
             return Err("The minimum price exceeds the maximum.");
         }
@@ -209,10 +219,27 @@ impl HeadphoneSearch {
         catalog: &'a HeadphoneCatalog,
         includes: impl Fn(&str) -> bool,
     ) -> Result<Vec<(&'a str, &'a Headphone)>, &'static str> {
+        self.filtered_rows(catalog, &self.words, includes)
+    }
+
+    pub(super) fn rows_for_query<'a>(
+        &self,
+        catalog: &'a HeadphoneCatalog,
+        query: &str,
+    ) -> Result<Vec<(&'a str, &'a Headphone)>, &'static str> {
+        self.filtered_rows(catalog, query, |_| true)
+    }
+
+    fn filtered_rows<'a>(
+        &self,
+        catalog: &'a HeadphoneCatalog,
+        query: &str,
+        includes: impl Fn(&str) -> bool,
+    ) -> Result<Vec<(&'a str, &'a Headphone)>, &'static str> {
         let (min, max) = self.price_bounds()?;
         let records = catalog.search_fields().filter(|(name, _)| includes(name));
-        let scores = scores(records, &self.words);
-        let use_quality = self.quality.into_iter().any(|selected| selected);
+        let scores = scores(records, query);
+        let use_quality = self.filters.quality.into_iter().any(|selected| selected);
         let mut rows: Vec<_> = catalog
             .entries()
             .filter(|(name, headphone)| {
@@ -222,18 +249,18 @@ impl HeadphoneSearch {
                         .is_none_or(|scores| scores.contains_key(*name))
                     && FILTERS
                         .iter()
-                        .zip(&self.facets)
+                        .zip(&self.filters.facets)
                         .all(|((facet, _), value)| facet.matches(headphone, value))
                     && (!use_quality
                         || QUALITIES
                             .into_iter()
-                            .zip(self.quality)
+                            .zip(self.filters.quality)
                             .any(|(label, selected)| selected && headphone.has_quality(label)))
                     && min.is_none_or(|min| headphone.price().is_some_and(|price| price >= min))
                     && max.is_none_or(|max| headphone.price().is_some_and(|price| price <= max))
             })
             .collect();
-        if let (Sort::Recent, Some(scores)) = (self.sort, scores) {
+        if let (Sort::Recent, Some(scores)) = (self.filters.sort, scores) {
             rows.sort_by(|(a, _), (b, _)| {
                 scores[a]
                     .total_cmp(&scores[b])
@@ -241,11 +268,11 @@ impl HeadphoneSearch {
             });
         } else {
             rows.sort_by(|(a_name, a), (b_name, b)| {
-                a.sort_value(self.sort)
-                    .total_cmp(&b.sort_value(self.sort))
+                a.sort_value(self.filters.sort)
+                    .total_cmp(&b.sort_value(self.filters.sort))
                     .then_with(|| website_id(a_name).cmp(&website_id(b_name)))
             });
-            if (self.sort != Sort::Brand) != self.reverse {
+            if (self.filters.sort != Sort::Brand) != self.filters.reverse {
                 rows.reverse();
             }
         }
@@ -271,18 +298,23 @@ pub(super) struct Headphones {
     pub(super) catalog: Option<HeadphoneCatalog>,
     pub(super) load: LoadState,
     pub(super) freshness: CatalogFreshness,
+    /// Product pictures for the catalogue gallery.
+    pub(super) pictures: super::navigation::ProductPictures,
     pub(super) browse: HeadphoneSearch,
     pub(super) ranking: HeadphoneSearch,
-    pub(super) selection: Selection,
+    pub(super) filter_draft: Option<(HeadphoneList, HeadphoneSearch)>,
+    selection: Selection,
     pub(super) plot: Plot,
     pub(super) inspection: FrequencyInspection,
     pub(super) hidden_traces: HashSet<String>,
     pub(super) display: PlotOverrides,
+    pub(super) custom_target: super::headphone_target::TargetPreview,
     details_open: bool,
     generation: u64,
     saved_images: Vec<HeadphoneGraphKind>,
     saved_images_check: Option<Task<()>>,
     pub(super) back: Page,
+    pub(super) filters_back: Page,
 }
 
 impl Headphones {
@@ -293,7 +325,7 @@ impl Headphones {
 
 pub(super) enum Plot {
     Loading,
-    Interactive(PlotData),
+    Interactive(Box<PlotData>),
     Picture(PlotImage),
     Unavailable,
 }
@@ -304,18 +336,22 @@ impl Headphones {
             catalog: None,
             load: LoadState::Idle,
             freshness: CatalogFreshness::Current,
+            pictures: Default::default(),
             browse: HeadphoneSearch::default(),
             ranking: HeadphoneSearch::default(),
+            filter_draft: None,
             selection: Selection::default(),
             plot: Plot::Unavailable,
             inspection: FrequencyInspection::new(cx),
             hidden_traces: HashSet::new(),
             display: PlotOverrides::default(),
+            custom_target: Default::default(),
             details_open: false,
             generation: 0,
             saved_images: Vec::new(),
             saved_images_check: None,
             back: Page::HeadphoneBrowse,
+            filters_back: Page::HeadphoneBrowse,
         }
     }
 
@@ -349,13 +385,15 @@ impl Headphones {
             view: graph.view,
             deviation: graph.deviation,
         };
-        self.plot = Plot::Interactive(plot);
+        self.plot = Plot::Interactive(Box::new(plot));
     }
 }
 
 impl SpinoramaApp {
     pub(super) fn headphone_frequency_active(&self) -> bool {
-        self.page == Page::HeadphoneDetail && matches!(self.headphones.plot, Plot::Interactive(_))
+        self.page == Page::HeadphoneDetail
+            && self.headphone_section == super::product_workspace::Section::Graphs
+            && matches!(self.headphones.plot, Plot::Interactive(_))
     }
 
     pub(super) fn headphone_curve_list(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
@@ -374,7 +412,11 @@ impl SpinoramaApp {
 
     pub(super) fn open_headphones(&mut self, page: Page, cx: &mut Context<Self>) {
         self.close_analysis_select();
-        self.page = page;
+        if page == Page::HeadphoneBrowse {
+            self.show_catalog_kind(Some(super::navigation::ProductGallery::Headphones), cx);
+        } else {
+            self.page = page;
+        }
         self.load_headphones(cx);
         cx.notify();
     }
@@ -398,6 +440,7 @@ impl SpinoramaApp {
                 let previous = detail.then(|| self.headphone_graph()).flatten();
                 let previous_public = self.headphone_plot_publication();
                 self.headphones.catalog = Some(catalog);
+                self.browse.invalidate_rows();
                 self.headphones.load = LoadState::Loaded;
                 self.headphones.freshness = CatalogFreshness::from_cache(saved);
                 if detail
@@ -442,7 +485,30 @@ impl SpinoramaApp {
             version: measurement.map_or_else(String::new, |(version, _)| version.clone()),
             ..Selection::default()
         };
-        self.show_headphone(selection, false, self.page, cx);
+        let back = self.page;
+        self.show_headphone(selection, false, back, cx);
+        if matches!(back, Page::Browse | Page::HeadphoneBrowse | Page::Saved) {
+            self.headphone_section = super::product_workspace::Section::Summary;
+        }
+    }
+
+    pub(super) fn open_headphone_measurement(
+        &mut self,
+        name: String,
+        version: String,
+        cx: &mut Context<Self>,
+    ) {
+        let back = self.page;
+        self.show_headphone(
+            Selection {
+                name,
+                version,
+                ..Selection::default()
+            },
+            false,
+            back,
+            cx,
+        );
     }
 
     pub(super) fn open_headphone_graph(
@@ -473,6 +539,8 @@ impl SpinoramaApp {
         cx: &mut Context<Self>,
     ) {
         self.headphones.selection = selection;
+        self.headphone_section = super::product_workspace::Section::Graphs;
+        self.product_chart_expanded = false;
         if !exact {
             self.prefer_public_headphone_plot();
         }
@@ -493,6 +561,49 @@ impl SpinoramaApp {
 
     fn can_fetch_headphone_data(&self) -> bool {
         self.online_requests
+    }
+
+    pub(super) fn headphone_versions(&self) -> Vec<super::measurement_picker::Version> {
+        let selection = &self.headphones.selection;
+        let Some(headphone) = self
+            .headphones
+            .catalog
+            .as_ref()
+            .and_then(|catalog| catalog.0.get(&selection.name))
+        else {
+            return Vec::new();
+        };
+        headphone
+            .measurements
+            .iter()
+            .map(|(key, measurement)| {
+                let mut details = vec![format!("Measurement quality {}", measurement.quality)];
+                if measurement.has_public_graphs() == Some(false) {
+                    details.push("No public plots".into());
+                }
+                super::measurement_picker::Version {
+                    key: key.clone(),
+                    title: format!("{} · {key}", source_name(&measurement.origin)),
+                    details: details.join(" · "),
+                    default: key == &headphone.default_measurement,
+                    selected: key == &selection.version,
+                    origin: Some(measurement.origin.clone()),
+                }
+            })
+            .collect()
+    }
+
+    pub(super) fn switch_headphone_version(&mut self, version: &str, cx: &mut Context<Self>) {
+        let selection = &mut self.headphones.selection;
+        if selection.version == version {
+            return;
+        }
+        selection.version = version.to_owned();
+        selection.view = GraphView::Reference;
+        self.prefer_public_headphone_plot();
+        self.headphones.reset_plot_view();
+        self.headphones.display = PlotOverrides::default();
+        self.load_headphone_plot(cx);
     }
 
     fn prefer_public_headphone_plot(&mut self) {
@@ -549,7 +660,7 @@ impl SpinoramaApp {
                     && !graph.origin.eq_ignore_ascii_case("ErinsAudioCorner")
                     && let Ok(plot) = crate::api::fetch_headphone_plot(&graph).await
                 {
-                    return Ok(Plot::Interactive(plot));
+                    return Ok(Plot::Interactive(Box::new(plot)));
                 }
                 assets.online &= public;
                 assets.picture(graph.url("webp")).await.map(Plot::Picture)
@@ -600,7 +711,58 @@ impl SpinoramaApp {
         }));
     }
 
-    fn select_headphone_graph(&mut self, kind: HeadphoneGraphKind, cx: &mut Context<Self>) {
+    pub(super) fn headphone_graph_search_choices(
+        &self,
+    ) -> Vec<crate::headphones::HeadphoneGraphKind> {
+        let Some(graph) = self.headphone_graph() else {
+            return Vec::new();
+        };
+        let Some(headphone) = self
+            .headphones
+            .catalog
+            .as_ref()
+            .and_then(|catalog| catalog.0.get(&graph.name))
+        else {
+            return Vec::new();
+        };
+        let Some(measurement) = headphone.measurements.get(&graph.version) else {
+            return Vec::new();
+        };
+        let can_fetch_data = self.can_fetch_headphone_data();
+        let is_default = graph.version == headphone.default_measurement;
+        let mut choices: Vec<_> = GraphView::ALL
+            .into_iter()
+            .flat_map(|view| [false, true].map(|deviation| HeadphoneGraphKind { view, deviation }))
+            .filter(|kind| {
+                let published = measurement.public_graph(kind.view, kind.deviation);
+                let has_eq = kind.view.eq_key().is_none_or(|key| {
+                    is_default
+                        && self
+                            .eq
+                            .has_preset(EqKind::Headphone, &graph.name, key)
+                            .unwrap_or(headphone.default_eq.as_deref() == Some(key))
+                });
+                published == Some(true) || ((can_fetch_data || published.is_none()) && has_eq)
+            })
+            .collect();
+        let pins = &self.local_state.values().pinned_headphone_graphs;
+        choices.sort_by_key(|kind| {
+            pins.iter()
+                .position(|pin| pin == kind)
+                .unwrap_or(usize::MAX)
+        });
+        choices
+    }
+
+    pub(super) fn headphone_graph_is_saved(&self, kind: HeadphoneGraphKind) -> bool {
+        self.headphones.saved_images.contains(&kind)
+    }
+
+    pub(super) fn select_headphone_graph(
+        &mut self,
+        kind: HeadphoneGraphKind,
+        cx: &mut Context<Self>,
+    ) {
         let selection = &mut self.headphones.selection;
         if selection.view == kind.view && selection.deviation == kind.deviation {
             return;
@@ -619,7 +781,52 @@ impl SpinoramaApp {
         }
     }
 
+    pub(super) fn open_headphone_filters(&mut self, list: HeadphoneList) {
+        let search = match list {
+            HeadphoneList::Browse => &self.headphones.browse,
+            HeadphoneList::Ranking => &self.headphones.ranking,
+            HeadphoneList::Equalizer => &self.eq.headphones,
+        };
+        self.headphones.filter_draft = Some((
+            list,
+            HeadphoneSearch {
+                words: if self.page == Page::Browse {
+                    self.browse.query.clone()
+                } else {
+                    search.words.clone()
+                },
+                filters: search.filters.clone(),
+                ..HeadphoneSearch::default()
+            },
+        ));
+        self.headphones.filters_back = self.page;
+        self.page = Page::HeadphoneFilters(list);
+    }
+
+    pub(super) fn apply_headphone_filters(&mut self) {
+        let Some((list, draft)) = self.headphones.filter_draft.take() else {
+            return;
+        };
+        let search = match list {
+            HeadphoneList::Browse => &mut self.headphones.browse,
+            HeadphoneList::Ranking => &mut self.headphones.ranking,
+            HeadphoneList::Equalizer => &mut self.eq.headphones,
+        };
+        if search.filters != draft.filters {
+            search.filters = draft.filters;
+            search.reset_scroll();
+            if self.headphones.filters_back == Page::Browse {
+                self.browse.reset_scroll();
+            }
+        }
+    }
+
     fn headphone_search(&self) -> &HeadphoneSearch {
+        if let Some((list, draft)) = &self.headphones.filter_draft
+            && self.page == Page::HeadphoneFilters(*list)
+        {
+            return draft;
+        }
         match self.headphone_list() {
             HeadphoneList::Browse => &self.headphones.browse,
             HeadphoneList::Ranking => &self.headphones.ranking,
@@ -628,7 +835,13 @@ impl SpinoramaApp {
     }
 
     fn headphone_search_mut(&mut self) -> &mut HeadphoneSearch {
-        match self.headphone_list() {
+        let list = self.headphone_list();
+        if let Some((draft_list, draft)) = &mut self.headphones.filter_draft
+            && self.page == Page::HeadphoneFilters(*draft_list)
+        {
+            return draft;
+        }
+        match list {
             HeadphoneList::Browse => &mut self.headphones.browse,
             HeadphoneList::Ranking => &mut self.headphones.ranking,
             HeadphoneList::Equalizer => &mut self.eq.headphones,
@@ -642,7 +855,12 @@ impl SpinoramaApp {
         cx: &mut Context<Self>,
     ) {
         self.page = page;
-        *self.headphone_search_mut() = HeadphoneSearch::from_params(query);
+        let search = HeadphoneSearch::from_params(query);
+        if page == Page::HeadphoneBrowse {
+            self.browse.query.clone_from(&search.words);
+            self.browse.reset_scroll();
+        }
+        *self.headphone_search_mut() = search;
         self.open_headphones(page, cx);
     }
 
@@ -766,7 +984,19 @@ impl SpinoramaApp {
                         Facet::Connectivity.display(&headphone.connectivity)
                     )
                 };
-                let price = headphone.price().map(|price| format!(" · ${price:.2}"));
+                let price = headphone.price().map_or_else(
+                    || "Price unavailable".into(),
+                    |price| format!("USD {price:.0}"),
+                );
+                let score = if ranking {
+                    String::new()
+                } else {
+                    format!(
+                        " · {} score {}",
+                        headphone.target(),
+                        display_score(headphone.score)
+                    )
+                };
                 let label = if ranking {
                     format!("{}. {name}", index + 1)
                 } else {
@@ -775,7 +1005,7 @@ impl SpinoramaApp {
                 (
                     name.to_owned(),
                     label,
-                    format!("{subtitle}{}", price.as_deref().unwrap_or_default()),
+                    format!("{subtitle} · {price}{score}"),
                 )
             })
             .collect();
@@ -831,7 +1061,7 @@ impl SpinoramaApp {
                         move |app, window, cx| {
                             dismiss_text_input(window, cx);
                             app.close_analysis_select();
-                            app.page = Page::HeadphoneFilters(list);
+                            app.open_headphone_filters(list);
                         },
                     ))
                     .child(Self::plot_control_action(
@@ -843,7 +1073,28 @@ impl SpinoramaApp {
                             dismiss_text_input(window, cx);
                             app.open_headphones(other_list.page(), cx);
                         },
-                    )),
+                    ))
+                    .when(!ranking, |el| {
+                        el.child(Self::plot_control_action(
+                            "headphone-layout",
+                            Button::new(
+                                "headphone-layout",
+                                if self.browse.grid { "Grid" } else { "List" },
+                            ),
+                            if self.browse.grid {
+                                "Grid view. Switch to list"
+                            } else {
+                                "List view. Switch to grid"
+                            },
+                            cx,
+                            |app, _, cx| {
+                                app.browse.grid = !app.browse.grid;
+                                app.browse.reset_scroll();
+                                app.headphone_search_mut().reset_scroll();
+                                cx.notify();
+                            },
+                        ))
+                    }),
             )
             .child(
                 div()
@@ -875,34 +1126,26 @@ impl SpinoramaApp {
                 let total_pages = count.div_ceil(HEADPHONE_PAGE_SIZE).max(1);
                 let page = search.page.clamp(1, total_pages);
                 let index_offset = (page - 1) * HEADPHONE_PAGE_SIZE;
-                let page_rows: Vec<_> = rows
-                    .iter()
-                    .skip(index_offset)
-                    .take(HEADPHONE_PAGE_SIZE)
-                    .cloned()
-                    .collect();
-                let page_count = page_rows.len();
                 let el = if ranking {
                     el
                 } else {
-                    // Card gallery like the speaker catalogue and the
-                    // website headphone index.
                     let design = cx.design();
-                    let gap = design.spacing.control_gap;
-                    let available =
-                        (self.content_width - 2.0 * design.spacing.card_padding).max(160.0);
-                    let min_card = if self.sidebar_visible { 208.0 } else { 164.0 };
-                    let columns =
-                        (((available + gap) / (min_card + gap)).floor() as usize).clamp(1, 6);
-                    let card_w = (available - gap * (columns - 1) as f32) / columns as f32;
-                    let picture_h = (card_w * 1.5).min(400.0);
-                    let row_h = picture_h + 84.0 + gap;
-                    let grid_rows = page_rows.len().div_ceil(columns);
+                    let grid = self.browse.grid;
+                    let super::navigation::ProductLayout {
+                        columns,
+                        width: card_w,
+                        height: row_h,
+                        gap,
+                    } = super::navigation::ProductLayout::new(
+                        self.content_width,
+                        grid,
+                        design.spacing.control_gap,
+                    );
+                    let grid_rows = rows.len().div_ceil(columns);
                     let names: std::rc::Rc<[String]> =
-                        page_rows.iter().map(|(name, _, _)| name.clone()).collect();
-                    let cards: std::rc::Rc<[(String, String, String)]> =
-                        page_rows.iter().cloned().collect();
-                    let pictures = search.pictures.loaded.clone();
+                        rows.iter().map(|(name, _, _)| name.clone()).collect();
+                    let cards: std::rc::Rc<[(String, String, String)]> = rows.into();
+                    let pictures = self.headphones.pictures.loaded.clone();
                     let app_entity = cx.entity().downgrade();
                     let visible = super::navigation::VisibleProductCards {
                         app: cx.entity().downgrade(),
@@ -911,140 +1154,87 @@ impl SpinoramaApp {
                         target: super::navigation::ProductGallery::Headphones,
                     };
                     let theme = cx.theme();
-                    return el
-                        .child(
-                            uniform_list(
-                                "headphone-results",
-                                grid_rows,
-                                move |range, _, _cx| {
-                                    range
-                                        .map(|grid_row| {
-                                            let first = grid_row * columns;
+                    return el.child(
+                        uniform_list("headphone-results", grid_rows, move |range, _, _cx| {
+                            range
+                                .map(|grid_row| {
+                                    let first = grid_row * columns;
+                                    div().h(px(row_h)).flex().gap(px(gap)).pb(px(gap)).children(
+                                        (first..(first + columns).min(cards.len())).map(|index| {
+                                            let (name, label, summary) = &cards[index];
+                                            let name = name.clone();
+                                            let picture = pictures.get(&name);
+                                            let app = app_entity.clone();
+                                            let opened = name.clone();
+                                            let global = index;
                                             div()
-                                                .h(px(row_h))
+                                                .id(gpui::ElementId::NamedInteger(
+                                                    "headphone-result".into(),
+                                                    global as u64,
+                                                ))
+                                                .debug_selector(move || {
+                                                    format!("headphone-result-{global}")
+                                                })
+                                                .role(Role::Button)
+                                                .aria_label(format!("{label}. {summary}"))
+                                                .tab_index(0)
+                                                .w(px(card_w))
+                                                .flex_none()
                                                 .flex()
-                                                .gap(px(gap))
-                                                .pb(px(gap))
-                                                .children((first..(first + columns).min(cards.len())).map(|index| {
-                                                    let (name, label, summary) = &cards[index];
-                                                    let name = name.clone();
-                                                    let picture = pictures.get(&name);
-                                                    let app = app_entity.clone();
-                                                    let opened = name.clone();
-                                                    let brand = name
-                                                        .split_once(' ')
-                                                        .map_or(name.as_str(), |(brand, _)| brand)
-                                                        .to_owned();
+                                                .when(grid, |el| {
+                                                    el.flex_col().rounded_md().border_1()
+                                                })
+                                                .when(!grid, |el| {
+                                                    el.items_center().px_2().border_b_1()
+                                                })
+                                                .overflow_hidden()
+                                                .border_color(theme.border)
+                                                .bg(theme.surface)
+                                                .cursor_pointer()
+                                                .hover(|el| el.bg(theme.surface_hover))
+                                                .focus(|el| el.border_color(theme.focus_ring))
+                                                .on_click(move |_, window, cx| {
+                                                    dismiss_text_input(window, cx);
+                                                    let _ = app.update(cx, |app, cx| {
+                                                        app.open_headphone(opened.clone(), cx);
+                                                    });
+                                                })
+                                                .child(super::navigation::product_thumbnail(
+                                                    picture,
+                                                    super::navigation::ProductGallery::Headphones,
+                                                    grid,
+                                                    _cx,
+                                                ))
+                                                .child(
                                                     div()
-                                                        .id(gpui::ElementId::NamedInteger(
-                                                            "headphone-result".into(),
-                                                            (index + index_offset) as u64,
-                                                        ))
-                                                        .debug_selector(move || {
-                                                            format!("headphone-result-{}", index + index_offset)
-                                                        })
-                                                        .role(Role::Button)
-                                                        .aria_label(format!("{label}. {summary}"))
-                                                        .tab_index(0)
-                                                        .w(px(card_w))
-                                                        .flex_none()
                                                         .flex()
                                                         .flex_col()
-                                                        .overflow_hidden()
-                                                        .rounded_md()
-                                                        .border_1()
-                                                        .border_color(theme.border)
-                                                        .bg(theme.surface)
-                                                        .cursor_pointer()
-                                                        .hover(|el| el.bg(theme.surface_hover))
-                                                        .focus(|el| el.border_color(theme.focus_ring))
-                                                        .on_click(move |_, window, cx| {
-                                                            dismiss_text_input(window, cx);
-                                                            let _ = app.update(cx, |app, cx| {
-                                                                app.open_headphone(opened.clone(), cx);
-                                                            });
-                                                        })
+                                                        .min_w_0()
+                                                        .flex_1()
+                                                        .p_2()
                                                         .child(
                                                             div()
-                                                                .w_full()
-                                                                .h(px(picture_h))
-                                                                .flex()
-                                                                .items_center()
-                                                                .justify_center()
-                                                                .bg(theme.surface_hover)
+                                                                .font_weight(FontWeight::SEMIBOLD)
+                                                                .truncate()
+                                                                .child(label.clone()),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .text_sm()
                                                                 .text_color(theme.text_secondary)
-                                                                .when(matches!(picture, Some(super::navigation::ProductPicture::Loading)), |el| {
-                                                                    el.child(Spinner::new().size(SpinnerSize::Sm))
-                                                                })
-                                                                .when(!matches!(picture, Some(super::navigation::ProductPicture::Ready(_)) | Some(super::navigation::ProductPicture::Loading)), |el| {
-                                                                    el.child(brand.clone())
-                                                                })
-                                                                .when_some(
-                                                                    match picture {
-                                                                        Some(super::navigation::ProductPicture::Ready(image)) => Some(image.clone()),
-                                                                        _ => None,
-                                                                    },
-                                                                    |el, image| {
-                                                                        el.child(gpui::img(image).size_full().object_fit(gpui::ObjectFit::Cover))
-                                                                    },
-                                                                ),
-                                                        )
-                                                        .child(
-                                                            div()
-                                                                .flex()
-                                                                .flex_col()
-                                                                .gap_1()
-                                                                .p_2()
-                                                                .child(
-                                                                    div()
-                                                                        .font_weight(FontWeight::SEMIBOLD)
-                                                                        .truncate()
-                                                                        .child(label.clone()),
-                                                                )
-                                                                .child(
-                                                                    div()
-                                                                        .text_sm()
-                                                                        .truncate()
-                                                                        .text_color(theme.text_secondary)
-                                                                        .child(summary.clone()),
-                                                                ),
-                                                        )
-                                                }))
-                                        })
-                                        .collect()
-                                },
-                            )
-                            .track_scroll(&search.scroll)
-                            .with_decoration(visible)
-                            .flex_1()
-                            .min_h_0(),
-                        )
-                        .when(total_pages > 1, |el| {
-                            let app = cx.entity().clone();
-                            el.child(
-                                div()
-                                    .id("headphone-pagination-area")
-                                    .debug_selector(|| "headphone-pagination".into())
-                                    .flex()
-                                    .justify_center()
-                                    .child(
-                                        gpui_ui_kit::Pagination::new("headphone-pagination")
-                                            .page(page)
-                                            .total_pages(total_pages)
-                                            .siblings(1)
-                                            .size(gpui_ui_kit::PaginationSize::Sm)
-                                            .aria_label("Headphone pages")
-                                            .on_change(move |next, _, cx| {
-                                                app.update(cx, |app, cx| {
-                                                    let search = app.headphone_search_mut();
-                                                    search.page = next;
-                                                    search.scroll.scroll_to_item_strict(0, ScrollStrategy::Top);
-                                                    cx.notify();
-                                                });
-                                            }),
-                                    ),
-                            )
-                        });
+                                                                .child(summary.clone()),
+                                                        ),
+                                                )
+                                        }),
+                                    )
+                                })
+                                .collect()
+                        })
+                        .track_scroll(&search.scroll)
+                        .with_decoration(visible)
+                        .flex_1()
+                        .min_h_0(),
+                    );
                 };
                 let entity = cx.entity().downgrade();
                 let open_entity = entity.clone();
@@ -1055,7 +1245,7 @@ impl SpinoramaApp {
                     .cloned()
                     .collect();
                 let sort_state = {
-                    let column = match search.sort {
+                    let column = match search.filters.sort {
                         Sort::Brand => Some("brand"),
                         Sort::Price => Some("price"),
                         Sort::Score => Some("score"),
@@ -1063,7 +1253,7 @@ impl SpinoramaApp {
                         Sort::Recent => None,
                     };
                     column.map(|column_id| {
-                        let direction = match (search.sort, search.reverse) {
+                        let direction = match (search.filters.sort, search.filters.reverse) {
                             (Sort::Brand, false) | (_, true) => {
                                 gpui_ui_kit::table::SortDirection::Ascending
                             }
@@ -1087,56 +1277,79 @@ impl SpinoramaApp {
                     .column(
                         gpui_ui_kit::table::Column::new("brand", "Name")
                             .min_width(px(180.0))
-                            .cell_render(move |row: &(String, String, String, String, String), index, _, _| {
-                                let global = index_offset + index;
-                                let name = row.0.clone();
-                                let open = open_entity.clone();
-                                div()
-                                    .id(gpui::ElementId::NamedInteger(
-                                        "headphone-result-cell".into(),
-                                        global as u64,
-                                    ))
-                                    .debug_selector(move || {
-                                        format!("headphone-result-{global}")
-                                    })
-                                    .child(
-                                        Button::new(
-                                            gpui::ElementId::NamedInteger(
-                                                "headphone-result".into(),
-                                                global as u64,
+                            .cell_render(
+                                move |row: &(String, String, String, String, String),
+                                      index,
+                                      _,
+                                      _| {
+                                    let global = index_offset + index;
+                                    let name = row.0.clone();
+                                    let open = open_entity.clone();
+                                    div()
+                                        .id(gpui::ElementId::NamedInteger(
+                                            "headphone-result-cell".into(),
+                                            global as u64,
+                                        ))
+                                        .debug_selector(move || {
+                                            format!("headphone-result-{global}")
+                                        })
+                                        .child(
+                                            Button::new(
+                                                gpui::ElementId::NamedInteger(
+                                                    "headphone-result".into(),
+                                                    global as u64,
+                                                ),
+                                                row.0.clone(),
+                                            )
+                                            .variant(ButtonVariant::Ghost)
+                                            .full_width(true)
+                                            .on_click(
+                                                move |_, cx| {
+                                                    let _ = open.update(cx, |app, cx| {
+                                                        app.open_headphone(name.clone(), cx);
+                                                    });
+                                                },
                                             ),
-                                            row.0.clone(),
                                         )
-                                        .variant(ButtonVariant::Ghost)
-                                        .full_width(true)
-                                        .on_click(move |_, cx| {
-                                            let _ = open.update(cx, |app, cx| {
-                                                app.open_headphone(name.clone(), cx);
-                                            });
-                                        }),
-                                    )
-                                    .into_any_element()
-                            }),
+                                        .into_any_element()
+                                },
+                            ),
                     )
                     .column(
                         gpui_ui_kit::table::Column::new("shape", "Shape")
                             .width(px(110.0))
-                            .cell_render(|row: &(String, String, String, String, String), _, _, _| row.1.clone()),
+                            .cell_render(
+                                |row: &(String, String, String, String, String), _, _, _| {
+                                    row.1.clone()
+                                },
+                            ),
                     )
                     .column(
                         gpui_ui_kit::table::Column::new("score", "Score")
                             .width(px(64.0))
-                            .cell_render(|row: &(String, String, String, String, String), _, _, _| row.2.clone()),
+                            .cell_render(
+                                |row: &(String, String, String, String, String), _, _, _| {
+                                    row.2.clone()
+                                },
+                            ),
                     )
                     .column(
                         gpui_ui_kit::table::Column::new("eq", "w/EQ")
                             .width(px(64.0))
-                            .cell_render(|row: &(String, String, String, String, String), _, _, _| row.3.clone()),
+                            .cell_render(
+                                |row: &(String, String, String, String, String), _, _, _| {
+                                    row.3.clone()
+                                },
+                            ),
                     )
                     .column(
                         gpui_ui_kit::table::Column::new("price", "Price")
                             .width(px(72.0))
-                            .cell_render(|row: &(String, String, String, String, String), _, _, _| row.4.clone()),
+                            .cell_render(
+                                |row: &(String, String, String, String, String), _, _, _| {
+                                    row.4.clone()
+                                },
+                            ),
                     )
                     .pagination(gpui_ui_kit::table::PaginationState {
                         current_page: page - 1,
@@ -1157,12 +1370,14 @@ impl SpinoramaApp {
                                 _ => return,
                             };
                             let search = app.headphone_search_mut();
-                            search.sort = sort;
-                            search.reverse = match sort {
+                            search.filters.sort = sort;
+                            search.filters.reverse = match sort {
                                 Sort::Brand => {
                                     state.direction == gpui_ui_kit::table::SortDirection::Descending
                                 }
-                                _ => state.direction == gpui_ui_kit::table::SortDirection::Ascending,
+                                _ => {
+                                    state.direction == gpui_ui_kit::table::SortDirection::Ascending
+                                }
                             };
                             search.reset_scroll();
                             cx.notify();
@@ -1184,6 +1399,58 @@ impl SpinoramaApp {
                         .overflow_hidden()
                         .child(table),
                 )
+            })
+    }
+
+    pub(super) fn headphone_sort_controls(&self, cx: &mut Context<Self>) -> Div {
+        let search = self.headphone_search();
+        let words = if self.page == Page::Browse {
+            &self.browse.query
+        } else {
+            &search.words
+        };
+        div()
+            .flex()
+            .items_end()
+            .max_w(px(620.0))
+            .gap_2()
+            .child(
+                div().flex_1().min_w_0().child(
+                    self.choose(
+                        "headphone-sort",
+                        "Sort by",
+                        search.filters.sort,
+                        Sort::ALL
+                            .into_iter()
+                            .map(|sort| (sort, sort.label(words).into()))
+                            .collect(),
+                        cx,
+                        |app, sort, _cx| {
+                            let search = app.headphone_search_mut();
+                            search.filters.sort = sort;
+                            search.reset_scroll();
+                            if app.page == Page::Browse {
+                                app.browse.reset_scroll();
+                            }
+                        },
+                    ),
+                ),
+            )
+            .when(!search.filters.sort.uses_relevance(words), |row| {
+                row.child(Self::plot_toggle(
+                    "headphone-reverse",
+                    "Reverse order",
+                    search.filters.reverse,
+                    cx,
+                    |app, value, _cx| {
+                        let search = app.headphone_search_mut();
+                        search.filters.reverse = value;
+                        search.reset_scroll();
+                        if app.page == Page::Browse {
+                            app.browse.reset_scroll();
+                        }
+                    },
+                ))
             })
     }
 
@@ -1210,50 +1477,13 @@ impl SpinoramaApp {
             .flex()
             .flex_col()
             .gap_3()
-            .child(
-                div()
-                    .flex()
-                    .items_end()
-                    .gap_2()
-                    .child(
-                        div().flex_1().min_w_0().child(
-                            self.choose(
-                                "headphone-sort",
-                                "Sort by",
-                                search.sort,
-                                Sort::ALL
-                                    .into_iter()
-                                    .map(|sort| (sort, sort.label(&search.words).into()))
-                                    .collect(),
-                                cx,
-                                |app, sort, _cx| {
-                                    let search = app.headphone_search_mut();
-                                    search.sort = sort;
-                                    search.reset_scroll();
-                                },
-                            ),
-                        ),
-                    )
-                    .when(!search.sort.uses_relevance(&search.words), |row| {
-                        row.child(Self::plot_toggle(
-                            "headphone-reverse",
-                            "Reverse order",
-                            search.reverse,
-                            cx,
-                            |app, value, _cx| {
-                                let search = app.headphone_search_mut();
-                                search.reverse = value;
-                                search.reset_scroll();
-                            },
-                        ))
-                    }),
-            )
+            .child(self.headphone_sort_controls(cx))
             .children(
                 FILTERS
                     .into_iter()
                     .enumerate()
                     .filter_map(|(index, (facet, id))| {
-                        let selected = &search.facets[index];
+                        let selected = &search.filters.facets[index];
                         let mut values: BTreeSet<_> = catalog
                             .entries()
                             .filter(|(name, _)| includes(name))
@@ -1280,7 +1510,7 @@ impl SpinoramaApp {
                                 (value, label)
                             }))
                             .collect();
-                        Some(self.choose(
+                        Some(self.form_select(
                             id,
                             facet.label(),
                             selected,
@@ -1288,7 +1518,7 @@ impl SpinoramaApp {
                             cx,
                             move |app, value, _cx| {
                                 let search = app.headphone_search_mut();
-                                search.facets[index] = value;
+                                search.filters.facets[index] = value;
                                 search.reset_scroll();
                             },
                         ))
@@ -1304,11 +1534,11 @@ impl SpinoramaApp {
                     Self::plot_toggle(
                         format!("headphone-quality-{index}"),
                         label,
-                        search.quality[index],
+                        search.filters.quality[index],
                         cx,
                         move |app, value, _cx| {
                             let search = app.headphone_search_mut();
-                            search.quality[index] = value;
+                            search.filters.quality[index] = value;
                             search.reset_scroll();
                         },
                     )
@@ -1322,13 +1552,13 @@ impl SpinoramaApp {
                             true,
                             "headphone-price-min",
                             "Min price (USD)",
-                            &search.price_min,
+                            &search.filters.price_min,
                         ),
                         (
                             false,
                             "headphone-price-max",
                             "Max price (USD)",
-                            &search.price_max,
+                            &search.filters.price_max,
                         ),
                     ]
                     .map(|(min, id, prompt, value)| {
@@ -1342,9 +1572,9 @@ impl SpinoramaApp {
                                     let _ = changed.update(cx, |app, cx| {
                                         let search = app.headphone_search_mut();
                                         let bound = if min {
-                                            &mut search.price_min
+                                            &mut search.filters.price_min
                                         } else {
-                                            &mut search.price_max
+                                            &mut search.filters.price_max
                                         };
                                         *bound = value.into();
                                         search.reset_scroll();
@@ -1516,34 +1746,44 @@ impl SpinoramaApp {
         let toggle = cx.entity().downgrade();
         let change = toggle.clone();
         let highlight = toggle.clone();
-        field.child(
-            Select::new("headphone-graph-picker")
-                .aria_label("Headphone graph")
-                .is_open(self.graph_dropdown_open)
-                .highlighted_index(self.menu_highlight.or(Some(selected)))
-                .options(options)
-                .selected(selected.to_string())
-                .on_highlight(move |index, _, cx| {
-                    let _ = highlight.update(cx, |app, _| app.menu_highlight = index);
-                })
-                .on_toggle(move |open, _, cx| {
-                    let _ = toggle.update(cx, |app, cx| {
-                        app.graph_dropdown_open = open;
-                        if open {
-                            app.menu_highlight = Some(selected);
-                            app.display_open = false;
-                            app.options_menu_open = None;
-                            app.check_saved_headphone_images(candidates.clone(), cx);
-                        }
-                        cx.notify();
-                    });
-                })
-                .on_change(move |value, _, cx| {
-                    if let Some(&kind) = value.parse::<usize>().ok().and_then(|i| kinds.get(i)) {
-                        let _ = change.update(cx, |app, cx| app.select_headphone_graph(kind, cx));
-                    }
-                }),
-        )
+        field
+            .flex()
+            .items_center()
+            .gap_1()
+            .child(
+                div().flex_1().min_w_0().child(
+                    Select::new("headphone-graph-picker")
+                        .aria_label("Headphone graph")
+                        .is_open(self.graph_dropdown_open)
+                        .highlighted_index(self.menu_highlight.or(Some(selected)))
+                        .options(options)
+                        .selected(selected.to_string())
+                        .on_highlight(move |index, _, cx| {
+                            let _ = highlight.update(cx, |app, _| app.menu_highlight = index);
+                        })
+                        .on_toggle(move |open, _, cx| {
+                            let _ = toggle.update(cx, |app, cx| {
+                                app.graph_dropdown_open = open;
+                                if open {
+                                    app.menu_highlight = Some(selected);
+                                    app.display_open = false;
+                                    app.options_menu_open = None;
+                                    app.check_saved_headphone_images(candidates.clone(), cx);
+                                }
+                                cx.notify();
+                            });
+                        })
+                        .on_change(move |value, _, cx| {
+                            if let Some(&kind) =
+                                value.parse::<usize>().ok().and_then(|i| kinds.get(i))
+                            {
+                                let _ = change
+                                    .update(cx, |app, cx| app.select_headphone_graph(kind, cx));
+                            }
+                        }),
+                ),
+            )
+            .child(self.graph_search_button(cx))
     }
 
     fn render_headphone_detail(&self, cx: &mut Context<Self>) -> Div {
@@ -1551,24 +1791,12 @@ impl SpinoramaApp {
         let full_values = self.frequency_values_open();
         // Short landscape windows use the compact composition of the
         // former full-screen plot: controls, plot, then info.
-        let compact = self.content_height < 360.0;
+        use super::product_workspace::Section;
+        let section = self.headphone_section;
+        let compact = section == Section::Graphs
+            && (self.content_height < 360.0 || self.product_chart_expanded);
         let selection = &self.headphones.selection;
-        let body = div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .when(!full_values && !compact, |el| {
-                el.child(
-                    div()
-                        .id("headphone-detail-model")
-                        .role(Role::Heading)
-                        .aria_level(2)
-                        .aria_label(selection.name.clone())
-                        .text_xl()
-                        .font_weight(FontWeight::BOLD)
-                        .child(selection.name.clone()),
-                )
-            });
+        let body = div().flex().flex_col().gap_3();
         let Some(headphone) = self
             .headphones
             .catalog
@@ -1585,34 +1813,17 @@ impl SpinoramaApp {
         let is_public = measurement.public_graph(graph.view, graph.deviation);
         let can_fetch_data = self.can_fetch_headphone_data();
         let is_default = graph.version == headphone.default_measurement;
-        let has_eq = |view: GraphView| {
-            view.eq_key().is_none_or(|key| {
-                is_default
-                    && self
-                        .eq
-                        .has_preset(EqKind::Headphone, &graph.name, key)
-                        .unwrap_or(headphone.default_eq.as_deref() == Some(key))
-            })
-        };
         let current = graph.kind();
-        let graph_available = |kind: HeadphoneGraphKind| {
-            let published = measurement.public_graph(kind.view, kind.deviation);
-            published == Some(true)
-                || ((can_fetch_data || published.is_none()) && has_eq(kind.view))
-        };
+        let available = self.headphone_graph_search_choices();
+        let graph_available = |kind| available.contains(&kind);
+        let current_available = graph_available(current);
+        let mut choices = available.clone();
+        if !current_available {
+            choices.push(current);
+        }
         let pins = &self.local_state.values().pinned_headphone_graphs;
         let pinned = pins.contains(&current);
-        let mut kinds: Vec<_> = GraphView::ALL
-            .into_iter()
-            .flat_map(|view| [false, true].map(|deviation| HeadphoneGraphKind { view, deviation }))
-            .filter(|&kind| kind == current || graph_available(kind))
-            .collect();
-        kinds.sort_by_key(|kind| {
-            pins.iter()
-                .position(|pin| pin == kind)
-                .unwrap_or(usize::MAX)
-        });
-        let picker = self.headphone_graph_picker(current, kinds, graph_available(current), cx);
+        let picker = self.headphone_graph_picker(current, choices, current_available, cx);
         let quick_links: Vec<_> = pins
             .iter()
             .copied()
@@ -1652,45 +1863,33 @@ impl SpinoramaApp {
                 },
             )
         });
-        let collection = self.render_collection_buttons(
-            "headphone",
-            selection.name.clone(),
-            headphone.price(),
-            cx,
-        );
-        let graph_controls =
-            div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap_2()
-                .child(collection)
-                .child(picker)
-                .children(pin_button)
-                .when(self.has_curve_data(), |el| {
-                    el.child(
-                        Button::new("export-headphone-data-csv-button", "Export CSV")
-                            .on_click_event(cx.listener(|app, _, window, cx| {
-                                app.export_current_data(
-                                    super::data_export::DataFormat::Csv,
-                                    window,
-                                    cx,
-                                );
-                            })),
-                    )
-                    .child(
-                        Button::new("export-headphone-data-json-button", "Export JSON")
-                            .on_click_event(cx.listener(|app, _, window, cx| {
-                                app.export_current_data(
-                                    super::data_export::DataFormat::Json,
-                                    window,
-                                    cx,
-                                );
-                            })),
-                    )
-                });
-        let body =
-            body.when(!full_values && !compact, |el| {
+        if section == Section::Eq {
+            return body
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(theme.text_secondary)
+                        .child(headphone.target().to_owned()),
+                )
+                .child(self.product_eq_actions(EqKind::Headphone, Some(graph.name.clone()), cx));
+        }
+        let graph_controls = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .child(picker)
+            .children(pin_button)
+            .when(
+                !compact && !full_values && self.content_width < 500.0,
+                |el| el.child(self.product_expand_button(cx)),
+            );
+        let body = body.when(
+            !full_values
+                && !compact
+                && (section != Section::Graphs
+                    || matches!(self.headphones.plot, Plot::Unavailable)),
+            |el| {
                 let mut model = Facet::Category.display(&headphone.shape);
                 if !headphone.connectivity.is_empty() {
                     let connection = Facet::Connectivity.display(&headphone.connectivity);
@@ -1751,138 +1950,92 @@ impl SpinoramaApp {
                         .text_color(theme.text_secondary)
                         .child(quality),
                 )
-                .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .gap_2()
-                        .children(
-                            published_reviews(measurement_reviews(
-                                measurement.review.as_deref(),
-                                measurement.reviews.as_ref(),
-                            ))
-                            .enumerate()
-                            .map(|(index, (label, url))| {
-                                let id = format!("headphone-review-{index}");
-                                Self::plot_control_action(
-                                    id.clone(),
-                                    Button::new(id, label.clone()),
-                                    label,
-                                    cx,
-                                    move |_, _, cx| crate::links::open_website(url.as_str(), cx),
-                                )
-                            }),
-                        )
-                        .when(self.has_curve_data(), |el| {
-                            #[cfg(not(target_family = "wasm"))]
-                            {
-                                el.child(
-                                    div()
-                                        .id("generate-headphone-eq-area")
-                                        .debug_selector(|| "generate-headphone-eq".into())
-                                        .child(
-                                            Button::new(
-                                                "generate-headphone-eq-button",
-                                                if self.eq.generating {
-                                                    "Generating EQ…"
-                                                } else {
-                                                    "Generate EQ"
-                                                },
-                                            )
-                                            .on_click_event(cx.listener(|app, _, window, cx| {
-                                                app.generate_eq_on_device(window, cx);
-                                            })),
-                                        ),
-                                )
-                            }
-                            #[cfg(target_family = "wasm")]
-                            {
-                                el
-                            }
-                        })
-                        .when(
-                            GraphView::ALL
-                                .into_iter()
-                                .any(|view| view != GraphView::Reference && has_eq(view)),
-                            |el| {
-                                let name = graph.name.clone();
-                                el.child(Self::plot_control_action(
-                                    "headphone-eq-presets",
-                                    Button::new("headphone-eq-presets", "EQ presets"),
-                                    "EQ presets",
-                                    cx,
-                                    move |app, _, cx| {
-                                        app.open_eq(EqKind::Headphone, Some(name.clone()), cx)
-                                    },
+                .when(
+                    section == Section::Details
+                        || matches!(self.headphones.plot, Plot::Unavailable),
+                    |el| {
+                        el.child(
+                            div().flex().flex_wrap().gap_2().children(
+                                published_reviews(measurement_reviews(
+                                    measurement.review.as_deref(),
+                                    measurement.reviews.as_ref(),
                                 ))
-                            },
-                        ),
+                                .enumerate()
+                                .map(|(index, (label, url))| {
+                                    let id = format!("headphone-review-{index}");
+                                    Self::plot_control_action(
+                                        id.clone(),
+                                        Button::new(id, label.clone()),
+                                        label,
+                                        cx,
+                                        move |_, _, cx| {
+                                            crate::links::open_website(url.as_str(), cx)
+                                        },
+                                    )
+                                }),
+                            ),
+                        )
+                        .children(self.headphone_facts(
+                            headphone,
+                            measurement,
+                            cx,
+                        ))
+                    },
                 )
-                .when(headphone.measurements.len() > 1, |el| {
-                    el.child(div().flex().flex_wrap().gap_2().children(
-                        headphone.measurements.iter().map(|(version, measurement)| {
-                            let label = format!(
-                                "{} · {version}{}{}",
-                                measurement.origin,
-                                if version == &headphone.default_measurement {
-                                    " · Default"
-                                } else {
-                                    ""
-                                },
-                                if measurement.has_public_graphs() == Some(false) {
-                                    " · No public plots"
-                                } else {
-                                    ""
-                                },
-                            );
-                            let id = format!("hp-version-{version}");
-                            let selected = version == &graph.version;
-                            let version = version.clone();
-                            Self::plot_control_action(
-                                id.clone(),
-                                Button::new(id, label.clone())
-                                    .variant(ButtonVariant::Secondary)
-                                    .selected(selected),
-                                label,
-                                cx,
-                                move |app, _, cx| {
-                                    app.headphones.selection.version = version.clone();
-                                    app.headphones.selection.view = GraphView::Reference;
-                                    app.prefer_public_headphone_plot();
-                                    app.headphones.reset_plot_view();
-                                    app.headphones.display = PlotOverrides::default();
-                                    app.load_headphone_plot(cx);
-                                },
-                            )
-                            .aria_selected(selected)
-                        }),
-                    ))
-                })
-                .children(self.headphone_facts(headphone, measurement, cx))
-            });
-        let measurement_label = format!(
-            "{} · {} · {}{}",
-            source_name(&graph.origin),
-            graph.version,
-            headphone.target(),
-            if self.headphones.freshness.is_saved() {
-                " · Saved headphone catalog"
-            } else {
-                ""
-            }
+            },
         );
+        let mut measurement_labels = vec![headphone.target().to_owned()];
+        if is_default {
+            measurement_labels.push("Default measurement".into());
+        } else {
+            measurement_labels.insert(
+                0,
+                crate::catalog::origin_label(&measurement.origin, &graph.version, false).to_owned(),
+            );
+        }
+        if measurement.has_public_graphs() == Some(false) {
+            measurement_labels.push("No public plots".into());
+        }
+        if self.headphones.freshness.is_saved() {
+            measurement_labels.push("Saved headphone catalog".into());
+        }
+        let measurement_label = measurement_labels.join(" · ");
         let measurement_info = div()
             .flex()
             .flex_col()
-            .gap_3()
+            .gap_2()
             .child(
                 div()
-                    .id("headphone-measurement-label")
+                    .id("current-measurement")
                     .role(Role::Group)
                     .aria_label(measurement_label.clone())
+                    .min_w_0()
+                    .text_sm()
                     .text_color(theme.text_secondary)
-                    .when(full_values, |el| el.truncate())
                     .child(measurement_label.clone()),
+            )
+            .when(
+                !is_default
+                    && headphone
+                        .measurements
+                        .contains_key(&headphone.default_measurement),
+                |el| {
+                    let version = headphone.default_measurement.clone();
+                    el.child(
+                        div().flex().child(Self::plot_control_action(
+                            "headphone-default-measurement",
+                            Button::new(
+                                "headphone-default-measurement",
+                                "Open default measurement",
+                            )
+                            .size(gpui_ui_kit::ButtonSize::Sm)
+                            .variant(ButtonVariant::Secondary),
+                            "Open default headphone measurement",
+                            cx,
+                            move |app, _, cx| app.switch_headphone_version(&version, cx),
+                        )),
+                    )
+                },
             )
             .when(!quick_links.is_empty(), |el| {
                 el.child(div().flex().flex_wrap().gap_2().children(quick_links))
@@ -1895,6 +2048,18 @@ impl SpinoramaApp {
                         .child(notice),
                 )
             });
+        if section == Section::Summary || section == Section::Details {
+            return body
+                .child(measurement_info)
+                .when(section == Section::Summary, |el| {
+                    el.child(self.render_collection_buttons(
+                        "headphone",
+                        selection.name.clone(),
+                        headphone.price(),
+                        cx,
+                    ))
+                });
+        }
         let plot = match &self.headphones.plot {
             Plot::Loading => div()
                 .flex()
@@ -1914,9 +2079,11 @@ impl SpinoramaApp {
                 div()
                     .map(|el| {
                         let title = format!(
-                            "{} · {} · {}",
+                            "{} · {} · {} · {} · {}",
                             graph.name,
                             current.label(),
+                            source_name(&graph.origin),
+                            graph.version,
                             measurement_label
                         );
                         el.child(Self::picture_zoom_button(
@@ -1967,6 +2134,7 @@ impl SpinoramaApp {
         };
         let share = (is_public != Some(false)).then(|| {
             use crate::links::{self, LinkAction};
+            let url = graph.url("html");
             let action = LinkAction::for_link(cx, false);
             let label = if matches!(action, LinkAction::Share) {
                 "Share graph link"
@@ -1982,7 +2150,7 @@ impl SpinoramaApp {
                 label,
                 cx,
                 move |_, _, cx| {
-                    links::share_or_copy_website_link(&graph.url("html"), cx);
+                    links::share_or_copy_website_link(&url, cx);
                 },
             )
         });
@@ -2010,7 +2178,11 @@ impl SpinoramaApp {
         let body = body
             .child(measurement_info)
             .child(graph_controls)
-            .child(plot);
+            .when(self.has_curve_data(), |el| {
+                el.child(self.data_export_controls(cx))
+            })
+            .child(plot)
+            .children(self.headphone_target_controls(&graph, cx));
         body.children(share)
     }
 }
@@ -2135,7 +2307,10 @@ mod tests {
     fn rankings_keep_unscored_models_and_filter_by_the_displayed_price() {
         let catalog: HeadphoneCatalog = serde_json::from_str(CATALOG).unwrap();
         let mut search = HeadphoneSearch {
-            sort: Sort::ScoreEq,
+            filters: super::HeadphoneFilters {
+                sort: Sort::ScoreEq,
+                ..Default::default()
+            },
             ..HeadphoneSearch::default()
         };
         let rows = search.rows(&catalog).unwrap();
@@ -2144,10 +2319,10 @@ mod tests {
             ["Acme Buds", "Basic Phones"]
         );
         assert_eq!(display_score(rows[1].1.score), "—");
-        search.price_max = "115".into();
+        search.filters.price_max = "115".into();
         assert_eq!(search.rows(&catalog).unwrap()[0].0, "Basic Phones");
-        search.facets[3] = "Review B".into();
-        search.price_max.clear();
+        search.filters.facets[3] = "Review B".into();
+        search.filters.price_max.clear();
         let rows = search.rows(&catalog).unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].0, "Acme Buds");
@@ -2238,9 +2413,7 @@ mod tests {
         let mut phone = VisualTestContext::from_window(window.into(), cx);
         phone.run_until_parked();
         let first = phone.debug_bounds("headphone-result-0").unwrap();
-        // The ranking table paginates (20 per page), so row 9 is on
-        // the first page without scrolling.
-        let scrolled = phone.debug_bounds("headphone-result-9").unwrap();
+        let scrolled = phone.debug_bounds("headphone-result-7").unwrap();
         assert!(scrolled.top() >= first.top() && scrolled.bottom() < px(700.0));
 
         window
@@ -2279,8 +2452,8 @@ mod tests {
             assert_eq!(app.page, Page::HeadphoneRanking);
             let ranking = app.headphone_search();
             assert_eq!(ranking.words, "Acme");
-            assert_eq!(ranking.facets[2], "wireless");
-            assert_eq!(ranking.sort, Sort::ScoreEq);
+            assert_eq!(ranking.filters.facets[2], "wireless");
+            assert_eq!(ranking.filters.sort, Sort::ScoreEq);
         };
         window
             .update(&mut phone, |app, _, _| {
@@ -2291,7 +2464,7 @@ mod tests {
         window
             .update(&mut phone, |app, _, _| check_ranking(app))
             .unwrap();
-        assert_eq!(phone.debug_bounds("headphone-result-9"), Some(scrolled));
+        assert_eq!(phone.debug_bounds("headphone-result-7"), Some(scrolled));
 
         let restored = cx.add_window(|_, cx| {
             let mut app = SpinoramaApp::new_offline(cx);
@@ -2319,7 +2492,7 @@ mod tests {
         restored
             .update(&mut recreated, |app, _, _| check_ranking(app))
             .unwrap();
-        assert_eq!(recreated.debug_bounds("headphone-result-9"), Some(scrolled));
+        assert_eq!(recreated.debug_bounds("headphone-result-7"), Some(scrolled));
     }
 
     #[gpui::test]
@@ -2340,7 +2513,7 @@ mod tests {
         let window = cx.add_window(|_, cx| {
             let mut app = SpinoramaApp::with_local_state(local, cx);
             app.page = Page::Browse;
-            app.headphones.ranking.sort = Sort::ScoreEq;
+            app.headphones.ranking.filters.sort = Sort::ScoreEq;
             app
         });
         cx.simulate_window_resize(window.into(), size(px(390.0), px(844.0)));
@@ -2375,6 +2548,9 @@ mod tests {
             cx.run_until_parked();
         };
         assert!(cx.debug_bounds("headphone-measurement-facts").is_none());
+        click(&mut cx, "product-section-trigger");
+        cx.simulate_keystrokes("down down enter");
+        cx.run_until_parked();
         click(&mut cx, "headphone-measurement-details");
         assert!(cx.debug_bounds("headphone-measurement-facts").is_some());
         click(&mut cx, "headphone-measurement-license");
@@ -2405,7 +2581,9 @@ mod tests {
                 assert!(current.contains(text), "missing {text}");
             }
         }
-        click(&mut cx, "hp-version-old");
+        click(&mut cx, "product-measurement-trigger");
+        cx.simulate_keystrokes("down enter");
+        cx.run_until_parked();
         assert!(cx.debug_bounds("headphone-measurement-facts").is_some());
         assert!(cx.debug_bounds("headphone-measurement-license").is_none());
         assert!(cx.debug_bounds("headphone-review-0").is_none());
@@ -2426,7 +2604,7 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn headphone_catalogue_is_a_card_gallery(cx: &mut TestAppContext) {
+    async fn headphone_catalogue_can_switch_to_compact_rows(cx: &mut TestAppContext) {
         cx.set_global(gpui_ui_kit::theme::ThemeState::new());
         cx.set_global(gpui_design::DesignSystemState::new());
         let window = cx.add_window(|_, cx| {
@@ -2449,9 +2627,15 @@ mod tests {
         let second = cx.debug_bounds("headphone-result-1").unwrap();
         assert!(search.bottom() <= first.top(), "{search:?} vs {first:?}");
         assert_eq!(first.top(), second.top());
-        assert!(second.left() > first.right(), "{first:?} vs {second:?}");
-        assert!(first.size.height > first.size.width, "{first:?}");
-        // Tapping a card opens the headphone on the merged detail page.
+        let layout = cx.debug_bounds("headphone-layout").unwrap().center();
+        cx.simulate_mouse_down(layout, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_up(layout, MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+        let first = cx.debug_bounds("headphone-result-0").unwrap();
+        let second = cx.debug_bounds("headphone-result-1").unwrap();
+        assert_eq!(first.size.height, px(88.0));
+        assert!(first.bottom() <= second.top());
+        // Tapping a row opens the headphone on the merged detail page.
         let at = first.center();
         cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::default());
         cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::default());
@@ -2505,7 +2689,9 @@ mod tests {
                 .ends_with("/old/Target%20Deviation.html")
         );
 
-        click(&mut cx, "hp-version-new");
+        click(&mut cx, "product-measurement-trigger");
+        cx.simulate_keystrokes("up enter");
+        cx.run_until_parked();
         assert_eq!(graph(&mut cx).version, "new");
         assert!(cx.debug_bounds("headphone-measurement-details").is_some());
         assert!(cx.debug_bounds("headphone-graph-share").is_none());
@@ -2643,7 +2829,9 @@ mod tests {
                 assert!(matches!(&app.headphones.plot, Plot::Picture(image) if image.saved));
             })
             .unwrap();
-        click(&mut cx, "hp-version-old");
+        click(&mut cx, "product-measurement-trigger");
+        cx.simulate_keystrokes("down enter");
+        cx.run_until_parked();
         click(&mut cx, picker);
         assert_labels(&mut cx, frequency, deviation);
     }
@@ -2700,11 +2888,12 @@ mod tests {
             })
             .unwrap();
         cx.run_until_parked();
+        click(&mut cx, "settings-pins");
         click(&mut cx, "pin-Move up-EQ for Harman · Target deviation");
 
         let reopened = cx.add_window(|_, cx| headphone(cx));
         cx.simulate_window_resize(reopened.into(), size(px(390.0), px(844.0)));
-        let mut cx = VisualTestContext::from_window(reopened.into(), &mut cx);
+        let mut cx = VisualTestContext::from_window(reopened.into(), &cx);
         cx.run_until_parked();
         let first = cx.debug_bounds(harman).unwrap();
         let second = cx.debug_bounds(frequency).unwrap();
@@ -2718,10 +2907,14 @@ mod tests {
                 .unwrap()
                 .ends_with("/new_eq_autoeq_score/Target%20Deviation.html")
         );
-        click(&mut cx, "hp-version-old");
+        click(&mut cx, "product-measurement-trigger");
+        cx.simulate_keystrokes("down enter");
+        cx.run_until_parked();
         assert!(cx.debug_bounds(harman).is_none());
         assert!(cx.debug_bounds(frequency).is_some());
-        click(&mut cx, "hp-version-new");
+        click(&mut cx, "product-measurement-trigger");
+        cx.simulate_keystrokes("up enter");
+        cx.run_until_parked();
         assert!(cx.debug_bounds(harman).is_some());
         click(&mut cx, harman);
         click(&mut cx, pin);
@@ -2749,18 +2942,25 @@ mod tests {
                 ],
                 "layout":{"xaxis":{"type":"log","range":[20.0_f64.log10(),20000.0_f64.log10()]}}
             });
-            app.headphones.plot = Plot::Interactive(crate::api::parse_plot(&figure).unwrap());
+            app.headphones.plot =
+                Plot::Interactive(Box::new(crate::api::parse_plot(&figure).unwrap()));
             app
         });
         cx.simulate_window_resize(window.into(), size(px(1200.0), px(900.0)));
         let mut cx = VisualTestContext::from_window(window.into(), cx);
         cx.run_until_parked();
+        let at = cx.debug_bounds("product-eq").unwrap().center();
+        cx.simulate_click(at, Modifiers::default());
+        cx.run_until_parked();
         let at = cx
-            .debug_bounds("generate-headphone-eq")
+            .debug_bounds("generate-product-eq")
             .expect("generate EQ button")
             .center();
         cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::default());
         cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+        let confirm = cx.debug_bounds("confirm-generate-eq").unwrap().center();
+        cx.simulate_click(confirm, Modifiers::default());
         cx.run_until_parked();
         // Generation runs on the background executor; by the time the
         // test parks it has stored a preset and opened it.
@@ -2802,7 +3002,8 @@ mod tests {
                 ],
                 "layout":{"xaxis":{"type":"log","range":[20.0_f64.log10(),20000.0_f64.log10()]}}
             });
-            app.headphones.plot = Plot::Interactive(crate::api::parse_plot(&figure).unwrap());
+            app.headphones.plot =
+                Plot::Interactive(Box::new(crate::api::parse_plot(&figure).unwrap()));
             app
         });
         cx.simulate_window_resize(window.into(), size(px(390.0), px(844.0)));
@@ -2989,11 +3190,7 @@ mod tests {
         assert!(cx.debug_bounds("headphone-trace-0").is_some());
         click(&mut cx, "headphone-display");
         click(&mut cx, "headphone-legend-trigger");
-        for _ in 0..4 {
-            cx.simulate_keystrokes("down");
-            cx.run_until_parked();
-        }
-        cx.simulate_keystrokes("enter");
+        cx.simulate_keystrokes("down enter");
         cx.run_until_parked();
         assert!(cx.debug_bounds("headphone-trace-0").is_none());
         assert_eq!(range(&mut cx), inspected_range);
@@ -3050,11 +3247,7 @@ mod tests {
         let panel = cx.debug_bounds("headphone-display-panel").unwrap();
         assert!(panel.bottom() <= px(360.0), "{panel:?}");
         click(&mut cx, "headphone-legend-trigger");
-        for _ in 0..4 {
-            cx.simulate_keystrokes("down");
-            cx.run_until_parked();
-        }
-        cx.simulate_keystrokes("enter");
+        cx.simulate_keystrokes("down enter");
         cx.run_until_parked();
         assert!(cx.debug_bounds("headphone-trace-0").is_none());
         let save = cx.debug_bounds("save-family-display").unwrap();
@@ -3097,7 +3290,10 @@ mod tests {
                 serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
             for (sort, expected) in Sort::ALL.into_iter().zip(&expected) {
                 let search = HeadphoneSearch {
-                    sort,
+                    filters: super::HeadphoneFilters {
+                        sort,
+                        ..Default::default()
+                    },
                     ..HeadphoneSearch::default()
                 };
                 assert_eq!(

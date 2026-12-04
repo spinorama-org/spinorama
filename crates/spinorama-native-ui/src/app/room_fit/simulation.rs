@@ -1,0 +1,457 @@
+use super::*;
+use crate::app::response_preview::trace;
+use crate::room_fit::bass::{BassResponse, GRID, Scene, frequencies};
+use crate::types::GenericTrace;
+use gpui::{PathBuilder, Task, canvas, point, rgb};
+use gpui_ui_kit::Slider;
+use std::rc::Rc;
+
+pub(super) struct BassUi {
+    source: [f64; 3],
+    seat: [f64; 3],
+    frequency: f64,
+    dual: bool,
+    preview: Option<(Scene, Rc<BassResponse>)>,
+    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+    solver: Option<(Scene, Result<Rc<BassResponse>, String>)>,
+    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+    pending: Option<Scene>,
+    speaker: Option<MeasurementRef>,
+    curve: Result<GenericTrace, String>,
+    load: Option<Task<()>>,
+}
+
+impl Default for BassUi {
+    fn default() -> Self {
+        Self {
+            source: [0.2, 0.12, 0.1],
+            seat: [0.5, 0.62, 0.45],
+            frequency: 50.,
+            dual: false,
+            preview: None,
+            #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+            solver: None,
+            #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+            pending: None,
+            speaker: None,
+            curve: Err(String::new()),
+            load: None,
+        }
+    }
+}
+
+fn color(db: f64) -> gpui::Rgba {
+    let t = ((db + 18.) / 36.).clamp(0., 1.);
+    let (start, end, t) = if t < 0.5 {
+        ([39., 85., 173.], [222., 231., 232.], t * 2.)
+    } else {
+        ([222., 231., 232.], [202., 73., 36.], (t - 0.5) * 2.)
+    };
+    let [r, g, b] = std::array::from_fn(|i| (start[i] + (end[i] - start[i]) * t) as u32);
+    rgb((r << 16) | (g << 8) | b)
+}
+
+fn room_view(scene: Scene, result: Rc<BassResponse>, edge: gpui::Rgba) -> Stateful<Div> {
+    div()
+        .id("bass-room-view")
+        .debug_selector(|| "bass-room-view".into())
+        .w_full()
+        .max_w(px(820.))
+        .h(px(240.))
+        .flex_none()
+        .child(
+            canvas(
+                |_, _, _| (),
+                move |bounds, _, window, _| {
+                    let w = f32::from(bounds.size.width) as f64;
+                    let h = f32::from(bounds.size.height) as f64;
+                    let [x, y, z] = scene.dims;
+                    let extent_x = x + 0.62 * y;
+                    let extent_y = z + 0.4 * y;
+                    let scale = ((w - 20.) / extent_x).min((h - 16.) / extent_y).max(0.);
+                    let project = |p: [f64; 3]| {
+                        point(
+                            bounds.origin.x
+                                + px(((w - extent_x * scale) / 2. + scale * (p[0] + 0.62 * p[1]))
+                                    as f32),
+                            bounds.origin.y
+                                + px(((h + extent_y * scale) / 2. - scale * (p[2] + 0.4 * p[1]))
+                                    as f32),
+                        )
+                    };
+                    let paint = |window: &mut gpui::Window,
+                                 p: &[[f64; 3]],
+                                 fill: bool,
+                                 ink: gpui::Rgba| {
+                        let mut path = if fill {
+                            PathBuilder::fill()
+                        } else {
+                            PathBuilder::stroke(px(1.))
+                        };
+                        path.add_polygon(&p.iter().map(|p| project(*p)).collect::<Vec<_>>(), fill);
+                        if let Ok(path) = path.build() {
+                            window.paint_path(path, ink);
+                        }
+                    };
+                    for height in [0., z] {
+                        paint(
+                            window,
+                            &[
+                                [0., 0., height],
+                                [x, 0., height],
+                                [x, y, height],
+                                [0., y, height],
+                                [0., 0., height],
+                            ],
+                            false,
+                            edge,
+                        );
+                    }
+                    for xx in [0., x] {
+                        for yy in [0., y] {
+                            paint(window, &[[xx, yy, 0.], [xx, yy, z]], false, edge);
+                        }
+                    }
+                    let level = scene.seat[2];
+                    for j in 0..GRID {
+                        for i in 0..GRID {
+                            let cell = |a: usize, b: usize| {
+                                [
+                                    x * a as f64 / GRID as f64,
+                                    y * b as f64 / GRID as f64,
+                                    level,
+                                ]
+                            };
+                            paint(
+                                window,
+                                &[
+                                    cell(i, j),
+                                    cell(i + 1, j),
+                                    cell(i + 1, j + 1),
+                                    cell(i, j + 1),
+                                ],
+                                true,
+                                color(result.field[j * GRID + i]),
+                            );
+                        }
+                    }
+                    for (p, ink) in scene
+                        .sources()
+                        .into_iter()
+                        .map(|p| (p, rgb(0x933aa1)))
+                        .chain([(scene.seat, rgb(0x08754f))])
+                    {
+                        paint(window, &[[p[0], p[1], 0.], p], false, ink);
+                        let center = project(p);
+                        let mut dot = PathBuilder::fill();
+                        dot.add_polygon(
+                            &(0..12)
+                                .map(|i| {
+                                    let a = i as f32 * std::f32::consts::TAU / 12.;
+                                    point(center.x + px(5. * a.cos()), center.y + px(5. * a.sin()))
+                                })
+                                .collect::<Vec<_>>(),
+                            true,
+                        );
+                        if let Ok(path) = dot.build() {
+                            window.paint_path(path, ink);
+                        }
+                    }
+                },
+            )
+            .size_full(),
+        )
+}
+
+fn level_curve(curve: &GenericTrace, gains: &[f64]) -> (Vec<f64>, Vec<f64>, Vec<f64>) {
+    let mut freq = Vec::new();
+    let mut measured = Vec::new();
+    let mut predicted = Vec::new();
+    for (f, gain) in frequencies().into_iter().zip(gains) {
+        let Some(spl) =
+            crate::data_export::sample_log(&curve.x, &curve.y, f).filter(|v| v.is_finite())
+        else {
+            continue;
+        };
+        freq.push(f);
+        measured.push(spl);
+        predicted.push(spl + gain);
+    }
+    (freq, measured, predicted)
+}
+
+impl BassUi {
+    pub(super) fn place_listener(&mut self, room: RoomInput) {
+        let dims = [room.width_m, room.length_m, room.height_m];
+        let delta: [f64; 3] = std::array::from_fn(|i| (self.seat[i] - self.source[i]) * dims[i]);
+        let length = delta.iter().map(|x| x * x).sum::<f64>().sqrt();
+        if length > 0. {
+            self.seat = std::array::from_fn(|i| {
+                (self.source[i] + delta[i] * room.distance_m / (length * dims[i])).clamp(0.02, 0.98)
+            });
+        }
+    }
+    pub(super) fn distance(&self, room: RoomInput) -> f64 {
+        [room.width_m, room.length_m, room.height_m]
+            .iter()
+            .enumerate()
+            .map(|(i, dim)| ((self.source[i] - self.seat[i]) * dim).powi(2))
+            .sum::<f64>()
+            .sqrt()
+    }
+}
+impl SpinoramaApp {
+    fn load_room_speaker(&mut self, cx: &mut Context<Self>) {
+        let reference = self.room_fit_ui.speaker.clone();
+        if self.room_fit_ui.bass.speaker == reference {
+            return;
+        }
+        self.room_fit_ui.bass.speaker = reference.clone();
+        self.room_fit_ui.bass.load = None;
+        self.room_fit_ui.bass.curve = Err("Loading speaker response…".into());
+        if let Some(m) = reference {
+            let task = self.load_reference_curves(m.clone(), cx);
+            self.room_fit_ui.bass.load = Some(cx.spawn(async move |app, cx| {
+                let curve = task.await.and_then(|curves| {
+                    curves
+                        .into_iter()
+                        .find(|t| t.name == "On Axis")
+                        .ok_or_else(|| "On-axis measurement unavailable".to_owned())
+                });
+                let _ = app.update(cx, |app, cx| {
+                    if app.room_fit_ui.bass.speaker.as_ref() == Some(&m) {
+                        app.room_fit_ui.bass.curve = curve;
+                        cx.notify();
+                    }
+                });
+            }));
+        }
+    }
+
+    pub(super) fn render_bass_simulation(
+        &mut self,
+        room: RoomInput,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        self.load_room_speaker(cx);
+        let slider_width = ((self.content_width - 60.) / 2.).clamp(105., 248.);
+        let ui = &mut self.room_fit_ui.bass;
+        let dims = [room.width_m, room.length_m, room.height_m];
+        let metres = |p: [f64; 3]| std::array::from_fn(|i| p[i] * dims[i]);
+        let scene = Scene {
+            dims,
+            source: metres(ui.source),
+            seat: metres(ui.seat),
+            hz: ui.frequency,
+            dual: ui.dual,
+            rt60: room.rt60_s,
+        };
+        let preview = match &ui.preview {
+            Some((old, response)) if *old == scene => response.clone(),
+            _ => {
+                let value = Rc::new(scene.preview());
+                ui.preview = Some((scene, value.clone()));
+                value
+            }
+        };
+        let engine = "Third-order image sources";
+        #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+        let (result, engine, solver) = {
+            let mut engine = engine;
+            let mut result = preview;
+            let mut solver = div();
+            if let Some((key, done)) = &ui.solver
+                && *key == scene
+            {
+                match done {
+                    Ok(r) => {
+                        result = r.clone();
+                        engine = "Sonium fast-hybrid";
+                    }
+                    Err(e) => solver = solver.child(format!("Sonium unavailable · {e}. Set SPINORAMA_SONIUM_PYTHON to a Python environment with sonium-py installed.")),
+                }
+            }
+            let running = ui.pending.is_some();
+            solver = solver.debug_selector(|| "run-sonium".into()).child(
+                Button::new(
+                    "room-sonium",
+                    if running { "Solving…" } else { "Run Sonium" },
+                )
+                .disabled(running)
+                .on_click_event(cx.listener(move |app, _, _, cx| {
+                    if app.room_fit_ui.bass.pending.is_some() {
+                        return;
+                    }
+                    app.room_fit_ui.bass.pending = Some(scene);
+                    let python = std::env::var_os("SPINORAMA_SONIUM_PYTHON")
+                        .unwrap_or_else(|| "python3".into());
+                    let task = cx
+                        .background_executor()
+                        .spawn(async move { scene.sonium(python) });
+                    cx.spawn(async move |app, cx| {
+                        let answer = task.await;
+                        let _ = app.update(cx, |app, cx| {
+                            app.room_fit_ui.bass.pending = None;
+                            app.room_fit_ui.bass.solver = Some((scene, answer.map(Rc::new)));
+                            cx.notify();
+                        });
+                    })
+                    .detach();
+                    cx.notify();
+                })),
+            );
+            (result, engine, solver)
+        };
+        #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+        let (result, solver) = (preview, div());
+        let mut controls = div().flex().flex_wrap().gap_3();
+        for (is_seat, position, title) in
+            [(false, ui.source, "Subwoofer"), (true, ui.seat, "Listener")]
+        {
+            let mut group = div().min_w(px(140.)).max_w(px(270.)).flex_1().child(title);
+            for (i, label) in ["Across", "Depth", "Height"].into_iter().enumerate() {
+                group = group
+                    .child(
+                        div()
+                            .text_xs()
+                            .child(format!("{label}  {:.2} m", position[i] * dims[i])),
+                    )
+                    .child(
+                        Slider::new(format!("bass-{title}-{i}"))
+                            .aria_label(format!("{title} {label}"))
+                            .width(slider_width)
+                            .range(0.02, 0.98)
+                            .step(0.01)
+                            .value(position[i] as f32)
+                            .on_change_ref(cx.listener(move |app, value: &f32, _, cx| {
+                                let ui = &mut app.room_fit_ui.bass;
+                                if is_seat {
+                                    ui.seat[i] = *value as f64
+                                } else {
+                                    ui.source[i] = *value as f64
+                                }
+                                cx.notify();
+                            })),
+                    );
+            }
+            controls = controls.child(group);
+        }
+        let mut plot = vec![trace(
+            "Seat response",
+            frequencies(),
+            result.seat_db.clone(),
+            (45, 130, 180),
+        )];
+        let mut axis = "Gain re 1 m free field (dB)";
+        let mut info = String::new();
+        if let Some(speaker) = &ui.speaker {
+            match &ui.curve {
+                Ok(curve) => {
+                    let (x, m, p) = level_curve(curve, &result.seat_db);
+                    if x.len() >= 2 {
+                        plot = vec![
+                            trace("Measured on axis", x.clone(), m, (45, 130, 180)),
+                            trace("Predicted at seat", x, p, (215, 117, 46)),
+                        ];
+                        axis = "Relative SPL (dB)";
+                    } else {
+                        info = "No measured bass samples between 20 and 200 Hz.".into();
+                    }
+                }
+                Err(error) => info = format!("{} · {error}", speaker.speaker),
+            }
+        }
+        div()
+            .when(plot.len() == 2, |view| {
+                view.debug_selector(|| "room-speaker-response".into())
+            })
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(div().text_lg().child("Subwoofer placement"))
+            .child(format!(
+                "Ear-height slice · {:.0} Hz · {:.2} m above floor",
+                scene.hz, scene.seat[2]
+            ))
+            .child(room_view(scene, result, cx.theme().text_secondary))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .children([(-18., "−18 dB"), (0., "0 dB"), (18., "+18 dB")].map(
+                        |(value, label)| {
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .child(div().w(px(14.)).h(px(10.)).bg(color(value)))
+                                .child(label)
+                        },
+                    ))
+                    .child(div().text_color(rgb(0x933aa1)).child("● Subwoofer"))
+                    .child(div().text_color(rgb(0x08754f)).child("● Listener")),
+            )
+            .child(
+                Slider::new("bass-frequency")
+                    .aria_label("Map frequency (Hz)")
+                    .width((self.content_width - 50.).clamp(120., 510.))
+                    .range(20., 200.)
+                    .logarithmic(true)
+                    .step(1.)
+                    .value(scene.hz as f32)
+                    .on_change_ref(cx.listener(|app, hz: &f32, _, cx| {
+                        app.room_fit_ui.bass.frequency = *hz as f64;
+                        cx.notify();
+                    })),
+            )
+            .child(controls)
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(
+                        Button::new("bass-dual", "Mirrored second sub")
+                            .variant(if scene.dual {
+                                ButtonVariant::Primary
+                            } else {
+                                ButtonVariant::Secondary
+                            })
+                            .selected(scene.dual)
+                            .on_click_event(cx.listener(|app, _, _, cx| {
+                                app.room_fit_ui.bass.dual = !app.room_fit_ui.bass.dual;
+                                cx.notify();
+                            })),
+                    )
+                    .child(solver),
+            )
+            .child(
+                div()
+                    .when(engine == "Sonium fast-hybrid", |el| {
+                        el.debug_selector(|| "sonium-complete".into())
+                    })
+                    .child(format!(
+                        "{engine} · omni sources, equal drive · gain relative to one source at 1 m"
+                    )),
+            )
+            .when(!info.is_empty(), |el| el.child(info))
+            .child(self.response_preview(plot, axis, cx))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn predicted_response_keeps_narrow_room_nulls_between_measured_bins() {
+        let speaker = trace("On Axis", vec![30., 150.], vec![-2., -2.], (0, 0, 0));
+        let mut gains = vec![0.; frequencies().len()];
+        gains[40] = -19.;
+        let (freq, measured, predicted) = level_curve(&speaker, &gains);
+        assert!(freq.iter().all(|f| (30.0..=150.).contains(f)));
+        let null = freq.iter().position(|f| *f == frequencies()[40]).unwrap();
+        assert_eq!((measured[null], predicted[null]), (-2., -21.));
+    }
+}

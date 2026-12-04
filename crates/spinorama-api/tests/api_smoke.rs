@@ -42,6 +42,12 @@ fn fixture() -> PathBuf {
         eacpub.join("CEA2034.json"),
     )
     .expect("public EAC figure");
+    for (version, source) in [("eac_eq", &blocked), ("eacpub_eq", &eacpub)] {
+        let equalized = source.with_file_name(version);
+        std::fs::create_dir_all(&equalized).expect("EQ data folder");
+        std::fs::copy(source.join("CEA2034.json"), equalized.join("CEA2034.json"))
+            .expect("EQ figure");
+    }
     let eac_traces = blocked.join("traces");
     std::fs::create_dir_all(&eac_traces).expect("restricted traces");
     std::fs::write(eac_traces.join("CEA2034.json"), bundle_json()).expect("restricted bundle");
@@ -257,6 +263,10 @@ fn api_smoke() {
         "EAC origin alone must stay public: {body}"
     );
     let metadata: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let (status, bulk) = request("/v1/catalog/speakers");
+    assert_eq!(status, 200);
+    let catalog: serde_json::Value = serde_json::from_str(&bulk).unwrap();
+    assert_eq!(catalog["Test Speaker"], metadata);
     assert_eq!(metadata["measurements"]["asr"]["created_at"], "2024-03-01");
     assert_eq!(metadata["measurements"]["asr"]["updated_at"], "2024-03-01");
     assert_eq!(
@@ -286,6 +296,15 @@ fn api_smoke() {
             .starts_with("sha256:")
     );
     assert_eq!(figure["data"][0]["y"], serde_json::json!([80.0, 85.0]));
+
+    for version in ["eacpub", "eacpub_eq"] {
+        let path = format!("/v1/speaker/Test%20Speaker/version/{version}/measurements/CEA2034");
+        let (status, body) = request(&path);
+        let public: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(status, 200);
+        assert_eq!(public["metadata"]["origin"], "ErinsAudioCorner");
+        assert_eq!(public["data"][0]["y"], serde_json::json!([80.0, 85.0]));
+    }
 
     let frequency_response = "/v1/headphone/Test%20Headphone/frequency_response";
     assert_eq!(
@@ -349,12 +368,20 @@ fn api_smoke() {
     assert_eq!(request("/v1/pack/key").0, 404);
     assert_eq!(request("/demo/v1/speakers").0, 404);
 
-    let (_, headers, body) =
-        request_raw("/v1/speaker/Test%20Speaker/version/eac/measurements/CEA2034");
-    assert!(headers.contains("Cache-Control: no-store"));
-    let denied: serde_json::Value = serde_json::from_slice(&body).unwrap();
-    assert!(denied.get("data").is_none());
-    assert!(denied.get("error").is_some());
+    for version in ["eac", "eac_eq"] {
+        let path = format!("/v1/speaker/Test%20Speaker/version/{version}/measurements/CEA2034");
+        let (_, headers, body) = request_raw(&path);
+        assert!(headers.contains("Cache-Control: no-store"));
+        let denied: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert!(denied.get("data").is_none());
+        assert!(denied.get("error").is_some());
+        let (status, headers, body) =
+            request_app(&path.replacen("/v1/", "/v1/app/", 1), Some(APP_TOKEN));
+        let unlocked: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(status, 200);
+        assert!(headers.contains("Cache-Control: private, no-store"));
+        assert_eq!(unlocked["data"][0]["y"], serde_json::json!([80.0, 85.0]));
+    }
 
     // Native-app routes: restricted measurements behind the bearer token.
     let app_meta = "/v1/app/speaker/Test%20Speaker/metadata";
@@ -371,14 +398,6 @@ fn api_smoke() {
         headers.contains("Cache-Control: private, no-store"),
         "{headers}"
     );
-    let (status, _, body) = request_app(
-        "/v1/app/speaker/Test%20Speaker/version/eac/measurements/CEA2034",
-        Some(APP_TOKEN),
-    );
-    assert_eq!(status, 200);
-    let restricted: serde_json::Value = serde_json::from_slice(&body).unwrap();
-    assert_eq!(restricted["data"][0]["y"], serde_json::json!([80.0, 85.0]));
-
     // Restricted pictures: colour requests are forced to the exact
     // monochrome render; public pictures still honour `colorful`.
     let graph = "/graph-render/graph.webp?measurement=CEA2034&w=900&speaker=Test%20Speaker";

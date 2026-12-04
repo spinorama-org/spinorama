@@ -112,7 +112,9 @@ pub(crate) struct PictureOptions {
     pub(crate) display: GraphDisplayOptions,
     pub(crate) dark: bool,
     pub(crate) wide: bool,
+    pub(crate) fit_cell: bool,
     pub(crate) static_images: [Option<bool>; 2],
+    pub(crate) public_figures: [bool; 2],
     pub(crate) presentation: Presentation,
 }
 
@@ -167,6 +169,7 @@ pub(crate) fn supports_overlay(graph: &str) -> bool {
         graph,
         "CEA2034"
             | "CEA2034 Normalized"
+            | "Group Delay"
             | "On Axis"
             | "Estimated In-Room Response"
             | "Estimated In-Room Response Normalized"
@@ -180,6 +183,17 @@ pub(crate) fn supports_overlay(graph: &str) -> bool {
             | "Horizontal Directivity"
             | "Vertical Directivity"
     )
+}
+
+pub(crate) fn supports_shared_axes(graph: &str) -> bool {
+    supports_overlay(graph)
+        || matches!(
+            graph,
+            "SPL Horizontal Contour"
+                | "SPL Horizontal Contour Normalized"
+                | "SPL Vertical Contour"
+                | "SPL Vertical Contour Normalized"
+        )
 }
 
 fn asset_speaker(speaker: &str) -> String {
@@ -279,7 +293,7 @@ impl Request {
         )
     }
 
-    async fn load_overlay(
+    pub(crate) async fn load_overlay(
         &self,
         assets: &PublicAssets,
         pictures: PictureOptions,
@@ -304,10 +318,26 @@ impl Request {
                 }
             }
         }
+        if !pictures.display.trend && !pictures.display.zones && !pictures.display.annotations {
+            let legacy = PictureOptions {
+                display: GraphDisplayOptions {
+                    trend: true,
+                    zones: true,
+                    annotations: true,
+                    ..legacy.display
+                },
+                ..legacy
+            };
+            for width in [width, other_width] {
+                if let Ok(image) = saved.picture(image_url(width, legacy)).await {
+                    return Some(image);
+                }
+            }
+        }
         None
     }
 
-    async fn load_shared_axes(
+    pub(crate) async fn load_shared_axes(
         &self,
         assets: &PublicAssets,
         pictures: PictureOptions,
@@ -328,9 +358,9 @@ impl Request {
     ) -> Result<Comparison, String> {
         let [a, b] = &self.measurements;
         if supports_overlay(self.graph) {
-            if assets.online && a.supports_interactive() && b.supports_interactive() {
-                let left = load_plot(a, self.graph);
-                let right = load_plot(b, self.graph);
+            if assets.online {
+                let left = load_plot(a, self.graph, pictures.public_figures[0]);
+                let right = load_plot(b, self.graph, pictures.public_figures[1]);
                 #[cfg(not(target_family = "wasm"))]
                 let (left, right) = tokio::join!(left, right);
                 #[cfg(target_family = "wasm")]
@@ -346,9 +376,11 @@ impl Request {
             {
                 return Ok(Comparison::Overlay(image));
             }
-            if let Some(images) = self.load_shared_axes(assets, pictures).await {
-                return Ok(Comparison::Pair(PairedPictures::SharedAxes(images)));
-            }
+        }
+        if supports_shared_axes(self.graph)
+            && let Some(images) = self.load_shared_axes(assets, pictures).await
+        {
+            return Ok(Comparison::Pair(PairedPictures::SharedAxes(images)));
         }
         let left = load_picture(assets, a, self.graph, pictures, pictures.static_images[0]);
         let right = load_picture(assets, b, self.graph, pictures, pictures.static_images[1]);
@@ -412,11 +444,19 @@ fn picture_url(
         ("splrange", &span),
     ]);
     if let Some(position) = options.visible_legend()
-        && position != crate::types::LegendPosition::Bottom
+        && !matches!(
+            position,
+            crate::types::LegendPosition::Auto | crate::types::LegendPosition::Bottom
+        )
     {
         fields.push(("legend_position", position.query_value()));
     }
-    if options.legend && options.legend_labels != LegendLabels::Published {
+    if options.legend
+        && !matches!(
+            options.legend_labels,
+            LegendLabels::Auto | LegendLabels::Published
+        )
+    {
         fields.push(("legend_label", options.legend_labels.query_value()));
     }
     if style.dark {
@@ -443,7 +483,7 @@ fn picture_url(
     query(path, &fields)
 }
 
-async fn load_picture(
+pub(crate) async fn load_picture(
     assets: &PublicAssets,
     measurement: &MeasurementRef,
     graph: &str,
@@ -456,7 +496,8 @@ async fn load_picture(
         contour_bands: false,
         ..style.display
     };
-    if style.dark
+    if style.fit_cell
+        || style.dark
         || options != GraphDisplayOptions::default()
         || graph.ends_with(" 3D")
         || published == Some(false)
@@ -483,7 +524,7 @@ async fn load_picture(
     }
 }
 
-fn single_url(
+pub(crate) fn single_url(
     measurement: &MeasurementRef,
     graph: &str,
     width: &str,
@@ -507,14 +548,31 @@ fn bit(value: bool) -> &'static str {
 }
 
 pub(crate) fn image_url(measurement: &MeasurementRef, graph: &str) -> String {
+    figure_url(measurement, graph, "webp")
+}
+
+pub(crate) fn figure_url(measurement: &MeasurementRef, graph: &str, extension: &str) -> String {
     use urlencoding::encode;
     format!(
-        "{SITE}speakers/{}/{}/{}/{}.webp",
+        "{SITE}speakers/{}/{}/{}/{}.{extension}",
         encode(&asset_speaker(&measurement.speaker)),
         encode(measurement.image_origin()),
         encode(&measurement.version),
         encode(graph)
     )
+}
+
+pub(crate) fn detail_image_url(measurement: &MeasurementRef, graph: &str) -> String {
+    let speaker = asset_speaker(&measurement.speaker);
+    let model = urlencoding::encode(&speaker);
+    if matches!(graph, "spider" | "eq_compare") {
+        format!("{SITE}speakers/{model}/{graph}.webp")
+    } else if graph.starts_with("filters_") {
+        let origin = urlencoding::encode(measurement.image_origin());
+        format!("{SITE}speakers/{model}/{origin}/{graph}.webp")
+    } else {
+        image_url(measurement, graph)
+    }
 }
 
 pub(crate) fn eq_overview_url(speaker: &str) -> String {
@@ -525,10 +583,19 @@ pub(crate) fn eq_overview_url(speaker: &str) -> String {
     )
 }
 
-async fn load_plot(measurement: &MeasurementRef, graph: &str) -> Result<PlotData, String> {
-    let payload =
-        crate::api::fetch_measurement_plot_data(&measurement.speaker, &measurement.version, graph)
-            .await?;
+async fn load_plot(
+    measurement: &MeasurementRef,
+    graph: &str,
+    public: bool,
+) -> Result<PlotData, String> {
+    let payload = crate::api::SpeakerPlots {
+        speaker: &measurement.speaker,
+        version: &measurement.version,
+        online: true,
+        public_source: public.then_some(measurement),
+    }
+    .measurement(graph)
+    .await?;
     parse_plot(&payload)
 }
 
@@ -632,61 +699,83 @@ pub(crate) struct DifferenceChart {
     sources: Vec<[usize; 2]>,
 }
 
+pub(crate) fn align_frequency_axes(
+    a: &mut PlotData,
+    b: &mut PlotData,
+    def: &GraphDef,
+    options: &GraphDisplayOptions,
+) {
+    if is_cea(def.measurement) {
+        for plot in [&mut *a, &mut *b] {
+            if plot.layout.y_axis2.is_none() && has_secondary_curves(plot) {
+                plot.layout.y_axis2 = Some(AxisLayout {
+                    title: "DI (dB)".into(),
+                    ..AxisLayout::default()
+                });
+            }
+        }
+    }
+    let auto_range = GraphDisplayOptions {
+        spl_range: SplRangeOption::Auto,
+        ..*options
+    };
+    let left = frequency_domains(a, def, &auto_range);
+    let right = frequency_domains(b, def, &auto_range);
+    let (low, high) = covering_range(left.x, right.x);
+    a.layout.x_axis.log = left.log_x;
+    a.layout.x_axis.range = Some(if left.log_x {
+        (low.log10(), high.log10())
+    } else {
+        (low, high)
+    });
+    a.layout.y_axis.range = Some(covering_range(left.y, right.y));
+    if a.layout.y_axis.title.is_empty() {
+        a.layout.y_axis.title = b.layout.y_axis.title.clone();
+    }
+    if a.layout.y_axis2.is_none() {
+        a.layout.y_axis2.clone_from(&b.layout.y_axis2);
+    }
+    if let Some(secondary) = a.layout.y_axis2.as_mut() {
+        secondary.range = match (left.secondary, right.secondary) {
+            (Some(left), Some(right)) => Some(covering_range(left, right)),
+            (left, right) => left.or(right),
+        };
+    }
+    b.layout.x_axis.clone_from(&a.layout.x_axis);
+    b.layout.y_axis.clone_from(&a.layout.y_axis);
+    b.layout.y_axis2.clone_from(&a.layout.y_axis2);
+}
+
 impl ComparisonChart {
     pub(crate) fn new(
         plots: &[PlotData; 2],
         def: &GraphDef,
         options: &GraphDisplayOptions,
     ) -> Self {
+        Self::with_layers(plots, def, [*options; 2])
+    }
+
+    pub(crate) fn with_layers(
+        plots: &[PlotData; 2],
+        def: &GraphDef,
+        layers: [GraphDisplayOptions; 2],
+    ) -> Self {
         let phase = crate::types::trace::PhaseControls::for_plots(plots);
-        let options = &GraphDisplayOptions {
+        let layers = layers.map(|options| GraphDisplayOptions {
             phase_wrap: !phase.wrap || options.phase_wrap,
             phase_remove_delay: !phase.remove_delay || options.phase_remove_delay,
             group_delay: phase.group_delay && options.group_delay,
-            ..*options
-        };
+            ..options
+        });
+        let options = &layers[0];
         let difference_palette =
             (!options.group_delay && difference_axes(plots, def)).then_some(options.palette);
-        let [mut a, mut b] = plots
-            .each_ref()
-            .map(|plot| apply_display_options(plot, options));
-        if is_cea(def.measurement) {
-            for plot in [&mut a, &mut b] {
-                // Compact CEA payloads can retain DI traces without their layout.
-                if plot.layout.y_axis2.is_none() && has_secondary_curves(plot) {
-                    plot.layout.y_axis2 = Some(AxisLayout {
-                        title: "DI (dB)".into(),
-                        ..AxisLayout::default()
-                    });
-                }
-            }
-        }
-        let auto_range = GraphDisplayOptions {
-            spl_range: SplRangeOption::Auto,
-            ..*options
-        };
-        let left = frequency_domains(&a, def, &auto_range);
-        let right = frequency_domains(&b, def, &auto_range);
-        let (low, high) = covering_range(left.x, right.x);
-        a.layout.x_axis.log = left.log_x;
-        a.layout.x_axis.range = Some(if left.log_x {
-            (low.log10(), high.log10())
-        } else {
-            (low, high)
-        });
-        a.layout.y_axis.range = Some(covering_range(left.y, right.y));
-        if a.layout.y_axis.title.is_empty() {
-            a.layout.y_axis.title = b.layout.y_axis.title.clone();
-        }
-        if a.layout.y_axis2.is_none() {
-            a.layout.y_axis2 = b.layout.y_axis2.take();
-        }
-        if let Some(secondary) = a.layout.y_axis2.as_mut() {
-            secondary.range = match (left.secondary, right.secondary) {
-                (Some(left), Some(right)) => Some(covering_range(left, right)),
-                (left, right) => left.or(right),
-            };
-        }
+        let [a, b] = plots;
+        let [mut a, mut b] = [
+            apply_display_options(a, &layers[0]),
+            apply_display_options(b, &layers[1]),
+        ];
+        align_frequency_axes(&mut a, &mut b, def, options);
         for (index, (plot, label, dash)) in [(&mut a, "A", "solid"), (&mut b, "B", "dash")]
             .into_iter()
             .enumerate()
@@ -703,6 +792,7 @@ impl ComparisonChart {
         let first_side_traces = a.traces.len();
         let first_side_annotations = a.layout.annotations.len();
         a.layout.annotations.extend(b.layout.annotations);
+        a.layout.fit_annotations = true;
         a.traces.extend(b.traces);
         Self {
             overlay: a,

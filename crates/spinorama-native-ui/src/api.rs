@@ -83,6 +83,12 @@ impl Runtime {
     }
 }
 
+impl Default for Runtime {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 async fn get(url: &str) -> Result<Value, String> {
     get_inner(url, None).await
 }
@@ -102,10 +108,9 @@ fn app_token() -> Option<&'static str> {
         static TOKEN: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
         TOKEN
             .get_or_init(|| {
-                if let Ok(token) = std::env::var("SPINORAMA_APP_TOKEN")
-                    && !token.trim().is_empty()
-                {
-                    return Some(token.trim().to_owned());
+                if let Ok(token) = std::env::var("SPINORAMA_APP_TOKEN") {
+                    let token = token.trim();
+                    return (!token.is_empty()).then(|| token.to_owned());
                 }
                 keyring::Entry::new("spinorama", "app-token")
                     .and_then(|entry| entry.get_password())
@@ -120,10 +125,10 @@ fn app_token() -> Option<&'static str> {
 /// provisioned, retry on the authenticated `/v1/app` mirror (the
 /// public API hides `public_api = false` measurements entirely).
 async fn get_path(path: &str) -> Result<Value, String> {
-    match get(&api_url(path)).await {
+    match get(&api_url(path)?).await {
         Ok(value) => Ok(value),
         Err(public_error) => match app_token() {
-            Some(token) => get_inner(&api_url(&format!("app/{path}")), Some(token))
+            Some(token) => get_inner(&api_url(&format!("app/{path}"))?, Some(token))
                 .await
                 .map_err(|_| public_error),
             None => Err(public_error),
@@ -132,14 +137,14 @@ async fn get_path(path: &str) -> Result<Value, String> {
 }
 
 async fn get_inner(url: &str, token: Option<&str>) -> Result<Value, String> {
-    let request = crate::public_http::client().get(url);
+    let request = crate::public_http::get(url);
     let request = match token {
         Some(token) => request.bearer_auth(token),
         None => request,
     };
     #[cfg(not(target_family = "wasm"))]
     let request = request.timeout(std::time::Duration::from_secs(15));
-    request
+    let value: Value = request
         .send()
         .await
         .map_err(|e| e.to_string())?
@@ -147,7 +152,12 @@ async fn get_inner(url: &str, token: Option<&str>) -> Result<Value, String> {
         .map_err(|e| e.to_string())?
         .json()
         .await
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    // Legacy speaker endpoints can return HTTP 200 with an error instead of data.
+    match value.get("error").and_then(Value::as_str) {
+        Some(error) => Err(error.to_owned()),
+        None => Ok(value),
+    }
 }
 
 pub const API_BASE_URL: &str = "https://api.spinorama.org/v1";
@@ -160,40 +170,73 @@ struct DevEndpoints {
 }
 
 #[cfg(not(target_family = "wasm"))]
-static DEV_ENDPOINTS: std::sync::OnceLock<DevEndpoints> = std::sync::OnceLock::new();
+static DEV_ENDPOINTS: std::sync::OnceLock<Result<Option<DevEndpoints>, &'static str>> =
+    std::sync::OnceLock::new();
+
+#[cfg(not(target_family = "wasm"))]
+impl DevEndpoints {
+    fn parse(value: &str) -> Result<Self, &'static str> {
+        const INVALID: &str =
+            "expected an HTTP(S) API base URL without credentials, query or fragment";
+        let api = reqwest::Url::parse(value.trim()).map_err(|_| INVALID)?;
+        if !matches!(api.scheme(), "http" | "https")
+            || api.query().is_some()
+            || api.fragment().is_some()
+            || !api.username().is_empty()
+            || api.password().is_some()
+        {
+            return Err(INVALID);
+        }
+        let site = format!("{}/", api.origin().ascii_serialization());
+        Ok(Self { api, site })
+    }
+
+    fn configured() -> Result<Option<&'static Self>, &'static str> {
+        DEV_ENDPOINTS
+            .get_or_init(|| {
+                std::env::var(ENV_API_BASE_URL)
+                    .ok()
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|value| {
+                        !value.is_empty() && value.trim_end_matches('/') != API_BASE_URL
+                    })
+                    .map(Self::parse)
+                    .transpose()
+            })
+            .as_ref()
+            .map(Option::as_ref)
+            .map_err(|error| *error)
+    }
+}
 
 #[cfg(not(target_family = "wasm"))]
 pub(crate) fn set_dev_api_base(value: &str) -> Result<(), &'static str> {
-    const INVALID_URL: &str = "expected an HTTP(S) API base URL without a query or fragment";
-    let url = reqwest::Url::parse(value).map_err(|_| INVALID_URL)?;
-    if !matches!(url.scheme(), "http" | "https")
-        || url.query().is_some()
-        || url.fragment().is_some()
-    {
-        return Err(INVALID_URL);
-    }
-    let site = format!("{}/", url.origin().ascii_serialization());
     DEV_ENDPOINTS
-        .set(DevEndpoints { api: url, site })
+        .set(Ok(Some(DevEndpoints::parse(value)?)))
         .map_err(|_| "specified more than once")
 }
 
 pub(crate) fn dev_site() -> Option<&'static str> {
     #[cfg(not(target_family = "wasm"))]
-    return DEV_ENDPOINTS.get().map(|endpoints| endpoints.site.as_str());
+    return DevEndpoints::configured()
+        .ok()
+        .flatten()
+        .map(|e| e.site.as_str());
     #[cfg(target_family = "wasm")]
     None
 }
 
-fn api_url(path: &str) -> String {
+pub(crate) fn api_base() -> Result<&'static str, &'static str> {
     #[cfg(not(target_family = "wasm"))]
-    if let Some(endpoints) = DEV_ENDPOINTS.get() {
-        return format!("{}/{path}", endpoints.api.as_str().trim_end_matches('/'));
+    if let Some(endpoints) = DevEndpoints::configured()? {
+        return Ok(endpoints.api.as_str().trim_end_matches('/'));
     }
-    let base = std::env::var(ENV_API_BASE_URL).unwrap_or_default();
-    let base = base.trim().trim_end_matches('/');
-    let base = if base.is_empty() { API_BASE_URL } else { base };
-    format!("{base}/{path}")
+    Ok(API_BASE_URL)
+}
+
+fn api_url(path: &str) -> Result<String, &'static str> {
+    Ok(format!("{}/{path}", api_base()?))
 }
 
 pub async fn fetch_versions(speaker: &str) -> Result<Vec<String>, String> {
@@ -244,19 +287,67 @@ pub async fn fetch_measurement_plot_data(
 pub(crate) struct SpeakerPlots<'a> {
     pub(crate) speaker: &'a str,
     pub(crate) version: &'a str,
+    pub(crate) public_source: Option<&'a crate::catalog::MeasurementRef>,
     pub(crate) online: bool,
 }
 
 impl SpeakerPlots<'_> {
+    pub(crate) async fn names(self) -> Result<Vec<String>, String> {
+        let path = format!(
+            "speaker/{}/version/{}/measurements",
+            urlencoding::encode(self.speaker),
+            urlencoding::encode(self.version)
+        );
+        let inventory = get_path(&path).await.and_then(|value| {
+            serde_json::from_value::<Vec<String>>(value).map_err(|error| error.to_string())
+        });
+        if inventory.as_ref().is_ok_and(|names| !names.is_empty()) {
+            return inventory;
+        }
+        let Some(reference) = self.public_source else {
+            return inventory;
+        };
+        // The published speaker page lists its reference and corrected plots separately.
+        let mut base = reference.clone();
+        if let Some(version) = reference.version.strip_suffix("_eq") {
+            base.version = version.to_owned();
+        }
+        let url = crate::links::speaker_url(&base, None);
+        let url = crate::public_assets::dev_asset_url(&url).unwrap_or(url);
+        let bytes = crate::public_http::download(url, 15).await?;
+        let html = std::str::from_utf8(&bytes).map_err(|error| error.to_string())?;
+        Ok(published_graph_names(html, &reference.version))
+    }
+
     pub(crate) async fn measurement(self, measurement: &str) -> Result<Value, String> {
         if !self.online {
             return Err("Connect to load interactive measurements.".into());
         }
-        fetch_measurement_plot_data(self.speaker, self.version, measurement).await
+        match self.figure(measurement).await {
+            Ok(value) => Ok(value),
+            Err(error) if measurement == "Early Reflections" => {
+                // Digitized spinoramas can publish only the aggregate reflection response.
+                let spin = self.figure("CEA2034").await.map_err(|_| error.clone())?;
+                early_reflections_from_spin(spin).ok_or(error)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    async fn figure(self, graph: &str) -> Result<Value, String> {
+        match fetch_measurement_plot_data(self.speaker, self.version, graph).await {
+            Ok(value) => Ok(value),
+            Err(api_error) => {
+                let source = self.public_source.ok_or(api_error)?;
+                let url = crate::comparison::figure_url(source, graph, "json");
+                let url = crate::public_assets::dev_asset_url(&url).unwrap_or(url);
+                normalize(get(&url).await?)
+            }
+        }
     }
 
     pub(crate) async fn contour(self, measurement: &str) -> Result<ContourPlotData, String> {
-        contour(&self.measurement(measurement).await?)
+        contour_plot_data(&self.measurement(measurement).await?)
     }
 
     pub(crate) async fn directivity(self, plane: DirectivityPlane) -> Result<AngularPlot, String> {
@@ -266,6 +357,48 @@ impl SpeakerPlots<'_> {
         };
         directivity(&self.measurement(measurement).await?)
     }
+}
+
+fn published_graph_names(html: &str, version: &str) -> Vec<String> {
+    let mut names = Vec::new();
+    for link in html.split("href=\"").skip(1) {
+        let Some((href, _)) = link.split_once('"') else {
+            continue;
+        };
+        let Some((dir, file)) = href.split_once('/') else {
+            continue;
+        };
+        if urlencoding::decode(dir).is_ok_and(|dir| dir == version)
+            && let Some(stem) = file.strip_suffix(".html")
+            && let Ok(name) = urlencoding::decode(stem)
+            && !name.contains('/')
+            && !names.iter().any(|entry| entry == &name)
+        {
+            names.push(name.into_owned());
+        }
+    }
+    names
+}
+
+fn early_reflections_from_spin(mut spin: Value) -> Option<Value> {
+    let trace = spin
+        .get_mut("data")?
+        .as_array_mut()?
+        .iter_mut()
+        .find(|trace| {
+            trace["name"] == "Early Reflections" && !trace["x"].is_null() && !trace["y"].is_null()
+        })?;
+    let mut trace = trace.take();
+    trace["name"] = "Total Early Reflection".into();
+    trace["yaxis"] = "y".into();
+    Some(serde_json::json!({
+        "data": [trace],
+        "layout": {
+            "title": {"text": "Early Reflections"},
+            "xaxis": spin["layout"]["xaxis"].take(),
+            "yaxis": spin["layout"]["yaxis"].take(),
+        }
+    }))
 }
 
 pub(crate) async fn fetch_headphone_plot(
@@ -519,6 +652,7 @@ pub async fn fetch_directivity_data(
     let request = SpeakerPlots {
         speaker,
         version,
+        public_source: None,
         online: true,
     };
     Ok(DirectivityData {
@@ -533,7 +667,8 @@ pub async fn fetch_directivity_data(
     })
 }
 
-fn contour(plot: &Value) -> Result<ContourPlotData, String> {
+/// Parses an angular SPL grid from a measurement figure.
+pub(crate) fn contour_plot_data(plot: &Value) -> Result<ContourPlotData, String> {
     let trace = plot["data"]
         .as_array()
         .and_then(|a| a.iter().find(|t| t.get("z").is_some()))
@@ -584,12 +719,6 @@ fn contour(plot: &Value) -> Result<ContourPlotData, String> {
     })
 }
 
-/// Parse contour data from an already-fetched Plotly measurement payload.
-#[cfg(any(test, all(target_os = "macos", feature = "capture-bench")))]
-pub fn contour_plot_data(plot: &Value) -> Result<ContourPlotData, String> {
-    contour(plot)
-}
-
 pub async fn fetch_contour_data(
     speaker: &str,
     version: &str,
@@ -612,6 +741,7 @@ pub async fn fetch_contour_measurement(
     SpeakerPlots {
         speaker,
         version,
+        public_source: None,
         online: true,
     }
     .contour(measurement)
@@ -940,7 +1070,7 @@ pub fn parse_plot(plot: &Value) -> Result<crate::types::PlotData, String> {
                 generic.kind = crate::types::TraceKind::Contour;
                 generic.x = numbers(&trace["x"]).unwrap_or_default();
                 generic.y = numbers(&trace["y"]).unwrap_or_default();
-                if let Ok(parsed) = contour(&plot) {
+                if let Ok(parsed) = contour_plot_data(&plot) {
                     generic.z = parsed.spl;
                 }
             }
@@ -1015,6 +1145,75 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn legacy_gallery_inventory_keeps_the_selected_version() {
+        let html = r#"<a href="eac/CEA2034.html"><a href="eac/Early%20Reflections.html">
+                      <a href="eac_eq/CEA2034.html"><a href="eac/license.txt">
+                      <a href="../index_eac.html">"#;
+        assert_eq!(
+            published_graph_names(html, "eac"),
+            ["CEA2034", "Early Reflections"]
+        );
+        assert_eq!(published_graph_names(html, "eac_eq"), ["CEA2034"]);
+        assert!(published_graph_names(html, "asr").is_empty());
+    }
+
+    #[test]
+    fn reflections_keep_only_the_measured_sum_and_primary_axes() {
+        let spin = json!({
+            "layout": {"xaxis": {"type": "log"}, "yaxis": {"title": {"text": "SPL (dB)"}},
+                       "yaxis2": {}, "annotations": [{}]},
+            "data": [
+                {"name":"Early Reflections DI", "x":[100, 200], "y":[0, 2]},
+                {"name":"Early Reflections slope", "x":[100, 200], "y":[0, -1]},
+                {"name":"Early Reflections", "x":[100, 200], "y":[-3.5, -1.75]}
+            ]
+        });
+        let plot = parse_plot(&early_reflections_from_spin(spin).unwrap()).unwrap();
+        assert_eq!(plot.traces.len(), 1);
+        assert_eq!(plot.traces[0].x, [100.0, 200.0]);
+        assert_eq!(plot.traces[0].y, [-3.5, -1.75]);
+        assert_eq!(plot.traces[0].name, "Total Early Reflection");
+        assert!(!plot.traces[0].secondary_axis);
+        assert!(plot.layout.y_axis2.is_none());
+        assert!(plot.logarithmic_x());
+        assert!(
+            early_reflections_from_spin(json!({"data":[{"name":"Early Reflections DI"}]}))
+                .is_none()
+        );
+    }
+
+    #[test]
+    #[ignore = "reads a public measurement from spinorama.org"]
+    fn cambridge_eac_reflections_load_as_measurement_data() {
+        let reference = crate::catalog::MeasurementRef {
+            speaker: "Cambridge Audio LR S".into(),
+            origin: "ErinsAudioCorner".into(),
+            version: "eac".into(),
+        };
+        let source = SpeakerPlots {
+            speaker: &reference.speaker,
+            version: &reference.version,
+            online: true,
+            public_source: Some(&reference),
+        };
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let names = runtime.block_on(source.names()).unwrap();
+        assert!(names.iter().any(|name| name == "CEA2034"), "{names:?}");
+        let value = runtime
+            .block_on(source.measurement("Early Reflections"))
+            .unwrap();
+        let plot = parse_plot(&value).unwrap();
+        let total = plot
+            .traces
+            .iter()
+            .find(|trace| trace.name == "Total Early Reflection")
+            .unwrap();
+        assert!(total.x.len() > 100 && total.x.len() == total.y.len());
+        assert!(total.x.iter().all(|value| value.is_finite()));
+        assert!(total.y.iter().all(|value| value.is_finite()));
+    }
+
+    #[test]
     fn phase_null_samples_preserve_plot_gaps() {
         let plot = serde_json::json!({"data": [{"name": "Phase (deg)", "type": "scatter",
             "x": [100.0, 200.0, 200.0], "y": [-170.0, null, 170.0], "yaxis": "y2"}],
@@ -1056,6 +1255,9 @@ mod tests {
             ..options
         };
         let wrapped = apply_display_options(&plot, &measured);
+        assert_eq!(wrapped.traces[0].phase_wraps.len(), 1);
+        assert!((100.0..200.0).contains(&wrapped.traces[0].phase_wraps[0]));
+        assert!(corrected.traces[0].phase_wraps.is_empty());
         assert_eq!(
             wrapped.traces[0].sample_at(100.0, true),
             Some((-172.0, true))
@@ -1193,14 +1395,16 @@ mod tests {
         numbers(&json!({"dtype": "f8", "bdata": "AA=="})).unwrap_err();
         curve(&json!({"x": [100, 10], "y": [1, 2]}), line_numbers).unwrap_err();
         curve(&json!({"x": [100, 1000], "y": [1]}), line_numbers).unwrap_err();
-        contour(&json!({"data": [{"x": [100, 1000], "y": [-10, 10], "z": [[1, 2]]}]})).unwrap_err();
+        contour_plot_data(&json!({"data": [{"x": [100, 1000], "y": [-10, 10], "z": [[1, 2]]}]}))
+            .unwrap_err();
     }
 
     #[test]
     fn contour_grid_keeps_angle_major_order() {
-        let data =
-            contour(&json!({"data": [{"x": [100, 1000], "y": [-10, 10], "z": [[1, 2], [3, 4]]}]}))
-                .unwrap();
+        let data = contour_plot_data(
+            &json!({"data": [{"x": [100, 1000], "y": [-10, 10], "z": [[1, 2], [3, 4]]}]}),
+        )
+        .unwrap();
         assert_eq!(data.spl, [1.0, 2.0, 3.0, 4.0]);
         assert_eq!((data.angle_count, data.freq_count), (2, 2));
     }
@@ -1469,7 +1673,7 @@ mod tests {
         let plot: Value =
             serde_json::from_str(include_str!("../tests/fixtures/kef-r3-asr-contour.json"))
                 .unwrap();
-        let data = contour(&plot).unwrap();
+        let data = contour_plot_data(&plot).unwrap();
         assert_eq!(data.angles.first(), Some(&-180.0));
         assert_eq!(data.angles.last(), Some(&180.0));
         assert_eq!(data.spl.len(), data.angle_count * data.freq_count);

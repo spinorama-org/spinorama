@@ -1,13 +1,18 @@
 use crate::app::SpinoramaApp;
 use crate::headless::{draw_capture, make_context, open_app_window};
 use crate::visual_matrix::{NATIVE_CAPTURE_SCALE, Screen, native_captures};
-use gpui::{HeadlessAppContext, Image, ImageFormat};
+use gpui::{Context, HeadlessAppContext, Image, ImageFormat};
 use image::RgbaImage;
 use std::io::Cursor;
 use std::path::Path;
 use std::sync::Arc;
 
 pub(super) fn run(args: &[String]) -> Result<(), String> {
+    if let [directory, flag, scenario, viewport] = args
+        && flag == "--replay"
+    {
+        return crate::app::replay::run(Path::new(directory), scenario, viewport);
+    }
     let (directory, filter) = match args {
         [directory] => (directory, None),
         [directory, flag, filter] if flag == "--filter" && !filter.is_empty() => {
@@ -32,7 +37,7 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
             Screen::SavedPicture | Screen::ComparePartialPair
         )
     }) {
-        let image = render(&mut context, 760, 520, |app| {
+        let image = render(&mut context, 760, 520, |app, _| {
             app.install_capture_picture_source()
         })?;
         let mut png = Cursor::new(Vec::new());
@@ -48,8 +53,8 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
     };
     for capture in &captures {
         let viewport = capture.viewport;
-        let image = render(&mut context, viewport.width, viewport.height, |app| {
-            app.install_capture(capture, picture.clone())
+        let image = render(&mut context, viewport.width, viewport.height, |app, cx| {
+            app.install_capture(capture, picture.clone(), cx)
         })
         .map_err(|error| format!("{}: {error}", capture.id))?;
         let output = directory.join(format!("{}.png", capture.id));
@@ -69,11 +74,11 @@ fn render(
     context: &mut HeadlessAppContext,
     width: u32,
     height: u32,
-    install: impl FnOnce(&mut SpinoramaApp) -> Result<(), String>,
+    install: impl FnOnce(&mut SpinoramaApp, &mut Context<SpinoramaApp>) -> Result<(), String>,
 ) -> Result<RgbaImage, String> {
     let window = open_app_window(context, width as f32, height as f32)?;
     window
-        .update(context, |app, _, _| install(app))
+        .update(context, |app, _, cx| install(app, cx))
         .map_err(|error| format!("prepare capture: {error}"))??;
     let handle = window.into();
     draw_capture(context, handle)?;

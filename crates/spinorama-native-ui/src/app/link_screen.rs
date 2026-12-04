@@ -172,7 +172,7 @@ impl SpinoramaApp {
             ),
             Page::GraphGallery => (
                 "Find a plot in the gallery",
-                "The gallery follows the selected measurement’s published images.",
+                "The gallery shows the graphs for the selected measurement.",
                 "Select Saved images to find plots you can open and zoom offline.",
             ),
             _ => return None,
@@ -290,6 +290,9 @@ impl SpinoramaApp {
 
     /// Opens a Spinorama URL using the published product and measurement IDs.
     pub fn open_website_link(&mut self, raw: &str, cx: &mut Context<Self>) {
+        self.measurement_query = None;
+        self.graph_search = None;
+        self.discard_filter_drafts();
         self.open_link(raw, None, cx);
     }
 
@@ -300,10 +303,12 @@ impl SpinoramaApp {
         cx: &mut Context<Self>,
     ) {
         self.picture_viewer = None;
+        self.expanded_eq_graph = None;
         if self.page != Page::OpenLink {
             self.links.back = self.page;
         }
         self.page = Page::OpenLink;
+        self.links.input = raw.trim().to_owned();
         self.options_menu_open = None;
         self.display_open = false;
         let url = match links::website_url(raw) {
@@ -419,13 +424,13 @@ impl SpinoramaApp {
                 } else {
                     self.measurement_link_return(back, Page::Speaker)
                 };
-                self.show_catalog_variant(measurement, Some(graph.unwrap_or(0)), cx);
+                self.show_catalog_variant(measurement, graph, cx);
                 if graph.is_none() {
                     self.prefer_published_speaker_graph(cx);
                 }
                 let _ = restored_measurement;
                 if let Some(view) = restored_measurement {
-                    view.restore_speaker(self);
+                    view.restore_speaker(self, cx);
                 }
             }
             Destination::Compare => {
@@ -474,13 +479,16 @@ impl SpinoramaApp {
                         .ok_or("Headphone catalog unavailable.")?,
                 )?;
                 let back = if let Some(view) = restored_measurement {
-                    view.restore_back(self, Page::HeadphoneBrowse, cx)
+                    view.restore_back(self, Page::Browse, cx)
                 } else {
                     self.measurement_link_return(back, Page::HeadphoneDetail)
                 };
                 self.open_headphone_graph(graph, full, back, cx);
                 if let Some(view) = restored_measurement {
                     self.page = Page::HeadphoneDetail;
+                    self.headphone_section = view.section;
+                    self.product_chart_expanded =
+                        view.expanded && view.section == super::product_workspace::Section::Graphs;
                     self.headphones.display = view.display;
                     self.headphones.inspection.restore(view.inspection);
                 }
@@ -500,12 +508,39 @@ impl SpinoramaApp {
 
     pub(super) fn render_link_status(&mut self, cx: &mut Context<Self>) -> Div {
         let page = match &self.links.status {
-            Some(Status::Pending { .. }) => div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .child(Spinner::new().size(SpinnerSize::Sm))
-                .child("Finding the linked measurement…"),
+            Some(Status::Pending { link, .. }) => {
+                let description = match &link.destination {
+                    Destination::Speaker(product) | Destination::Headphone(product) => {
+                        product.description()
+                    }
+                    Destination::Compare | Destination::Similar => {
+                        let params = links::params(&link.url);
+                        ["speaker0", "speaker1", "measurement"]
+                            .into_iter()
+                            .filter_map(|key| params.get(key).map(String::as_str))
+                            .collect::<Vec<_>>()
+                            .join(" · ")
+                    }
+                    _ => String::new(),
+                };
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .when(!description.is_empty(), |el| {
+                        el.child(div().font_weight(FontWeight::SEMIBOLD).child(description))
+                    })
+                    .child(
+                        div()
+                            .id("link-loading")
+                            .role(Role::Status)
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(Spinner::new().size(SpinnerSize::Sm))
+                            .child("Loading the linked measurement…"),
+                    )
+            }
             Some(Status::Failed {
                 website,
                 message,
@@ -552,13 +587,30 @@ impl SpinoramaApp {
                 }),
             None => div(),
         };
-        self.render_help_body(page, cx)
+        let body = page.when(
+            matches!(self.links.status, Some(Status::Failed { .. })),
+            |el| {
+                el.child(self.render_link_entry(cx))
+                    .when(!self.online_requests, |el| {
+                        el.child(
+                            Button::new("link-show-saved", "Browse saved views").on_click_event(
+                                cx.listener(|app, _, _, cx| {
+                                    app.links.status = None;
+                                    app.open_saved_category(
+                                        super::navigation::SavedCategory::Views,
+                                    );
+                                    cx.notify();
+                                }),
+                            ),
+                        )
+                    })
+            },
+        );
+        self.render_help_body(body, cx)
     }
 
     pub(super) fn render_help(&mut self, cx: &mut Context<Self>) -> Div {
         let theme = cx.theme();
-        let app = cx.entity().downgrade();
-        let submit = app.clone();
         let heading = |text: &'static str| {
             div()
                 .id(text)
@@ -623,33 +675,7 @@ impl SpinoramaApp {
                 )
             })
             .child(heading("Open a Spinorama link"))
-            .child(with_software_keyboard(Input::new("website-link")
-                .aria_label("Spinorama website link")
-                .placeholder("https://www.spinorama.org/…")
-                .value(self.links.input.clone())
-                .on_text_change(move |text, _, cx| {
-                    let _ = app.update(cx, |app, cx| {
-                        app.links.input = text.to_owned();
-                        cx.notify();
-                    });
-                })
-                .on_submit(move |text, _, cx| {
-                    let _ = submit.update(cx, |app, cx| app.open_website_link(text, cx));
-                })))
-            .child(div().flex().flex_wrap().gap_2()
-                .child(Button::new("open-website-link", "Open link")
-                    .disabled(self.links.input.trim().is_empty())
-                    .on_click_event(cx.listener(|app, _, _, cx| {
-                        let input = app.links.input.clone();
-                        app.open_website_link(&input, cx);
-                    })))
-                .child(div().id("paste-website-link-area").debug_selector(|| "paste-website-link".into())
-                    .child(Button::new("paste-website-link", "Paste and open")
-                        .variant(ButtonVariant::Secondary)
-                        .on_click_event(cx.listener(|app, _, _, cx| {
-                            let input = cx.read_from_clipboard().and_then(|item| item.text()).unwrap_or_default();
-                            app.open_website_link(&input, cx);
-                        })))))
+            .child(self.render_link_entry(cx))
             .when(self.links.help_topic.is_none(), |el| el
                 .child(style("Read the graphs", "On Axis shows the response straight ahead. Listening Window averages nearby angles. Directivity Index describes how strongly the speaker directs sound. Use Inspect on an interactive plot to read values at a frequency."))
                 .child(style("Understand the scores", "Preference scores summarize measured frequency response and bass extension. Scores with a subwoofer and scores after EQ model those specific setups."))
@@ -657,6 +683,10 @@ impl SpinoramaApp {
                 .child(style("Check who measured it", "Data & EQ lists the measurement origin, version, quality and review links. Measurements from different sources can use different methods."))
             )
             .child(style("Access interactive data", "The app opens interactive measurements when the source allows distribution. Published pictures are available offline after viewing."))
+            .child(style("Measurement data license", "Spinorama publishes measurements under CC BY-NC-SA 4.0 unless the measurements specify other terms. Credit the original creator and source, link to the license and indicate any changes."))
+            .child(Button::new("help-measurement-license", "Measurement licensing FAQ").on_click(|_, cx| {
+                links::open_website("https://www.spinorama.org/docs/05_faq.html#measurement-data-license", cx)
+            }))
             .when(!cfg!(target_family = "wasm"), |el| el.child(style("Use Spinorama offline", "Open Browse while connected to save the catalogs and EQ libraries. The app also keeps recent published plot images you view and EQ files you copy.")))
             .child(heading("Online manual"))
             .children(manual.into_iter().enumerate().map(|(index, (label, slug))| {
@@ -671,6 +701,68 @@ impl SpinoramaApp {
                 .child(Button::new("help-bugs", "Report a bug")
                     .on_click(|_, cx| links::open_website("https://github.com/spinorama-org/spinorama/issues", cx))));
         self.render_help_body(body, cx)
+    }
+
+    fn render_link_entry(&self, cx: &mut Context<Self>) -> Div {
+        let app = cx.entity().downgrade();
+        let submit = app.clone();
+        div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(gpui::px(self.content_width.min(320.0)))
+                    .max_w(gpui::px(540.0))
+                    .child(with_software_keyboard(
+                        Input::new("website-link")
+                            .aria_label("Spinorama website link")
+                            .placeholder("https://www.spinorama.org/…")
+                            .value(self.links.input.clone())
+                            .on_text_change(move |text, _, cx| {
+                                let _ = app.update(cx, |app, cx| {
+                                    app.links.input = text.to_owned();
+                                    cx.notify();
+                                });
+                            })
+                            .on_submit(move |text, _, cx| {
+                                let _ =
+                                    submit.update(cx, |app, cx| app.open_website_link(text, cx));
+                            }),
+                    )),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(
+                        Button::new("open-website-link", "Open link")
+                            .disabled(self.links.input.trim().is_empty())
+                            .on_click_event(cx.listener(|app, _, _, cx| {
+                                let input = app.links.input.clone();
+                                app.open_website_link(&input, cx);
+                            })),
+                    )
+                    .child(
+                        div()
+                            .id("paste-website-link-area")
+                            .debug_selector(|| "paste-website-link".into())
+                            .child(
+                                Button::new("paste-website-link", "Paste and open")
+                                    .variant(ButtonVariant::Secondary)
+                                    .on_click_event(cx.listener(|app, _, _, cx| {
+                                        let input = cx
+                                            .read_from_clipboard()
+                                            .and_then(|item| item.text())
+                                            .unwrap_or_default();
+                                        app.open_website_link(&input, cx);
+                                    })),
+                            ),
+                    ),
+            )
     }
 
     fn render_help_body(&mut self, body: Div, cx: &mut Context<Self>) -> Div {
@@ -732,9 +824,18 @@ impl SpinoramaApp {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let action = LinkAction::for_link(cx, self.links.copied.as_ref() == Some(&url));
-        Self::plot_control_action(id, button(action), action.label(), cx, move |app, _, cx| {
-            app.links.copied = links::share_or_copy_website_link(&url, cx).then(|| url.clone());
-        })
+        Self::plot_control_action(
+            id,
+            button(action),
+            action.label(),
+            cx,
+            move |app, window, cx| {
+                if app.root_menu_open {
+                    app.close_root_menu(window, cx);
+                }
+                app.links.copied = links::share_or_copy_website_link(&url, cx).then(|| url.clone());
+            },
+        )
     }
 }
 
@@ -815,11 +916,13 @@ mod tests {
             })
             .unwrap();
 
+        click(&mut cx, "open-root-menu");
         click(&mut cx, "copy-speaker-link");
         assert_eq!(
             cx.read_from_clipboard().unwrap().text().as_deref(),
             Some(canonical)
         );
+        click(&mut cx, "open-root-menu");
         click(&mut cx, "context-help");
         assert!(cx.debug_bounds("help-topic-title").is_some());
         if std::env::var("GPUI_A11Y_ACTIVE").as_deref() != Ok("0") {
@@ -838,6 +941,7 @@ mod tests {
         cx.run_until_parked();
         assert!(cx.debug_bounds("help-topic-title").is_none());
         click(&mut cx, "navigation-back");
+        click(&mut cx, "open-root-menu");
         click(&mut cx, "copy-speaker-link");
         assert_eq!(
             cx.read_from_clipboard().unwrap().text().as_deref(),
@@ -861,6 +965,7 @@ mod tests {
                 assert_eq!(app.selected_version.as_deref(), Some("alt_eq"));
             })
             .unwrap();
+        click(&mut cx, "open-root-menu");
         click(&mut cx, "navigation-back");
         window.update(&mut cx, |app, _, cx| {
             assert_eq!(app.page, Page::Ranking);

@@ -70,7 +70,8 @@ pub(super) fn render(
     opts: &RenderOptions,
 ) -> Result<Vec<u8>> {
     let traces = parse(text)?;
-    let height = width * 6 / 5;
+    let stacked = width == 900;
+    let height = if stacked { width * 4 } else { width * 6 / 5 };
     let background = if opts.dark {
         Rgb([20, 20, 20])
     } else {
@@ -100,13 +101,18 @@ pub(super) fn render(
         right > left && bottom > top,
         "margins leave no space for radar plots"
     );
-    let (cell_w, cell_h) = ((right - left) / 2.0, (bottom - top) / 2.0);
+    let (cell_w, cell_h) = if stacked {
+        (right - left, (bottom - top) / 4.0)
+    } else {
+        ((right - left) / 2.0, (bottom - top) / 2.0)
+    };
     let side_legend = opts.legend
         && matches!(
             opts.legend_position,
             LegendPosition::Left | LegendPosition::Right
         );
-    let radius = (cell_w * if side_legend { 0.29 } else { 0.39 }).min(cell_h * 0.31);
+    let radius = (cell_w * if side_legend { 0.29 } else { 0.39 })
+        .min(cell_h * if stacked { 0.36 } else { 0.31 });
     let font = load_font(opts.font_family);
     let font_px = ((width / 80).max(15) as f32 + f32::from(opts.font_delta)).max(8.0);
     if let Some(font) = &font {
@@ -128,8 +134,11 @@ pub(super) fn render(
         "HIGH (4000–8000 Hz)",
     ];
     for (panel, heading) in HEADINGS.iter().enumerate() {
-        let column = panel % 2;
-        let row = panel / 2;
+        let (column, row) = if stacked {
+            (0, [0, 2, 1, 3][panel])
+        } else {
+            (panel % 2, panel / 2)
+        };
         let center_fraction = match (side_legend, opts.legend_position) {
             (true, LegendPosition::Left) => 0.65,
             (true, LegendPosition::Right) => 0.35,
@@ -138,7 +147,9 @@ pub(super) fn render(
         let center = (
             left + (column as f64 + center_fraction) * cell_w,
             top + (row as f64
-                + if opts.legend && opts.legend_position == LegendPosition::Top {
+                + if stacked {
+                    0.48
+                } else if opts.legend && opts.legend_position == LegendPosition::Top {
                     0.47
                 } else {
                     0.40

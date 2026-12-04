@@ -1,5 +1,5 @@
 use super::SpinoramaApp;
-use super::text_input::with_software_keyboard;
+use super::text_input::{with_software_keyboard, with_software_keyboard_search};
 use crate::preferences::{Appearance, GalleryColumns, PlotFamily, PlotPreset, Preferences, Units};
 use crate::types::{
     ContourScaleLength, ContourScaleThickness, GRAPH_CATALOG, GraphDisplayOptions, GraphPalette,
@@ -9,18 +9,157 @@ use crate::types::{
 use gpui::prelude::*;
 use gpui::{Context, Div, FontWeight, Role, Subscription, Window, WindowAppearance, div, px};
 use gpui_design::DesignExt;
-use gpui_ui_kit::theme::{ThemeExt, ThemeState, ThemeVariant};
-use gpui_ui_kit::{Button, ButtonSet, ButtonSetOption, ButtonSetSize, ButtonVariant, Input};
+use gpui_ui_kit::theme::{Theme, ThemeExt, ThemeState, ThemeVariant};
+use gpui_ui_kit::{
+    Button, ButtonSet, ButtonSetOption, ButtonSetSize, ButtonVariant, Input, SearchBar,
+};
+
+pub(super) const SETTINGS_INDEX_WIDTH: f32 = 184.0;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum SettingsCategory {
+    Appearance,
+    Charts,
+    Pinned,
+    UnitsLanguage,
+    Storage,
+    About,
+}
+
+impl SettingsCategory {
+    const ALL: [Self; 6] = [
+        Self::Appearance,
+        Self::Charts,
+        Self::Pinned,
+        Self::UnitsLanguage,
+        Self::Storage,
+        Self::About,
+    ];
+
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::Appearance => "Appearance",
+            Self::Charts => "Charts",
+            Self::Pinned => "Pinned graphs",
+            Self::UnitsLanguage => "Units and language",
+            Self::Storage => "Storage",
+            Self::About => "About",
+        }
+    }
+
+    fn id(self) -> &'static str {
+        match self {
+            Self::Appearance => "settings-appearance",
+            Self::Charts => "settings-charts",
+            Self::Pinned => "settings-pins",
+            Self::UnitsLanguage => "settings-units-language",
+            Self::Storage => "settings-storage",
+            Self::About => "settings-about",
+        }
+    }
+}
 
 #[derive(Default)]
 pub(super) struct Settings {
+    pub(super) category: Option<SettingsCategory>,
+    confirm_reset: bool,
     preset_name: String,
     pub(super) notice: Option<String>,
     family: Option<PlotFamily>,
     preview_family: Option<PlotFamily>,
     appearance_observer: Option<Subscription>,
-    pack_downloading: bool,
+    pack_progress: Option<(usize, usize)>,
     pack_status: Option<String>,
+    pack_failures: Vec<(String, String)>,
+    brand_query: String,
+}
+
+struct PinDragPreview(String);
+
+impl gpui::Render for PinDragPreview {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        div()
+            .px_3()
+            .py_2()
+            .rounded_md()
+            .bg(theme.surface)
+            .border_1()
+            .border_color(theme.border)
+            .child(self.0.clone())
+    }
+}
+
+/// Derive the standard GPUI palettes from the same CSS declarations as the website.
+fn website_theme(variant: ThemeVariant) -> Theme {
+    let css = include_str!("../../../../src/website/spinorama.css");
+    let selector = if variant.is_dark() {
+        "[data-theme=\"dark\"] {"
+    } else {
+        ":root {"
+    };
+    let declarations = css
+        .split_once(selector)
+        .and_then(|(_, block)| block.split_once('}'))
+        .expect("website stylesheet must define the light and dark token blocks")
+        .0;
+    let color = |token: &str| {
+        declarations
+            .lines()
+            .filter_map(|line| line.trim().split_once(':'))
+            .find(|(name, _)| name.strip_prefix("--md3-") == Some(token))
+            .and_then(|(_, value)| value.trim().trim_end_matches(';').strip_prefix('#'))
+            .and_then(|hex| u32::from_str_radix(hex, 16).ok())
+            .map(gpui::rgb)
+            .unwrap_or_else(|| panic!("missing website color token {token}"))
+    };
+    Theme {
+        background: color("surface"),
+        surface: color("surface-container-lowest"),
+        muted: color("surface-container-low"),
+        surface_hover: color("surface-container"),
+        text_primary: color("on-surface"),
+        text_secondary: color("on-surface-variant"),
+        text_muted: color("secondary"),
+        accent: color("primary"),
+        accent_hover: color("on-primary-container"),
+        accent_muted: color("primary-container"),
+        text_on_accent: color("on-primary"),
+        icon_on_accent: color("on-primary"),
+        badge_primary_bg: color("primary-container"),
+        badge_primary_text: color("on-primary-container"),
+        border: color("outline-variant"),
+        border_hover: color("outline"),
+        error: color("error"),
+        ..Theme::for_variant(variant)
+    }
+}
+
+fn install_theme(variant: ThemeVariant, system: bool, cx: &mut gpui::App) {
+    use std::sync::{Arc, LazyLock};
+    static LIGHT: LazyLock<Arc<Theme>> =
+        LazyLock::new(|| Arc::new(website_theme(ThemeVariant::Light)));
+    static DARK: LazyLock<Arc<Theme>> =
+        LazyLock::new(|| Arc::new(website_theme(ThemeVariant::Dark)));
+
+    let palette = match variant {
+        ThemeVariant::Light => Some(&*LIGHT),
+        ThemeVariant::Dark => Some(&*DARK),
+        _ => None,
+    };
+    if cx.try_global::<ThemeState>().is_some_and(|current| {
+        current.follow_system == system
+            && current.theme.variant == variant
+            && palette.is_none_or(|palette| Arc::ptr_eq(palette, &current.theme))
+    }) {
+        return;
+    }
+    cx.set_global(ThemeState {
+        theme: palette
+            .cloned()
+            .unwrap_or_else(|| Arc::new(Theme::for_variant(variant))),
+        follow_system: system,
+    });
 }
 
 impl SpinoramaApp {
@@ -34,17 +173,22 @@ impl SpinoramaApp {
             .as_deref()
             .and_then(gpui_miniapp::theme_from_name)
         {
-            if cx
-                .try_global::<ThemeState>()
-                .is_none_or(|current| current.theme.variant != variant || current.follow_system)
-            {
-                let mut theme = ThemeState::with_variant(variant);
-                theme.set_follow_system(false);
-                cx.set_global(theme);
-            }
+            install_theme(variant, false, cx);
             return;
         }
         let Some(appearance) = self.local_state.values().appearance else {
+            // The miniapp also exposes theme selection through the platform menu.
+            let current = cx.try_global::<ThemeState>();
+            let mut variant = cx.theme().variant;
+            let system = current.is_some_and(|state| state.follow_system);
+            if system && variant == ThemeVariant::for_platform_appearance(variant.is_dark()) {
+                variant = if variant.is_dark() {
+                    ThemeVariant::Dark
+                } else {
+                    ThemeVariant::Light
+                };
+            }
+            install_theme(variant, system, cx);
             return;
         };
         let system = appearance == Appearance::System;
@@ -72,14 +216,7 @@ impl SpinoramaApp {
         } else {
             ThemeVariant::Light
         };
-        if let Some(current) = cx.try_global::<ThemeState>() {
-            if current.theme.variant == variant && current.follow_system == system {
-                return;
-            }
-        }
-        let mut theme = ThemeState::with_variant(variant);
-        theme.set_follow_system(system);
-        cx.set_global(theme);
+        install_theme(variant, system, cx);
     }
 
     fn settings_display(&self) -> GraphDisplayOptions {
@@ -139,11 +276,14 @@ impl SpinoramaApp {
             .collect()
     }
 
-    fn render_offline_packs(&mut self, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+    pub(super) fn render_downloads(&mut self, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
         let theme = cx.theme();
         let values = self.local_state.values();
         let followed = &values.followed_brands;
         let new_count = self.new_followed_speakers().len();
+        let brand_query = self.settings.brand_query.clone();
+        let query = brand_query.trim().to_lowercase();
+        let entity = cx.entity().downgrade();
         let brands: Vec<String> = {
             let mut brands: Vec<String> = self
                 .catalog
@@ -152,6 +292,8 @@ impl SpinoramaApp {
                 .collect();
             brands.sort();
             brands.dedup();
+            brands.retain(|brand| query.is_empty() || brand.to_lowercase().contains(&query));
+            brands.sort_by_key(|brand| !followed.contains(brand));
             brands
         };
         div()
@@ -167,6 +309,28 @@ impl SpinoramaApp {
                     .text_color(theme.text_primary)
                     .child(self.tr(crate::strings::Text::OfflinePacks)),
             )
+            .child(div().text_sm().text_color(theme.text_secondary).child(
+                "This downloads product photos for followed brands. Catalogs and opened published graph images use separate caches.",
+            ))
+            .child(with_software_keyboard_search(
+                SearchBar::new("download-brand-search")
+                    .aria_label("Search brands")
+                    .placeholder("Search brands to follow")
+                    .value(brand_query)
+                    .on_change(move |query, _, cx| {
+                        let _ = entity.update(cx, |app, cx| {
+                            app.settings.brand_query = query.to_owned();
+                            cx.notify();
+                        });
+                    }),
+            ))
+            .when(brands.is_empty(), |el| {
+                el.child(if self.catalog.is_some() {
+                    "No matching brands."
+                } else {
+                    "Load the speaker catalog to find brands."
+                })
+            })
             .when(!brands.is_empty(), |el| {
                 el.child(div().flex().flex_wrap().gap_2().children(
                     brands.into_iter().enumerate().map(|(index, brand)| {
@@ -209,19 +373,24 @@ impl SpinoramaApp {
                     .child(
                         Button::new(
                             "settings-download-pack-button",
-                            if self.settings.pack_downloading {
+                            if self.settings.pack_progress.is_some() {
                                 "Downloading…"
                             } else {
-                                self.tr(crate::strings::Text::DownloadOfflinePack)
+                                self.tr(crate::strings::Text::DownloadProductPhotos)
                             },
                         )
+                        .disabled(self.settings.pack_progress.is_some())
                         .on_click_event(cx.listener(
                             |app, _, window, cx| {
-                                app.download_offline_pack(window, cx);
+                                app.download_product_photos(window, cx);
                             },
                         )),
                     ),
             )
+            .when_some(self.settings.pack_progress.filter(|(_, total)| *total > 0), |el, (processed, total)| {
+                el.child(gpui_ui_kit::Progress::new(processed as f32)
+                    .max(total as f32).aria_label("Product photos processed"))
+            })
             .when_some(self.settings.pack_status.clone(), |el, status| {
                 el.child(
                     div()
@@ -232,13 +401,16 @@ impl SpinoramaApp {
                         .child(status),
                 )
             })
+            .children(self.settings.pack_failures.iter().map(|(name, error)| {
+                div().text_sm().text_color(theme.text_secondary).child(format!("{name} · {error}"))
+            }))
     }
 
     /// Warms the picture cache for every speaker of followed
     /// brands. Already-cached pictures are served from disk, so
     /// re-running only fetches what changed (delta sync).
-    fn download_offline_pack(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.settings.pack_downloading {
+    fn download_product_photos(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings.pack_progress.is_some() {
             return;
         }
         let followed = self.local_state.values().followed_brands.clone();
@@ -254,39 +426,61 @@ impl SpinoramaApp {
             .filter(|summary| followed.iter().any(|brand| brand == summary.brand))
             .map(|summary| summary.name.to_owned())
             .collect();
-        let assets = self.public_assets();
-        self.settings.pack_downloading = true;
-        self.settings.pack_status = Some(format!("Downloading {} speakers…", names.len()));
+        let online = self.online_requests;
+        self.settings.pack_progress = Some((0, names.len()));
+        self.settings.pack_failures.clear();
+        self.settings.pack_status =
+            Some(format!("Downloading photos for {} speakers…", names.len()));
         cx.notify();
         cx.spawn_in(window, async move |app, cx| {
             let total = names.len();
-            let (mut downloaded, mut cached, mut failed) = (0usize, 0usize, 0usize);
+            let (mut downloaded, mut cached) = (0usize, 0usize);
+            let mut failures = Vec::new();
             let mut fetched_names: Vec<String> = Vec::new();
             for (index, name) in names.into_iter().enumerate() {
                 let url = super::navigation::speaker_picture_url(&name);
-                match assets.picture(url).await {
-                    Ok(picture) => {
-                        if picture.saved {
+                let Ok(work) = app.update(cx, |app, cx| {
+                    let assets = app.public_assets();
+                    app.data_task(async move {
+                        if assets.has_saved_picture(&url) {
+                            return Ok(true);
+                        }
+                        if !online {
+                            return Err("Connect to download this photo.".into());
+                        }
+                        assets.picture(url.clone()).await?;
+                        if !assets.has_saved_picture(&url) {
+                            return Err("The photo was received but could not be cached.".into());
+                        }
+                        Ok(false)
+                    }, cx)
+                }) else {
+                    return;
+                };
+                match work.await {
+                    Ok(already_cached) => {
+                        if already_cached {
                             cached += 1;
                         } else {
                             downloaded += 1;
                         }
                         fetched_names.push(name);
                     }
-                    Err(_) => failed += 1,
+                    Err(error) => failures.push((name, error)),
                 }
                 if (index + 1) % 10 == 0 || index + 1 == total {
                     let status =
-                        format!("Downloading {} of {total} speakers…", index + 1);
+                        format!("Downloading photo {} of {total}…", index + 1);
                     let _ = app.update(cx, |app, cx| {
+                        app.settings.pack_progress = Some((index + 1, total));
                         app.settings.pack_status = Some(status);
                         cx.notify();
                     });
                 }
             }
             let _ = app.update(cx, |app, cx| {
-                app.settings.pack_downloading = false;
-                let _ = app.local_state.update(|preferences| {
+                app.settings.pack_progress = None;
+                let result = app.local_state.update(|preferences| {
                     for name in &fetched_names {
                         if !preferences.seen_speakers.contains(name) {
                             preferences.seen_speakers.push(name.clone());
@@ -294,61 +488,157 @@ impl SpinoramaApp {
                     }
                     Ok(())
                 });
-                app.settings.pack_status = Some(format!(
-                    "Pack up to date: {downloaded} downloaded, {cached} already offline, {failed} failed."
-                ));
+                let mut status = format!(
+                    "Product photos · {downloaded} cached this run · {cached} already cached · {} {}",
+                    failures.len(),
+                    if online { "failed" } else { "need a connection" },
+                );
+                if let Err(error) = result {
+                    status.push_str(&format!(". Could not save the download history. {error}"));
+                }
+                app.settings.pack_status = Some(status);
+                app.settings.pack_failures = failures;
                 cx.notify();
             });
         })
         .detach();
     }
 
+    fn settings_heading(label: &'static str, cx: &Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        div()
+            .id(label)
+            .role(Role::Heading)
+            .aria_label(label)
+            .aria_level(2)
+            .font_weight(FontWeight::BOLD)
+            .child(label)
+            .text_color(theme.text_primary)
+    }
+
     pub(super) fn render_settings(&mut self, cx: &mut Context<Self>) -> Div {
         let design = cx.design();
         let theme = cx.theme();
-        let options = self.graph_options;
-        let appearance = self.local_state.values().appearance;
-        let editor = cx.entity().downgrade();
-        let submit = editor.clone();
-        let title = |label: &'static str| {
-            div()
-                .id(label)
-                .role(Role::Heading)
-                .aria_label(label)
-                .aria_level(2)
-                .font_weight(FontWeight::BOLD)
-                .child(label)
-                .text_color(theme.text_primary)
-        };
-        let standard = GraphDisplayOptions::default();
-        let builtins = [
-            ("Default", standard),
-            (
-                "Large text",
-                GraphDisplayOptions {
-                    text_size: PlotTextSize::Large,
-                    ..standard
-                },
-            ),
-            (
-                "Technical",
-                GraphDisplayOptions {
-                    markers: true,
-                    palette: GraphPalette::Klippel,
-                    ..standard
-                },
-            ),
-        ];
-        let body = div()
+        let phone = super::use_phone_display(self.content_width);
+        let category = self
+            .settings
+            .category
+            .or((!phone).then_some(SettingsCategory::Appearance));
+        let categories = div()
             .flex()
             .flex_col()
-            .gap(px(design.spacing.section_gap))
+            .gap_2()
+            .children(SettingsCategory::ALL.map(|item| {
+                let selected = category == Some(item);
+                Self::plot_control_action(
+                    item.id(),
+                    Button::new(item.id(), item.label())
+                        .selected(selected)
+                        .full_width(true)
+                        .variant(if selected {
+                            ButtonVariant::Primary
+                        } else {
+                            ButtonVariant::Secondary
+                        }),
+                    item.label(),
+                    cx,
+                    move |app, window, cx| {
+                        super::navigation::dismiss_text_input(window, cx);
+                        app.settings.category = Some(item);
+                        app.settings.confirm_reset = false;
+                        app.settings.notice = None;
+                        cx.notify();
+                    },
+                )
+            }));
+        let section = |id: &'static str| {
+            div()
+                .id(id)
+                .flex()
+                .flex_col()
+                .gap(px(design.spacing.section_gap))
+        };
+        let body = match category {
+            None => section("settings-index").child(categories),
+            Some(category) => {
+                let panel = match category {
+                    SettingsCategory::Appearance => self.render_appearance_settings(cx),
+                    SettingsCategory::UnitsLanguage => self.render_units_language_settings(cx),
+                    SettingsCategory::Storage => self.render_storage_settings(cx),
+                    SettingsCategory::Pinned => self.render_pinned_category(cx),
+                    SettingsCategory::Charts => self.render_charts_settings(cx),
+                    SettingsCategory::About => self.render_about_settings(cx),
+                }
+                .when_some(
+                    self.settings
+                        .notice
+                        .as_ref()
+                        .or(self.local_state.load_error.as_ref()),
+                    |el, status| {
+                        el.child(div().text_color(theme.text_secondary).child(status.clone()))
+                    },
+                );
+                let content = div()
+                    .id("settings-category-body")
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_3()
+                            .when(!phone, |el| {
+                                el.child(Self::settings_heading(category.label(), cx))
+                            })
+                            .child(panel),
+                    );
+                if phone {
+                    section("settings-detail").size_full().child(content)
+                } else {
+                    section("settings-split")
+                        .size_full()
+                        .flex_row()
+                        .child(
+                            div()
+                                .id("settings-index-desktop")
+                                .w(px(SETTINGS_INDEX_WIDTH))
+                                .flex_none()
+                                .overflow_y_scroll()
+                                .child(categories),
+                        )
+                        .child(content)
+                }
+            }
+        };
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(self.render_navigation(cx))
+            .child(
+                div()
+                    .id("settings-body")
+                    .flex_1()
+                    .min_h_0()
+                    .when(category.is_none(), |el| el.overflow_y_scroll())
+                    .p(px(design.spacing.card_padding))
+                    .child(body),
+            )
+    }
+
+    fn render_appearance_settings(&self, cx: &mut Context<Self>) -> Div {
+        let appearance = self.local_state.values().appearance;
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(cx.design().spacing.section_gap))
             .child(
                 div()
                     .flex()
                     .flex_col()
                     .gap_2()
-                    .child(title(self.tr(crate::strings::Text::Appearance)))
                     .child(
                         // Segmented control (toolkit ButtonSet) instead of
                         // three toggle buttons; option wrappers keep the
@@ -407,7 +697,7 @@ impl SpinoramaApp {
                         },
                     )
                     .child(
-                        self.choose(
+                        self.form_select(
                             "settings-theme-variant",
                             self.tr(crate::strings::Text::Theme),
                             self.local_state
@@ -435,22 +725,71 @@ impl SpinoramaApp {
                                     .err();
                             },
                         ),
-                    )
-                    .child(
-                        self.choose(
-                            "settings-language",
-                            self.tr(crate::strings::Text::Language),
-                            self.language,
-                            gpui_ui_kit::i18n::Language::all()
-                                .iter()
-                                .map(|language| (*language, language.native_name().to_string()))
-                                .collect(),
-                            cx,
-                            |app, language, cx| app.set_language(language, cx),
-                        ),
                     ),
             )
-            .child(self.render_offline_packs(cx))
+            .when(self.local_state.values().theme.is_some(), |el| {
+                el.child("The selected theme overrides the System, Light, and Dark choice.")
+            })
+    }
+
+    fn render_units_language_settings(&self, cx: &mut Context<Self>) -> Div {
+        let units_label = self.tr(crate::strings::Text::SpecificationUnits);
+        let language_label = self.tr(crate::strings::Text::Language);
+        let units = self.form_select(
+            "settings-units",
+            units_label,
+            self.local_state.values().units,
+            vec![
+                (Units::Metric, "Metric".into()),
+                (Units::Imperial, "Imperial".into()),
+            ],
+            cx,
+            |app, units, _| {
+                app.update_plot_preferences(|preferences| {
+                    preferences.units = units;
+                    Ok(())
+                })
+            },
+        );
+        let language = self.form_select(
+            "settings-language",
+            language_label,
+            self.language,
+            gpui_ui_kit::i18n::Language::all()
+                .iter()
+                .map(|language| (*language, language.native_name().to_owned()))
+                .collect(),
+            cx,
+            |app, language, cx| app.set_language(language, cx),
+        );
+        div().flex().flex_col().gap_2().child(units).child(language)
+    }
+
+    fn render_storage_settings(&self, cx: &mut Context<Self>) -> Div {
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(cx.design().spacing.section_gap))
+            .child(div().child(Self::plot_control(
+                "settings-downloads",
+                Button::new("settings-downloads", "Downloads"),
+                "Downloads",
+                cx,
+                |app| app.open_saved_category(super::navigation::SavedCategory::Downloads),
+            )))
+            .child(self.render_reset_app_settings(cx))
+    }
+
+    fn render_pinned_category(&self, cx: &mut Context<Self>) -> Div {
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(cx.design().spacing.section_gap))
+            .when(
+                self.local_state.values().pinned_graphs.is_empty()
+                    && self.local_state.values().pinned_headphone_graphs.is_empty(),
+                |el| el.child("Pin a graph from a speaker or headphone workspace to find it here."),
+            )
             .when(!self.local_state.values().pinned_graphs.is_empty(), |el| {
                 let pins = self
                     .local_state
@@ -487,9 +826,38 @@ impl SpinoramaApp {
                     ))
                 },
             )
+    }
+
+    fn render_charts_settings(&self, cx: &mut Context<Self>) -> Div {
+        let options = self.graph_options;
+        let editor = cx.entity().downgrade();
+        let submit = editor.clone();
+        let standard = GraphDisplayOptions::default();
+        let builtins = [
+            ("Default", standard),
+            (
+                "Large text",
+                GraphDisplayOptions {
+                    text_size: PlotTextSize::Large,
+                    ..standard
+                },
+            ),
+            (
+                "Technical",
+                GraphDisplayOptions {
+                    markers: true,
+                    palette: GraphPalette::Klippel,
+                    ..standard
+                },
+            ),
+        ];
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
             .when(!cfg!(target_family = "wasm"), |el| {
                 el.child(
-                    self.choose(
+                    self.form_select(
                         "settings-gallery-columns",
                         self.tr(crate::strings::Text::GraphsPerRow),
                         self.local_state.values().gallery_columns,
@@ -510,11 +878,11 @@ impl SpinoramaApp {
                 )
             })
             .child(
-                self.choose(
+                self.form_select(
                     "settings-plot-scope",
                     "Plot defaults for",
                     self.settings.family,
-                    std::iter::once((None, "All plots".into()))
+                    std::iter::once((None, "All charts".into()))
                         .chain(PlotFamily::ALL.map(|family| (Some(family), family.label().into())))
                         .collect(),
                     cx,
@@ -530,7 +898,11 @@ impl SpinoramaApp {
                         .flex()
                         .flex_col()
                         .gap_2()
-                        .child(title(self.tr(crate::strings::Text::PlotPresets)))
+                        .max_w(px(440.0))
+                        .child(Self::settings_heading(
+                            self.tr(crate::strings::Text::PlotPresets),
+                            cx,
+                        ))
                         .child(
                             div().flex().flex_wrap().gap_2().children(
                                 builtins
@@ -633,119 +1005,179 @@ impl SpinoramaApp {
                                         ))
                                 }),
                         )
-                        .child(with_software_keyboard(
-                            Input::new("settings-preset-name")
-                                .aria_label("Plot preset name")
-                                .placeholder("Plot preset name")
-                                .value(self.settings.preset_name.clone())
-                                .on_text_change(move |value, _, cx| {
-                                    let _ = editor.update(cx, |app, cx| {
-                                        app.settings.preset_name = value.into();
-                                        cx.notify();
-                                    });
-                                })
-                                .on_submit(move |value, _, cx| {
-                                    let _ = submit.update(cx, |app, cx| {
-                                        app.settings.preset_name = value.into();
-                                        app.save_plot_preset();
-                                        cx.notify();
-                                    });
-                                }),
-                        ))
-                        .child(Self::plot_control_action(
-                            "settings-save-preset",
-                            Button::new(
-                                "settings-save-preset",
-                                self.tr(crate::strings::Text::SavePlotPreset),
-                            )
-                            .full_width(true),
-                            "Save plot preset",
-                            cx,
-                            |app, _, _| app.save_plot_preset(),
-                        )),
+                        .child(
+                            div()
+                                .flex()
+                                .gap_2()
+                                .max_w(px(440.0))
+                                .when(self.form_width(cx) < 460.0, |row| row.flex_col())
+                                .when(self.form_width(cx) >= 460.0, |row| row.items_center())
+                                .child(
+                                    div().flex_1().min_w_0().child(with_software_keyboard(
+                                        Input::new("settings-preset-name")
+                                            .aria_label("Plot preset name")
+                                            .placeholder("Plot preset name")
+                                            .value(self.settings.preset_name.clone())
+                                            .on_text_change(move |value, _, cx| {
+                                                let _ = editor.update(cx, |app, cx| {
+                                                    app.settings.preset_name = value.into();
+                                                    cx.notify();
+                                                });
+                                            })
+                                            .on_submit(move |value, _, cx| {
+                                                let _ = submit.update(cx, |app, cx| {
+                                                    app.settings.preset_name = value.into();
+                                                    app.save_plot_preset();
+                                                    cx.notify();
+                                                });
+                                            }),
+                                    )),
+                                )
+                                .child(Self::plot_control_action(
+                                    "settings-save-preset",
+                                    Button::new(
+                                        "settings-save-preset",
+                                        self.tr(crate::strings::Text::SavePlotPreset),
+                                    )
+                                    .full_width(self.form_width(cx) < 460.0),
+                                    "Save plot preset",
+                                    cx,
+                                    |app, _, _| app.save_plot_preset(),
+                                )),
+                        ),
                 )
             })
             .child(self.render_plot_settings(cx))
-            .child(self.choose(
-                "settings-units",
-                self.tr(crate::strings::Text::SpecificationUnits),
-                self.local_state.values().units,
-                vec![
-                    (Units::Metric, "Metric".into()),
-                    (Units::Imperial, "Imperial".into()),
-                ],
-                cx,
-                |app, units, _cx| {
-                    app.update_plot_preferences(|preferences| {
-                        preferences.units = units;
-                        Ok(())
-                    });
-                },
-            ))
-            .when_some(
-                self.settings
-                    .notice
-                    .as_ref()
-                    .or(self.local_state.load_error.as_ref()),
-                |el, status| el.child(div().text_color(theme.text_secondary).child(status.clone())),
-            )
             .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap_2()
-                    .child(Self::plot_control_action(
-                        "settings-help",
-                        Button::new("settings-help", self.tr(crate::strings::Text::HelpAndLinks)),
-                        "Help and links",
-                        cx,
-                        |app, _, cx| app.open_help(cx),
-                    ))
-                    .child(Self::plot_control_action(
-                        "settings-reset",
-                        Button::new(
-                            "settings-reset",
-                            self.tr(crate::strings::Text::ResetAppearanceAndPlots),
-                        ),
-                        "Reset appearance and plots",
-                        cx,
-                        |app, _, _| {
-                            let defaults = GraphDisplayOptions::default();
-                            app.update_plot_preferences(|preferences| {
-                                preferences.appearance = Some(Appearance::System);
-                                preferences.graph_options = Some(defaults);
-                                preferences.plot_families.clear();
-                                preferences.pinned_graphs.clear();
-                                preferences.pinned_headphone_graphs.clear();
-                                preferences.units = Units::Metric;
-                                preferences.gallery_columns = GalleryColumns::default();
-                                Ok(())
-                            });
-                            if app.settings.notice.is_none() {
-                                app.settings.family = None;
-                                app.reset_speaker_graph_view();
-                            }
+                div().flex().child(Self::plot_control_action(
+                    "settings-reset-charts",
+                    Button::new(
+                        "settings-reset-charts",
+                        if self.settings.family.is_some() {
+                            "Reset this family"
+                        } else {
+                            "Reset chart defaults"
                         },
-                    )),
-            );
+                    )
+                    .variant(ButtonVariant::Secondary),
+                    if self.settings.family.is_some() {
+                        "Reset this family"
+                    } else {
+                        "Reset chart defaults"
+                    },
+                    cx,
+                    |app, _, _| {
+                        let scope = app.settings.family;
+                        app.update_plot_preferences(|preferences| {
+                            if let Some(family) = scope {
+                                preferences.plot_families.remove(&family);
+                            } else {
+                                preferences.graph_options = Some(GraphDisplayOptions::default());
+                                preferences.plot_families.clear();
+                            }
+                            Ok(())
+                        });
+                        if app.settings.notice.is_none() {
+                            app.settings.notice = Some(if scope.is_some() {
+                                "Chart family reset to the shared defaults.".into()
+                            } else {
+                                "Chart defaults reset.".into()
+                            });
+                        }
+                    },
+                )),
+            )
+    }
+
+    fn render_about_settings(&self, cx: &mut Context<Self>) -> Div {
         div()
-            .size_full()
             .flex()
             .flex_col()
-            .child(self.render_navigation(cx))
-            .child(
-                div()
-                    .id("settings-body")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .p(px(design.spacing.card_padding))
-                    .child(body),
+            .gap(px(cx.design().spacing.section_gap))
+            .child(Self::settings_heading("Spinorama", cx))
+            .child(format!("Version {}", env!("CARGO_PKG_VERSION")))
+            .child(Self::plot_control_action(
+                "settings-help",
+                Button::new("settings-help", "Help"),
+                "Help",
+                cx,
+                |app, _, cx| app.open_help(cx),
+            ))
+            .children(
+                [
+                    ("Website", "https://www.spinorama.org/"),
+                    ("Source code", "https://github.com/spinorama-org/spinorama"),
+                    (
+                        "Licences",
+                        "https://github.com/spinorama-org/spinorama/blob/develop/LICENSE",
+                    ),
+                    (
+                        "Report an issue",
+                        "https://github.com/spinorama-org/spinorama/issues",
+                    ),
+                ]
+                .map(|(label, url)| {
+                    Button::new(label, format!("{label} ↗"))
+                        .aria_label(format!("{label} (external)"))
+                        .on_click(move |_, cx| crate::links::open_website(url, cx))
+                }),
             )
+    }
+
+    fn render_reset_app_settings(&self, cx: &mut Context<Self>) -> Div {
+        let row = div().flex().flex_col().gap_2();
+        if !self.settings.confirm_reset {
+            return row.child(
+                Button::new("settings-open-reset", "Reset app settings").on_click_event(
+                    cx.listener(|app, _, _, cx| {
+                        app.settings.confirm_reset = true;
+                        cx.notify();
+                    }),
+                ),
+            );
+        }
+        row.child("Restore default appearance, chart settings, gallery layout, units and language. Remove pinned graphs. Saved products, views, presets, measurements and downloads are kept.")
+            .child(div().flex().flex_wrap().gap_2()
+                .child(Button::new("settings-confirm-reset", "Reset app settings")
+                    .variant(ButtonVariant::Destructive)
+                    .on_click_event(cx.listener(|app, _, _, cx| {
+                        app.update_plot_preferences(|preferences| {
+                            preferences.appearance = Some(Appearance::System);
+                            preferences.theme = None;
+                            preferences.language = None;
+                            preferences.graph_options = Some(GraphDisplayOptions::default());
+                            preferences.plot_families.clear();
+                            preferences.pinned_graphs.clear();
+                            preferences.pinned_headphone_graphs.clear();
+                            preferences.units = Units::Metric;
+                            preferences.gallery_columns = GalleryColumns::default();
+                            Ok(())
+                        });
+                        if app.settings.notice.is_none() {
+                            app.settings.confirm_reset = false;
+                            app.language = Default::default();
+                            if cx.try_global::<gpui_ui_kit::i18n::I18nState>().is_some() {
+                                cx.global_mut::<gpui_ui_kit::i18n::I18nState>().set_language(app.language);
+                            }
+                            app.settings.family = None;
+                            app.settings.preview_family = None;
+                            app.reset_speaker_graph_view();
+                            app.settings.notice = Some("App settings reset.".into());
+                        }
+                        cx.notify();
+                    })))
+                .child(Button::new("settings-cancel-reset", "Cancel")
+                    .on_click_event(cx.listener(|app, _, _, cx| {
+                        app.settings.confirm_reset = false;
+                        cx.notify();
+                    }))))
     }
 
     fn render_plot_settings(&self, cx: &mut Context<Self>) -> Div {
         let family = self.settings.family;
+        let width = self.form_width(cx);
+        let beside = width >= 900.0;
+        let preview_width = if beside { width - 456.0 } else { width };
         let preview = family
             .or(self.settings.preview_family)
             .unwrap_or(PlotFamily::Spinorama);
@@ -850,18 +1282,15 @@ impl SpinoramaApp {
                     }),
             )
         };
-        div()
+        let preview_panel = div()
             .flex()
             .flex_col()
             .gap_2()
-            .child(
-                div()
-                    .font_weight(FontWeight::BOLD)
-                    .child(self.tr(crate::strings::Text::PlotDisplay)),
-            )
+            .min_w_0()
+            .when(beside, |panel| panel.flex_1())
             .when(family.is_none(), |el| {
                 el.child(
-                    self.choose(
+                    self.form_select(
                         "settings-preview-graph",
                         "Preview graph",
                         preview,
@@ -876,13 +1305,18 @@ impl SpinoramaApp {
             .child(super::settings_preview::render(
                 preview,
                 options,
-                self.content_width.min(720.0),
+                preview_width.min(720.0),
                 cx,
-            ))
+            ));
+        let fields = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .when(beside, |panel| panel.w(px(440.0)).flex_none())
             .when(preview == PlotFamily::Frequency, |el| {
                 el.child(controls(&phase_controls, cx))
             })
-            .child(self.choose(
+            .child(self.form_select(
                 "settings-text",
                 "Chart text size",
                 options.text_size,
@@ -899,7 +1333,7 @@ impl SpinoramaApp {
                 !matches!(family, Some(PlotFamily::Summary | PlotFamily::Headphone)),
                 |el| {
                     el.child(
-                        self.choose(
+                        self.form_select(
                             "settings-paired-arrangement",
                             "Paired plots",
                             options.paired_arrangement,
@@ -918,7 +1352,7 @@ impl SpinoramaApp {
             )
             .when(family != Some(PlotFamily::Contour), |el| {
                 el.child(
-                    self.choose(
+                    self.form_select(
                         "settings-legend-position",
                         "Legend position",
                         options.legend_position,
@@ -939,7 +1373,7 @@ impl SpinoramaApp {
                 ),
                 |el| {
                     el.child(
-                        self.choose(
+                        self.form_select(
                             "settings-legend-labels",
                             "Legend labels",
                             options.legend_labels,
@@ -956,7 +1390,7 @@ impl SpinoramaApp {
             )
             .when(curve, |el| {
                 el.child(
-                    self.choose(
+                    self.form_select(
                         "settings-line-width",
                         "Curve line width",
                         options.line_width,
@@ -971,40 +1405,98 @@ impl SpinoramaApp {
                 )
             })
             .when(palette, |el| {
+                let theme = cx.theme();
+                let defaults = crate::utils::cea2034_colors();
                 el.child(
-                    self.choose(
-                        "settings-palette",
-                        "Curve palette",
-                        options.palette,
-                        GraphPalette::ALL
-                            .map(|value| (value, value.label().into()))
-                            .to_vec(),
-                        cx,
-                        |app, palette, _cx| {
-                            app.edit_settings_display(|options| options.palette = palette)
-                        },
-                    ),
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            self.form_select(
+                                "settings-palette",
+                                "Curve palette",
+                                options.palette,
+                                GraphPalette::ALL
+                                    .map(|value| (value, value.label().into()))
+                                    .to_vec(),
+                                cx,
+                                |app, palette, _cx| {
+                                    app.edit_settings_display(|options| options.palette = palette)
+                                },
+                            ),
+                        )
+                        .child(
+                            div().flex().gap_1().children(
+                                [
+                                    "On Axis",
+                                    "Listening Window",
+                                    "Early Reflections",
+                                    "Sound Power",
+                                ]
+                                .into_iter()
+                                .enumerate()
+                                .filter_map(|(index, name)| {
+                                    let color = options
+                                        .palette
+                                        .color(index)
+                                        .or_else(|| defaults.get(name).copied())?;
+                                    Some(
+                                        div().size(px(12.0)).rounded_sm().bg(
+                                            crate::render::curve_color(
+                                                color,
+                                                options.palette,
+                                                &theme,
+                                            )
+                                            .to_rgba(),
+                                        ),
+                                    )
+                                }),
+                            ),
+                        ),
                 )
             })
             .when(contour, |el| {
+                let scale = options.contour_palette.color_scale();
                 el.child(
-                    self.choose(
-                        "settings-contour-palette",
-                        "Contour color scale",
-                        options.contour_palette,
-                        super::COLORMAPS
-                            .map(|value| (value, value.label().into()))
-                            .to_vec(),
-                        cx,
-                        |app, palette, _cx| {
-                            app.edit_settings_display(|options| options.contour_palette = palette)
-                        },
-                    ),
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            self.form_select(
+                                "settings-contour-palette",
+                                "Contour color scale",
+                                options.contour_palette,
+                                super::COLORMAPS
+                                    .map(|value| (value, value.label().into()))
+                                    .to_vec(),
+                                cx,
+                                |app, palette, _cx| {
+                                    app.edit_settings_display(|options| {
+                                        options.contour_palette = palette
+                                    })
+                                },
+                            ),
+                        )
+                        .child(
+                            div()
+                                .w(px(64.0))
+                                .h(px(10.0))
+                                .flex()
+                                .rounded_sm()
+                                .overflow_hidden()
+                                .children((0..=15).map(|index| {
+                                    div().flex_1().bg(scale(f64::from(index) / 15.0).to_rgba())
+                                })),
+                        ),
                 )
             })
             .when(contour && options.colorbar, |el| {
                 el.child(
-                    self.choose(
+                    self.form_select(
                         "settings-scale-length",
                         "Scale length",
                         options.contour_scale_length,
@@ -1020,7 +1512,7 @@ impl SpinoramaApp {
                     ),
                 )
                 .child(
-                    self.choose(
+                    self.form_select(
                         "settings-scale-thickness",
                         "Scale thickness",
                         options.contour_scale_thickness,
@@ -1038,7 +1530,7 @@ impl SpinoramaApp {
             })
             .when(frequency, |el| {
                 el.child(
-                    self.choose(
+                    self.form_select(
                         "settings-smoothing",
                         "Smoothing",
                         options.smooth,
@@ -1052,7 +1544,7 @@ impl SpinoramaApp {
                     ),
                 )
                 .child(
-                    self.choose(
+                    self.form_select(
                         "settings-range",
                         "SPL range",
                         options.spl_range,
@@ -1088,7 +1580,24 @@ impl SpinoramaApp {
                         cx.notify();
                     })),
                 )
-            })
+            });
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .font_weight(FontWeight::BOLD)
+                    .child(self.tr(crate::strings::Text::PlotDisplay)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap_4()
+                    .when(!beside, |row| row.flex_col())
+                    .child(preview_panel)
+                    .child(fields),
+            )
     }
 
     fn render_pinned_settings<T: Clone + PartialEq + 'static>(
@@ -1147,13 +1656,43 @@ impl SpinoramaApp {
                     })
                     .collect();
                 let pin = pin.clone();
+                let destination = pin.clone();
+                let name = label.clone();
                 let id = format!("pin-remove-{label}");
                 div()
+                    .id((title, position))
                     .flex()
                     .flex_wrap()
                     .items_center()
                     .gap_2()
-                    .child(div().flex_1().min_w(px(120.0)).child(label.clone()))
+                    .on_drop(cx.listener(move |app, origin: &T, _, cx| {
+                        app.change_graph_pins(
+                            |preferences| {
+                                let pins = list(preferences);
+                                if let Some(from) = pins.iter().position(|item| item == origin)
+                                    && let Some(to) =
+                                        pins.iter().position(|item| item == &destination)
+                                    && from != to
+                                {
+                                    let moved = pins.remove(from);
+                                    pins.insert(to, moved);
+                                }
+                            },
+                            cx,
+                        );
+                    }))
+                    .child(
+                        div()
+                            .id(("drag-pin", position))
+                            .cursor(gpui::CursorStyle::OpenHand)
+                            .p_2()
+                            .text_color(cx.theme().text_secondary)
+                            .child("⠿")
+                            .on_drag(pin.clone(), move |_, _, _, cx| {
+                                cx.new(|_| PinDragPreview(name.clone()))
+                            }),
+                    )
+                    .child(div().flex_1().min_w(px(110.0)).child(label.clone()))
                     .children(moves)
                     .child(Self::plot_control_action(
                         id.clone(),
@@ -1192,7 +1731,15 @@ mod tests {
         cx.simulate_window_resize(window.into(), size(px(390.0), px(844.0)));
         let mut cx = VisualTestContext::from_window(window.into(), cx);
         cx.run_until_parked();
-        for selector in ["open-settings", "settings-theme-Light", "settings-preset-1"] {
+        for selector in [
+            "open-root-menu",
+            "open-settings",
+            "settings-appearance",
+            "settings-theme-Light",
+            "navigation-back",
+            "settings-charts",
+            "settings-preset-1",
+        ] {
             let position = cx.debug_bounds(selector).expect(selector).center();
             cx.simulate_mouse_down(position, MouseButton::Left, Modifiers::default());
             cx.simulate_mouse_up(position, MouseButton::Left, Modifiers::default());
@@ -1204,14 +1751,10 @@ mod tests {
                 .unwrap()
                 .expect("enabled accessibility tree");
             for label in [
-                "Appearance",
-                "System",
-                "Light",
-                "Dark",
+                "Navigate path: Charts",
                 "Large text",
                 "Save plot preset",
-                "Help and links",
-                "Reset appearance and plots",
+                "Reset chart defaults",
             ] {
                 assert!(tree.contains(&format!("\"{label}\"")), "{label}: {tree}");
             }
@@ -1260,6 +1803,7 @@ mod tests {
             cx.simulate_keystrokes("enter");
             cx.run_until_parked();
         };
+        click(&mut cx, "settings-appearance");
         // Theme choices: Auto, then ThemeVariant::all (Dark, Light, Midnight).
         pick(&mut cx, "settings-theme-variant-trigger", 3);
         window
@@ -1267,6 +1811,8 @@ mod tests {
                 assert_eq!(cx.theme().variant, ThemeVariant::Midnight);
             })
             .unwrap();
+        click(&mut cx, "navigation-back");
+        click(&mut cx, "settings-units-language");
         pick(&mut cx, "settings-language-trigger", 1);
         window
             .update(&mut cx, |app, _, _| {
@@ -1280,14 +1826,14 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn offline_pack_follows_brands_and_reports_new_speakers(cx: &mut TestAppContext) {
+    async fn downloads_follow_brands_and_reports_new_speakers(cx: &mut TestAppContext) {
         cx.set_global(gpui_ui_kit::theme::ThemeState::new());
         cx.set_global(gpui_design::DesignSystemState::new());
         let directory = tempfile::tempdir().unwrap();
         let window = cx.add_window(|_, cx| {
             let mut app =
                 SpinoramaApp::with_local_state(LocalState::open(Some(directory.path())), cx);
-            app.page = Page::Settings;
+            app.open_saved_category(super::super::navigation::SavedCategory::Downloads);
             app.catalog = Some(serde_json::from_str(crate::analytics::FIXTURE).unwrap());
             app.catalog_load = crate::types::LoadState::Loaded;
             app
@@ -1325,6 +1871,7 @@ mod tests {
             let mut app =
                 SpinoramaApp::with_local_state(LocalState::open(Some(directory.path())), cx);
             app.page = Page::Settings;
+            app.settings.category = Some(SettingsCategory::Charts);
             app.edit_plot_defaults(None, |options| options.text_size = PlotTextSize::Large);
             app.edit_plot_defaults(Some(PlotFamily::Frequency), |options| {
                 options.phase_wrap = false;
@@ -1363,6 +1910,7 @@ mod tests {
         cx.simulate_window_resize(restored.into(), size(px(390.0), px(844.0)));
         let mut phone = VisualTestContext::from_window(restored.into(), cx);
         phone.run_until_parked();
+        click(&mut phone, "settings-charts");
         click(&mut phone, "settings-user-preset-0");
         restored
             .update(&mut phone, |app, _, _| {
@@ -1387,6 +1935,7 @@ mod tests {
             let mut app =
                 SpinoramaApp::with_local_state(LocalState::open(Some(directory.path())), cx);
             app.page = Page::Settings;
+            app.settings.category = Some(SettingsCategory::Charts);
             app.settings.family = Some(PlotFamily::Frequency);
             app
         });
@@ -1424,6 +1973,7 @@ mod tests {
         let window = cx.add_window(|_, cx| {
             let mut app = SpinoramaApp::new_offline(cx);
             app.page = Page::Settings;
+            app.settings.category = Some(SettingsCategory::Charts);
             app
         });
         cx.simulate_window_resize(window.into(), size(px(390.0), px(844.0)));
@@ -1439,7 +1989,7 @@ mod tests {
             cx.run_until_parked();
             let bounds = cx
                 .debug_bounds("settings-plot-preview")
-                .expect(family.label());
+                .unwrap_or_else(|| panic!("{}", family.label()));
             assert!(bounds.right() <= px(390.0), "{} {bounds:?}", family.label());
             assert_eq!(
                 cx.debug_bounds("settings-paired-arrangement-trigger")
@@ -1492,6 +2042,18 @@ mod tests {
         cx.run_until_parked();
         assert!(cx.debug_bounds("settings-contour-scale").is_none());
         assert!(cx.debug_bounds("settings-contour-field").is_some());
+        let preview = cx.debug_bounds("settings-plot-preview").unwrap();
+        let text_size = cx.debug_bounds("settings-text-trigger").unwrap();
+        assert!(preview.bottom() <= text_size.top());
+        cx.simulate_window_resize(window.into(), size(px(1200.0), px(900.0)));
+        cx.run_until_parked();
+        let preview = cx.debug_bounds("settings-plot-preview").unwrap();
+        let text_size = cx.debug_bounds("settings-text-trigger").unwrap();
+        let scope = cx.debug_bounds("settings-plot-scope-trigger").unwrap();
+        let columns = cx.debug_bounds("settings-gallery-columns-trigger").unwrap();
+        assert!(preview.right() < text_size.left());
+        assert_eq!(scope.left(), columns.left());
+        assert!(text_size.right() <= px(1200.0));
         if let Some(tree) = window
             .update(&mut cx, |_, window, _| window.debug_a11y_tree_json())
             .unwrap()

@@ -52,7 +52,7 @@ impl Rank {
         }
     }
 
-    fn score(self, row: Summary<'_>) -> f64 {
+    pub(crate) fn score(self, row: Summary<'_>) -> f64 {
         match self {
             Self::Recent => row.latest_review_date(),
             Self::Name => 0.0,

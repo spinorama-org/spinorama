@@ -128,12 +128,84 @@ pub(super) fn render(
     opts: &RenderOptions,
 ) -> Result<Vec<u8>> {
     let value: Value = serde_json::from_str(text)?;
-    let trace = value["data"]
+    render_frame(&value, name, graph, width, source, opts, None)
+}
+
+#[derive(Clone, Copy)]
+struct Frame {
+    angle: (f64, f64),
+    level: (f64, f64),
+}
+
+fn contour_trace(value: &Value) -> Result<&Value> {
+    value["data"]
         .as_array()
-        .and_then(|v| v.first())
-        .ok_or_else(|| anyhow::anyhow!("missing contour data"))?;
+        .and_then(|data| data.first())
+        .ok_or_else(|| anyhow::anyhow!("missing contour data"))
+}
+
+fn level_range(trace: &Value) -> (f64, f64) {
+    (
+        trace["zmin"].as_f64().unwrap_or(-30.0),
+        trace["zmax"].as_f64().unwrap_or(3.0),
+    )
+}
+
+pub(super) fn render_pair(
+    texts: [&str; 2],
+    names: [&str; 2],
+    graph: &str,
+    width: u32,
+    sources: [&str; 2],
+    opts: &RenderOptions,
+) -> Result<[Vec<u8>; 2]> {
+    let [a, b] = texts.map(serde_json::from_str::<Value>);
+    let values = [a?, b?];
+    let mut frame = Frame {
+        angle: (0.0, 0.0),
+        level: (f64::INFINITY, f64::NEG_INFINITY),
+    };
+    for value in &values {
+        let trace = contour_trace(value)?;
+        ensure!(trace["type"] == "contour", "not a 2D contour");
+        let angles = axis(trace, "y")?;
+        frame.angle.0 = frame.angle.0.min(angles[0]);
+        frame.angle.1 = frame.angle.1.max(*angles.last().unwrap_or(&0.0));
+        let (lo, hi) = level_range(trace);
+        ensure!(
+            lo.is_finite() && hi.is_finite() && hi > lo,
+            "invalid contour scale range"
+        );
+        frame.level.0 = frame.level.0.min(lo);
+        frame.level.1 = frame.level.1.max(hi);
+    }
+    ensure!(frame.angle.1 > frame.angle.0, "empty contour angle range");
+    let [left, right] = [0, 1].map(|index| {
+        render_frame(
+            &values[index],
+            names[index],
+            graph,
+            width,
+            sources[index],
+            opts,
+            Some(frame),
+        )
+    });
+    Ok([left?, right?])
+}
+
+fn render_frame(
+    value: &Value,
+    name: &str,
+    graph: &str,
+    width: u32,
+    source: &str,
+    opts: &RenderOptions,
+    frame: Option<Frame>,
+) -> Result<Vec<u8>> {
+    let trace = contour_trace(value)?;
     if trace["type"] == "surface" {
-        return surface::render(&value, trace, name, graph, width, source, opts);
+        return surface::render(value, trace, name, graph, width, source, opts);
     }
     ensure!(trace["type"] == "contour", "not a 2D contour");
     let frequencies = axis(trace, "x")?;
@@ -159,8 +231,14 @@ pub(super) fn render(
                 .collect()
         })
         .collect();
-    let z_min = trace["zmin"].as_f64().unwrap_or(-30.0);
-    let z_max = trace["zmax"].as_f64().unwrap_or(3.0);
+    let Frame {
+        angle: (angle_min, angle_max),
+        level: (z_min, z_max),
+    } = frame.unwrap_or_else(|| Frame {
+        angle: (-180.0, 180.0),
+        level: level_range(trace),
+    });
+    let angle_span = angle_max - angle_min;
     if !z_min.is_finite() || !z_max.is_finite() || z_max <= z_min {
         bail!("invalid contour scale range");
     }
@@ -194,7 +272,7 @@ pub(super) fn render(
         })
         .collect();
     for y in y0..y1 {
-        let angle = 180.0 - f64::from(y - y0) / f64::from(y1 - y0) * 360.0;
+        let angle = angle_max - f64::from(y - y0) / f64::from(y1 - y0) * angle_span;
         let Some((row, dy)) = position(&angles, angle) else {
             continue;
         };
@@ -253,8 +331,15 @@ pub(super) fn render(
                 ink,
             );
         }
-        for angle in [-180, -90, 0, 90, 180] {
-            let y = f64::from(y0) + (180.0 - f64::from(angle)) / 360.0 * f64::from(y1 - y0);
+        let ticks = if frame.is_some() {
+            (0..=4)
+                .map(|index| angle_min + f64::from(index) * angle_span / 4.0)
+                .collect()
+        } else {
+            vec![-180.0, -90.0, 0.0, 90.0, 180.0]
+        };
+        for angle in ticks {
+            let y = f64::from(y0) + (angle_max - angle) / angle_span * f64::from(y1 - y0);
             if opts.grid {
                 draw_segment(
                     &mut image,
@@ -264,7 +349,7 @@ pub(super) fn render(
                     0.5,
                 );
             }
-            let label = angle.to_string();
+            let label = format!("{angle:.0}");
             draw_text(
                 &mut image,
                 font,
@@ -378,5 +463,45 @@ mod tests {
             )
             .is_err()
         );
+    }
+}
+
+#[cfg(test)]
+mod pair_tests {
+    use super::*;
+
+    #[test]
+    fn paired_contours_share_the_level_scale_and_leave_unmeasured_angles_blank() {
+        let input = |limit: i32, min, max| {
+            serde_json::json!({"data": [{
+                "type": "contour",
+                "x": [100, 1000, 20000],
+                "y": [-limit, 0, limit],
+                "z": [[-6, -6, -6], [-6, -6, -6], [-6, -6, -6]],
+                "zmin": min,
+                "zmax": max
+            }]})
+            .to_string()
+        };
+        let narrow = input(90, -25, 5);
+        let wide = input(180, -50, 15);
+        let options = RenderOptions {
+            grid: false,
+            ..Default::default()
+        };
+        let panels = render_pair(
+            [&narrow, &wide],
+            ["One", "Two"],
+            "SPL Horizontal Contour",
+            900,
+            ["Vendor", "Vendor"],
+            &options,
+        )
+        .unwrap()
+        .map(|bytes| image::load_from_memory(&bytes).unwrap().to_rgb8());
+        assert_eq!(panels[0].dimensions(), panels[1].dimensions());
+        assert_eq!(panels[0].get_pixel(300, 280), panels[1].get_pixel(300, 280));
+        assert_eq!(panels[0].get_pixel(300, 110).0, [255, 255, 255]);
+        assert_ne!(panels[0].get_pixel(300, 110), panels[1].get_pixel(300, 110));
     }
 }

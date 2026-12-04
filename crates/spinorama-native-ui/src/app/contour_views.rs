@@ -103,12 +103,8 @@ struct Field {
 
 impl Field {
     fn pick(self, at: Point<Pixels>, current: ContourPoint) -> ContourPoint {
-        let x = f64::from(f32::from(
-            (at.x - self.bounds.origin.x) / self.bounds.size.width,
-        ));
-        let y = f64::from(f32::from(
-            (at.y - self.bounds.origin.y) / self.bounds.size.height,
-        ));
+        let x = f64::from((at.x - self.bounds.origin.x) / self.bounds.size.width);
+        let y = f64::from((at.y - self.bounds.origin.y) / self.bounds.size.height);
         let next = match self.projection {
             Projection::Map => {
                 let (low, high) = self.axes.log_frequency;
@@ -236,6 +232,56 @@ enum Step {
     Angle(f64),
 }
 
+pub(super) fn preview_raster(
+    grid: &ContourPlotData,
+    colors: ContourColors,
+    globe: bool,
+) -> Option<image::RgbaImage> {
+    let axes = ContourAxes::from_grid(grid)?;
+    if globe {
+        Some(globe::raster(grid, axes, colors))
+    } else {
+        map_raster(grid, axes, colors)
+    }
+}
+
+fn map_raster(
+    grid: &ContourPlotData,
+    axes: ContourAxes,
+    colors: ContourColors,
+) -> Option<image::RgbaImage> {
+    let width = grid.freq_count.clamp(512, 2048);
+    let height = grid.angle_count.clamp(180, 720);
+    let centers = |start, end, count| {
+        (0..count)
+            .map(|i| super::interpolate_spl(start, end, (i as f64 + 0.5) / count as f64))
+            .collect::<Vec<_>>()
+    };
+    let frequencies: Vec<_> = grid.freq.iter().map(|f| f.ln()).collect();
+    let x = centers(axes.log_frequency.0, axes.log_frequency.1, width);
+    let y = centers(axes.angle.1, axes.angle.0, height);
+    let samples = super::sample_spl_field(&frequencies, &grid.angles, &grid.spl, &x, &y);
+    let color_for = colors.palette.color_scale();
+    let pixels = samples
+        .into_iter()
+        .flat_map(|value| {
+            if value.is_finite() {
+                let c = color_for(colors.color_fraction(value)).to_rgba();
+                // GPUI textures consume BGRA bytes.
+                [
+                    (c.b * 255.0).round() as u8,
+                    (c.g * 255.0).round() as u8,
+                    (c.r * 255.0).round() as u8,
+                    255,
+                ]
+            } else {
+                [0; 4]
+            }
+        })
+        .collect();
+    image::RgbaImage::from_raw(width as u32, height as u32, pixels)
+}
+
 impl SpinoramaApp {
     fn cached_contour_texture(
         &self,
@@ -269,36 +315,7 @@ impl SpinoramaApp {
         colors: ContourColors,
     ) -> Option<Arc<RenderImage>> {
         self.cached_contour_texture(Projection::Map, colors, |grid| {
-            let width = grid.freq_count.clamp(512, 2048);
-            let height = grid.angle_count.clamp(180, 720);
-            let centers = |start, end, count| {
-                (0..count)
-                    .map(|i| super::interpolate_spl(start, end, (i as f64 + 0.5) / count as f64))
-                    .collect::<Vec<_>>()
-            };
-            let frequencies: Vec<_> = grid.freq.iter().map(|f| f.ln()).collect();
-            let x = centers(axes.log_frequency.0, axes.log_frequency.1, width);
-            let y = centers(axes.angle.1, axes.angle.0, height);
-            let samples = super::sample_spl_field(&frequencies, &grid.angles, &grid.spl, &x, &y);
-            let color_for = colors.palette.color_scale();
-            let pixels = samples
-                .into_iter()
-                .flat_map(|value| {
-                    if value.is_finite() {
-                        let c = color_for(colors.color_fraction(value)).to_rgba();
-                        // GPUI textures consume BGRA bytes.
-                        [
-                            (c.b * 255.0).round() as u8,
-                            (c.g * 255.0).round() as u8,
-                            (c.r * 255.0).round() as u8,
-                            255,
-                        ]
-                    } else {
-                        [0; 4]
-                    }
-                })
-                .collect();
-            image::RgbaImage::from_raw(width as u32, height as u32, pixels)
+            map_raster(grid, axes, colors)
         })
     }
 
@@ -425,6 +442,14 @@ impl SpinoramaApp {
     #[cfg(all(target_os = "macos", feature = "capture-bench"))]
     pub(super) fn benchmark_contour_bounds(&self) -> Option<Bounds<Pixels>> {
         Some(self.contour_inspection.field.get()?.bounds)
+    }
+
+    fn select_directivity_view(&mut self, view: ContourView, cx: &mut Context<Self>) {
+        self.change_contour_view(view);
+        if view == ContourView::Radiation {
+            self.load_sphere_directivity(cx);
+        }
+        cx.notify();
     }
 
     pub(super) fn change_contour_view(&mut self, view: ContourView) {
@@ -899,9 +924,6 @@ impl SpinoramaApp {
                 ),
             ]
         };
-        // Segmented control (toolkit ButtonSet) instead of separate
-        // toggle buttons; option wrappers keep the per-mode debug
-        // ids used by tests.
         let mode_entity = cx.entity().clone();
         let mode_list: Vec<(ContourView, &'static str, &'static str)> = modes
             .iter()
@@ -912,48 +934,110 @@ impl SpinoramaApp {
             .iter()
             .find(|&&(mode, _, _, _)| view == mode)
             .map_or("", |&(_, _, label, _)| label);
+
+        let view_control = if super::use_phone_display(self.content_width) {
+            Self::choose(
+                self,
+                "directivity-view",
+                None,
+                view,
+                modes
+                    .iter()
+                    .map(|&(mode, _, _, label)| (mode, label.into()))
+                    .collect(),
+                cx,
+                Self::select_directivity_view,
+            )
+            .aria_label("Directivity view")
+            .into_any_element()
+        } else {
+            gpui_ui_kit::ButtonSet::new(if globe { "globe-mode" } else { "contour-mode" })
+                .options(
+                    modes
+                        .iter()
+                        .map(|&(_, _, label, _)| gpui_ui_kit::ButtonSetOption::new(label, label))
+                        .collect(),
+                )
+                .selected(selected_label)
+                .size(gpui_ui_kit::ButtonSetSize::Xs)
+                .option_wrapper(move |index, segment| {
+                    let (_, id, _) = wrapper_modes[index];
+                    div()
+                        .id(id)
+                        .debug_selector(move || id.to_string())
+                        .flex_none()
+                        .child(segment)
+                        .into_any_element()
+                })
+                .on_change(move |value, _, cx| {
+                    let Some(&(mode, _, _)) = mode_list
+                        .iter()
+                        .find(|(_, _, label)| label == &value.as_ref())
+                    else {
+                        return;
+                    };
+                    mode_entity.update(cx, |app, cx| {
+                        app.select_directivity_view(mode, cx);
+                    });
+                })
+                .into_any_element()
+        };
+        let measurement = self.current_graph().measurement;
+        let renderer = self.current_graph().renderer;
+        let plane = |name: &str| {
+            if name.contains("Vertical") {
+                "Vertical"
+            } else {
+                "Horizontal"
+            }
+        };
+        let plane_control =
+            if measurement.contains("Horizontal") || measurement.contains("Vertical") {
+                let current = plane(measurement);
+                let other = if current == "Horizontal" {
+                    "Vertical"
+                } else {
+                    "Horizontal"
+                };
+                let alternate = measurement.replacen(current, other, 1);
+                let other_index = GRAPH_CATALOG
+                    .iter()
+                    .position(|graph| graph.measurement == alternate && graph.renderer == renderer);
+                other_index.map(|index| {
+                    self.choose(
+                        "directivity-plane",
+                        None,
+                        self.selected_graph_index,
+                        [
+                            (self.selected_graph_index, current.into()),
+                            (index, other.into()),
+                        ]
+                        .into(),
+                        cx,
+                        |app, index, cx| {
+                            if app.selected_graph_index != index {
+                                let probe = app.contour_inspection.point;
+                                let view = app.contour_view();
+                                app.show_speaker_graph(index, cx);
+                                app.contour_inspection.point = probe;
+                                if let Some(view) = view {
+                                    app.select_directivity_view(view, cx);
+                                }
+                            }
+                        },
+                    )
+                    .aria_label("Measurement plane")
+                })
+            } else {
+                None
+            };
         let switch = div()
             .flex()
             .flex_wrap()
             .items_center()
             .gap_1()
-            .child(
-                gpui_ui_kit::ButtonSet::new(if globe { "globe-mode" } else { "contour-mode" })
-                    .options(
-                        modes
-                            .iter()
-                            .map(|&(_, _, label, _)| {
-                                gpui_ui_kit::ButtonSetOption::new(label, label)
-                            })
-                            .collect(),
-                    )
-                    .selected(selected_label)
-                    .size(gpui_ui_kit::ButtonSetSize::Xs)
-                    .option_wrapper(move |index, segment| {
-                        let (_, id, _) = wrapper_modes[index];
-                        div()
-                            .id(id)
-                            .debug_selector(move || id.to_string())
-                            .flex_none()
-                            .child(segment)
-                            .into_any_element()
-                    })
-                    .on_change(move |value, _, cx| {
-                        let Some(&(mode, _, _)) = mode_list
-                            .iter()
-                            .find(|(_, _, label)| label == &value.as_ref())
-                        else {
-                            return;
-                        };
-                        mode_entity.update(cx, |app, cx| {
-                            app.change_contour_view(mode);
-                            if mode == ContourView::Radiation {
-                                app.load_sphere_directivity(cx);
-                            }
-                            cx.notify();
-                        });
-                    }),
-            )
+            .children(plane_control)
+            .child(view_control)
             .child(
                 Self::plot_control(
                     "contour-values-toggle",
@@ -1608,15 +1692,17 @@ mod tests {
             image
                 .as_bytes(0)
                 .unwrap()
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .filter(|pixel| pixel[3] == 255)
                 .collect::<std::collections::HashSet<_>>()
                 .len()
         };
         assert!(palette(&smooth) > CONTOUR_BAND_COUNT as usize);
         assert!((2..=CONTOUR_BAND_COUNT as usize).contains(&palette(&banded)));
-        let smooth = smooth.as_bytes(0).unwrap().chunks_exact(4);
-        let banded = banded.as_bytes(0).unwrap().chunks_exact(4);
+        let smooth = smooth.as_bytes(0).unwrap().as_chunks::<4>().0.iter();
+        let banded = banded.as_bytes(0).unwrap().as_chunks::<4>().0.iter();
         assert!(banded.clone().any(|pixel| pixel[3] == 0));
         assert_eq!(smooth.len(), banded.len());
         assert!(
@@ -1640,8 +1726,13 @@ mod tests {
             crate::types::ContourScaleThickness::Px32
         );
 
-        let show_polar = cx.debug_bounds("contour-show-polar").unwrap().center();
-        click(&mut cx, show_polar);
+        let view = cx
+            .debug_bounds("directivity-view-trigger")
+            .unwrap()
+            .center();
+        click(&mut cx, view);
+        cx.simulate_keystrokes("down enter");
+        cx.run_until_parked();
         assert_eq!(read(&mut cx), (chosen, reading));
         let display = cx.debug_bounds("phone-display").unwrap().center();
         click(&mut cx, display);
@@ -1677,9 +1768,21 @@ mod tests {
             app
         });
 
-        let show_surface = cx.debug_bounds("contour-show-surface").unwrap().center();
-        click(&mut cx, show_surface);
+        let view = cx
+            .debug_bounds("directivity-view-trigger")
+            .unwrap()
+            .center();
+        click(&mut cx, view);
+        cx.simulate_keystrokes("down enter");
+        cx.run_until_parked();
         assert_eq!(read(&mut cx), (polar, reading));
+        if let Some(fallback) = cx.debug_bounds("open-3d-fallback") {
+            assert!(cx.debug_bounds("3d-unavailable").is_some());
+            click(&mut cx, fallback.center());
+            assert!(cx.debug_bounds("contour-map-field").is_some());
+            assert_eq!(read(&mut cx), (polar, reading));
+            return;
+        }
         assert_eq!(
             cx.debug_bounds("contour-colorbar-gradient")
                 .unwrap()
@@ -1817,6 +1920,7 @@ mod tests {
         click(&mut cx, show_map);
         assert_eq!(read(&mut cx), (gap, missing));
 
+        let show_surface = cx.debug_bounds("contour-show-surface").unwrap().center();
         click(&mut cx, show_surface);
         // Make the real renderer fail to produce a mesh while the measured
         // contour stays loaded and available to the fallback view.

@@ -113,6 +113,26 @@ mod tests {
                 }
             }
         }
+        for viewport in [
+            "phone-small",
+            "narrow",
+            "landscape",
+            "tablet-portrait",
+            "tablet-landscape",
+            "desktop-wide",
+        ] {
+            for screen in [
+                "browse",
+                "measurement-picker",
+                "import-preview",
+                "settings-charts",
+                "statistics-configure",
+            ] {
+                assert!(
+                    ids.contains(format!("native-{screen}-{viewport}-light-standard").as_str())
+                );
+            }
+        }
         assert!(ids.contains("native-cea2034-landscape-dark-large"));
         assert!(ids.contains("native-contour-landscape-dark-large"));
         for screen in [

@@ -100,11 +100,12 @@ getMetadata()
 
         function displayPlot(container, measurement, sides, fallback) {
             const options = loadOptions();
-            const graphs = sides.map(side => ({
-                speaker: side.speaker,
-                version: getSpeakerDescriptor(metaSpeakers, side.speaker, side.origin, side.version).version,
-                measurement,
-            }));
+            const graphs = sides.map(side => {
+                const { version, origin } = getSpeakerDescriptor(metaSpeakers, side.speaker, side.origin, side.version);
+                const versions = metaSpeakers[side.speaker].measurements;
+                const source = versions[version] ?? versions[version.replace(/_eq$/, '')];
+                return { speaker: side.speaker, version, origin, measurement, publicApi: source?.public_api };
+            });
             options.colorful = localStorage.getItem('spinorama-graph-colors') === 'color';
             if (!hasBrowserPlotOptions(options)) {
                 fallback();

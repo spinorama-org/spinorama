@@ -285,6 +285,21 @@ fn frequency_bottom_axis(label_size: f32, title_size: f32, tick_size: f32) -> Ax
         .with_tick_size(tick_size)
 }
 
+fn preview_axis_fonts(width: f32, text_scale: f32) -> (f32, f32) {
+    let scale = (width / 800.0).clamp(0.7, 1.2);
+    (
+        (10.0 * scale).round() * text_scale,
+        (12.0 * scale).round() * text_scale,
+    )
+}
+
+pub(crate) fn preview_frequency_axis_height(width: f32, text_scale: f32) -> f32 {
+    let (label, title) = preview_axis_fonts(width, text_scale);
+    frequency_bottom_axis(label, title, frequency_tick_size(width))
+        .with_title("Frequency (Hz)")
+        .total_size()
+}
+
 pub(crate) fn interactive_frequency_axis_height(width: f32, text_scale: f32) -> f32 {
     frequency_bottom_axis(
         11.0 * text_scale,
@@ -308,16 +323,11 @@ pub(crate) fn render_frequency_chart(
     let scale = (chart_width / 800.0).clamp(0.7, 1.2);
     let interactive = cursor.is_some();
     let text_scale = options.text_size.scale();
-    let label_size = if interactive {
-        11.0
+    let (label_size, title_size) = if interactive {
+        (11.0 * text_scale, 12.0 * text_scale)
     } else {
-        (10.0 * scale).round()
-    } * text_scale;
-    let title_size = if interactive {
-        12.0
-    } else {
-        (12.0 * scale).round()
-    } * text_scale;
+        preview_axis_fonts(chart_width, text_scale)
+    };
     let tick_size = frequency_tick_size(chart_width);
 
     let domains = cursor
@@ -356,7 +366,9 @@ pub(crate) fn render_frequency_chart(
             .with_tick_size(tick_size)
             .with_title_padding(super::AXIS_TITLE_PADDING)
     };
-    let left_axis = vertical_axis(AxisConfig::left(), y_domain, y_step).with_title(y_title);
+    let compact_spl = interactive && chart_width < 420.0 && y_title == "SPL (dB)";
+    let left_axis = vertical_axis(AxisConfig::left(), y_domain, y_step)
+        .with_title(if compact_spl { "" } else { y_title });
     let right_axis = has_secondary.then(|| {
         let title = match secondary_title {
             title @ ("DI (dB)" | "Phase (deg)") => title,
@@ -394,6 +406,26 @@ pub(crate) fn render_frequency_chart(
             .total_size()
     };
     let plot_width = (chart_width - left_axis_width - right_axis_width).max(1.0);
+    let spl = y_title == "SPL (dB)";
+    let mut grid = grid_config(plot, log_x, x_domain);
+    if spl && plot.layout.y_axis.tick_values.is_empty() {
+        grid = grid.with_horizontal_values(ticks(y_domain, 5.0));
+    }
+    let minor_grid = (options.grid
+        && spl
+        && f64::from(chart_height) >= (y_domain.1 - y_domain.0) * 4.0)
+        .then(|| {
+            GridConfig::with_lines()
+                .with_vertical_lines(false)
+                .with_dots(false)
+                .with_line_opacity(0.18)
+                .with_horizontal_values(
+                    ticks(y_domain, 1.0)
+                        .into_iter()
+                        .filter(|tick| tick.rem_euclid(5.0) != 0.0)
+                        .collect(),
+                )
+        });
 
     // Fill polygons (pixel space) painted under the lines.
     let x_to_px = |v: f64| -> f32 {
@@ -509,13 +541,50 @@ pub(crate) fn render_frequency_chart(
         Vec::new()
     };
     let has_bands = !bands.is_empty();
+    let phase_markers = visible_scatter.iter().filter_map(|trace| {
+        let positions: Vec<_> = trace
+            .phase_wraps
+            .iter()
+            .copied()
+            .filter(|frequency| x_domain.0 <= *frequency && *frequency <= x_domain.1)
+            .map(x_to_px)
+            .collect();
+        if positions.is_empty() {
+            return None;
+        }
+        let color = trace.color.to_rgba().opacity(0.6);
+        Some(
+            canvas(
+                |_, _, _| (),
+                move |bounds, (), window, _| {
+                    let mut line = PathBuilder::stroke(px(1.0));
+                    for position in &positions {
+                        let x = bounds.origin.x + px(*position);
+                        for offset in (0..chart_height as usize).step_by(5) {
+                            line.move_to(point(x, bounds.origin.y + px(offset as f32)));
+                            line.line_to(point(
+                                x,
+                                bounds.origin.y + px((offset as f32 + 2.0).min(chart_height)),
+                            ));
+                        }
+                    }
+                    if let Ok(line) = line.build() {
+                        window.paint_path(line, color);
+                    }
+                },
+            )
+            .absolute()
+            .inset_0(),
+        )
+    });
     let chart_area = div()
         .w(px(plot_width))
         .h(px(chart_height))
         .relative()
         .bg(ui_theme.surface)
         .children(bands)
-        .child(fill_canvas);
+        .child(fill_canvas)
+        .children(phase_markers);
     let chart_area = if log_x {
         let xs = LogScale::new()
             .domain(x_domain.0, x_domain.1)
@@ -530,7 +599,7 @@ pub(crate) fn render_frequency_chart(
             chart_area.child(render_grid(
                 &xs,
                 &ys,
-                &grid_config(plot, log_x, x_domain),
+                &grid,
                 plot_width,
                 chart_height,
                 &theme,
@@ -538,6 +607,16 @@ pub(crate) fn render_frequency_chart(
         } else {
             chart_area
         };
+        let area = area.when_some(minor_grid.as_ref(), |el, grid| {
+            el.child(render_grid(
+                &xs,
+                &ys,
+                grid,
+                plot_width,
+                chart_height,
+                &theme,
+            ))
+        });
         let area = if let Some(line) = make_zero_line() {
             area.child(line)
         } else {
@@ -558,7 +637,7 @@ pub(crate) fn render_frequency_chart(
             chart_area.child(render_grid(
                 &xs,
                 &ys,
-                &grid_config(plot, log_x, x_domain),
+                &grid,
                 plot_width,
                 chart_height,
                 &theme,
@@ -566,6 +645,16 @@ pub(crate) fn render_frequency_chart(
         } else {
             chart_area
         };
+        let area = area.when_some(minor_grid.as_ref(), |el, grid| {
+            el.child(render_grid(
+                &xs,
+                &ys,
+                grid,
+                plot_width,
+                chart_height,
+                &theme,
+            ))
+        });
         let area = if let Some(line) = make_zero_line() {
             area.child(line)
         } else {
@@ -573,7 +662,46 @@ pub(crate) fn render_frequency_chart(
         };
         add_lines(area, &visible_scatter, &xs, &ys, &ys2, has_secondary)
     };
-    // Preserve axis-bound callouts, including DI anchors and leader lines.
+    let mut fitted = plot
+        .layout
+        .fit_annotations
+        .then(|| super::callouts::Callouts::new(plot_width, chart_height, 3.0 * scale));
+    let clear_of_curves = |(center_x, center_y): (f32, f32), (width, height): (f32, f32)| {
+        let left = center_x - width * 0.5;
+        let top = center_y - height * 0.5 - 2.0;
+        let bottom = center_y + height * 0.5 + 2.0;
+        visible_scatter
+            .iter()
+            .filter(|trace| trace.fill.is_none() && trace.mode != TraceMode::None)
+            .all(|trace| {
+                let range = if trace.secondary_axis {
+                    y2_domain
+                } else {
+                    y_domain
+                };
+                let mut previous: Option<f32> = None;
+                for index in 0..=8 {
+                    let ratio = f64::from((left + width * index as f32 / 8.0) / plot_width);
+                    let frequency = if log_x {
+                        x_domain.0 * (x_domain.1 / x_domain.0).powf(ratio)
+                    } else {
+                        x_domain.0 + ratio * (x_domain.1 - x_domain.0)
+                    };
+                    let y = trace.sample_at(frequency, log_x).map(|(value, _)| {
+                        ((range.1 - value) / (range.1 - range.0)) as f32 * chart_height
+                    });
+                    if let Some(y) = y {
+                        let prior = previous.unwrap_or(y);
+                        if prior.min(y) <= bottom && prior.max(y) >= top {
+                            return false;
+                        }
+                    }
+                    previous = y;
+                }
+                true
+            })
+    };
+    // Preserve publisher positions for standalone graphs.
     let annotation_layer =
         div()
             .absolute()
@@ -595,7 +723,12 @@ pub(crate) fn render_frequency_chart(
                 let font_size = (10.0 * scale).round();
                 let cfg = GlyphTextConfig::horizontal(font_size, Hsla::from(color));
                 let anchor = (x_to_px(a.x), y_px(a.y));
-                let Some((lx, ly)) = a.label else {
+                let preferred = a.label.map(|(x, y)| (x_to_px(x), y_px(y))).or_else(|| {
+                    plot.layout
+                        .fit_annotations
+                        .then_some((anchor.0 + 30.0, anchor.1 - 30.0))
+                });
+                let Some((lx, ly)) = preferred else {
                     return Some(
                         div()
                             .absolute()
@@ -608,10 +741,16 @@ pub(crate) fn render_frequency_chart(
                     + 12.0 * scale)
                     .min(plot_width);
                 let height = (font_size * 1.35 + 12.0 * scale).min(chart_height);
-                let center = (
-                    x_to_px(lx).clamp(width / 2.0, plot_width - width / 2.0),
-                    y_px(ly).clamp(height / 2.0, chart_height - height / 2.0),
-                );
+                let center = if let Some(fitted) = fitted.as_mut() {
+                    fitted.place_where((lx, ly), anchor, (width, height), |center| {
+                        clear_of_curves(center, (width, height))
+                    })?
+                } else {
+                    (
+                        lx.clamp(width / 2.0, plot_width - width / 2.0),
+                        ly.clamp(height / 2.0, chart_height - height / 2.0),
+                    )
+                };
                 let (dx, dy) = (anchor.0 - center.0, anchor.1 - center.1);
                 let edge_t = ((width / 2.0) / dx.abs())
                     .min((height / 2.0) / dy.abs())
@@ -754,13 +893,15 @@ pub(crate) fn render_frequency_chart(
         });
     }
 
-    let x_title: &'static str = if log_x
+    let x_title = if compact_spl {
+        format!("Hz · {:.0} to {:.0} dB", y_domain.0, y_domain.1)
+    } else if log_x
         || plot.layout.x_axis.title.contains("Hz")
         || plot.layout.x_axis.title.is_empty()
     {
-        "Frequency (Hz)"
+        "Frequency (Hz)".to_owned()
     } else {
-        "X"
+        plot.layout.x_axis.title.clone()
     };
     let compact_frequency_labels = interactive && x_domain.1 - x_domain.0 < 1000.0;
     let x_formatter = if interactive {
@@ -1205,6 +1346,21 @@ pub fn render_generic_bars(
     if y_max <= y_min {
         y_max = y_min + 1.0;
     }
+    let y_step = nice_step(y_max - y_min);
+    let y_title = if plot.layout.y_axis.title.is_empty() {
+        "Value"
+    } else {
+        &plot.layout.y_axis.title
+    };
+    let y_axis_config = AxisConfig::left()
+        .with_tick_values(ticks((y_min, y_max), y_step))
+        .with_formatter(formatter_for((y_min, y_max)))
+        .with_title(y_title)
+        .with_label_font_size(label_size)
+        .with_title_font_size(title_size)
+        .with_tick_size(tick_size);
+    let axis_w = y_axis_config.total_size();
+    let chart_width = (chart_width - axis_w).max(1.0);
     let slot = chart_width / categories.len() as f32;
     let series_n = bar_traces.len().max(1) as f32;
     let bar_w = (slot * 0.8 / series_n).max(1.0);
@@ -1312,20 +1468,7 @@ pub fn render_generic_bars(
         area = area.child(render_line(&xs, &ys, &points, &config));
     }
 
-    let y_step = nice_step(y_max - y_min);
-    let y_title: &'static str = if plot.layout.y_axis.title.contains("dB") {
-        "SPL (dB)"
-    } else {
-        "Value"
-    };
-    let y_axis_config = AxisConfig::left()
-        .with_tick_values(ticks((y_min, y_max), y_step))
-        .with_formatter(formatter_for((y_min, y_max)))
-        .with_title(y_title)
-        .with_label_font_size(label_size)
-        .with_title_font_size(title_size)
-        .with_tick_size(tick_size);
-    let axis_w = y_axis_config.total_size();
+    let label_stride = ((label_size * 3.0 / slot).ceil() as usize).max(1);
     div()
         .flex()
         .flex_col()
@@ -1343,16 +1486,92 @@ pub fn render_generic_bars(
             div()
                 .flex()
                 .child(div().w(px(axis_w)).flex_none())
-                .child(div().flex().children(categories.iter().map(|cat| {
+                .child(
                     div()
-                        .w(px(slot))
-                        .flex_none()
-                        .text_center()
-                        .text_size(px(label_size))
-                        .text_color(ui_theme.text_secondary)
-                        .child(cat.clone())
-                }))),
+                        .flex()
+                        .children(categories.iter().enumerate().map(|(index, cat)| {
+                            div()
+                                .w(px(slot))
+                                .flex_none()
+                                .text_center()
+                                .text_size(px(label_size))
+                                .text_color(ui_theme.text_secondary)
+                                .children(index.is_multiple_of(label_stride).then(|| cat.clone()))
+                        })),
+                ),
         )
+        .when(!plot.layout.x_axis.title.is_empty(), |el| {
+            el.child(
+                div()
+                    .w(px(chart_width + axis_w))
+                    .text_center()
+                    .text_size(px(title_size))
+                    .text_color(ui_theme.text_secondary)
+                    .child(plot.layout.x_axis.title.clone()),
+            )
+        })
+}
+
+fn subplot_plot(plot: &PlotData, index: usize) -> Option<PlotData> {
+    let cell = plot.layout.subplots.get(index)?;
+    let traces: Vec<_> = plot
+        .traces
+        .iter()
+        .filter(|trace| trace.subplot == index)
+        .cloned()
+        .collect();
+    let mut x_axis = cell.x_axis.clone();
+    let mut y_axis = cell.y_axis.clone();
+    if cell
+        .title
+        .as_ref()
+        .is_some_and(|title| title.starts_with("Histogram"))
+    {
+        x_axis.title = "Deviation (dB)".into();
+        y_axis.title = "Count".into();
+    }
+    (!traces.is_empty()).then(|| PlotData {
+        traces,
+        layout: PlotLayout {
+            x_axis,
+            y_axis,
+            ..Default::default()
+        },
+    })
+}
+
+fn render_subplot_plot(
+    plot: &PlotData,
+    def: &GraphDef,
+    hidden: &HashSet<String>,
+    (width, height): (f32, f32),
+    theme: &Theme,
+    options: &GraphDisplayOptions,
+) -> Div {
+    if plot
+        .traces
+        .iter()
+        .any(|trace| trace.visible && trace.kind == TraceKind::Bar)
+    {
+        render_generic_bars(plot, hidden, width, height, theme, options.grid)
+    } else {
+        render_generic_freq_chart(plot, def, hidden, width, height, theme, options)
+    }
+}
+
+pub(crate) fn render_generic_subplot(
+    plot: &PlotData,
+    index: usize,
+    def: &GraphDef,
+    hidden: &HashSet<String>,
+    dimensions: (f32, f32),
+    theme: &Theme,
+    options: &GraphDisplayOptions,
+) -> Div {
+    subplot_plot(plot, index).map_or_else(
+        || div().child("No data is available for this panel."),
+        |cell| render_subplot_plot(&cell, def, hidden, dimensions, theme, options),
+    )
 }
 
 /// Renders a `make_subplots` figure: one mini chart per subplot cell.
@@ -1374,56 +1593,22 @@ pub fn render_generic_subplots(
     let title_size = (chart_width / 800.0).clamp(0.7, 1.2) * 10.0;
     let mut container = div().relative().w(px(chart_width)).h(px(chart_height));
     for (index, cell) in plot.layout.subplots.iter().enumerate() {
-        let cell_plot = PlotData {
-            traces: plot
-                .traces
-                .iter()
-                .filter(|trace| trace.subplot == index)
-                .cloned()
-                .collect(),
-            layout: PlotLayout {
-                title: None,
-                x_axis: cell.x_axis.clone(),
-                y_axis: cell.y_axis.clone(),
-                y_axis2: None,
-                annotations: Vec::new(),
-                polar_radial_range: None,
-                hide_zero_line: false,
-                subplots: Vec::new(),
-            },
-        };
-        if cell_plot.traces.is_empty() {
+        let Some(cell_plot) = subplot_plot(plot, index) else {
             continue;
-        }
+        };
         let left = cell.x_domain.0 as f32 * chart_width;
         let top = (1.0 - cell.y_domain.1) as f32 * chart_height;
         let width = ((cell.x_domain.1 - cell.x_domain.0) as f32 * chart_width).max(40.0);
         let height = ((cell.y_domain.1 - cell.y_domain.0) as f32 * chart_height).max(40.0);
         let title_h = if cell.title.is_some() { 15.0 } else { 0.0 };
-        let has_bars = cell_plot
-            .traces
-            .iter()
-            .any(|trace| trace.visible && trace.kind == TraceKind::Bar);
-        let chart = if has_bars {
-            render_generic_bars(
-                &cell_plot,
-                hidden,
-                width,
-                (height - title_h).max(30.0),
-                ui_theme,
-                options.grid,
-            )
-        } else {
-            render_generic_freq_chart(
-                &cell_plot,
-                def,
-                hidden,
-                width,
-                (height - title_h).max(30.0),
-                ui_theme,
-                options,
-            )
-        };
+        let chart = render_subplot_plot(
+            &cell_plot,
+            def,
+            hidden,
+            (width, (height - title_h).max(30.0)),
+            ui_theme,
+            options,
+        );
         let mut cell_div = div()
             .absolute()
             .left(px(left))

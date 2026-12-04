@@ -11,7 +11,7 @@ use crate::analytics::{
 use crate::catalog::{Metric, Number, Summary};
 use crate::links;
 use crate::preferences::{PlotFamily, PlotOverrides, SavedStatistics};
-use crate::speaker_search::{QUALITIES, SORTS, SpeakerSearch};
+use crate::speaker_search::{QUALITIES, SpeakerSearch};
 use crate::types::GraphDisplayOptions;
 use gpui::prelude::*;
 use gpui::{
@@ -28,12 +28,16 @@ use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 
 pub(super) struct Analysis {
+    pub(super) statistics_back: super::navigation::Page,
     pub(super) ranking: SpeakerListState,
+    pub(super) ranking_back: Page,
     pub(super) rank_measurements: Option<String>,
+    pub(super) ranking_measurements_back: Page,
     stats_filter: Filter,
     pub(super) saved: SavedViews,
     query: Query,
     numbers: [String; 8],
+    statistics_draft: Option<StatisticsDraft>,
     chart: Option<Result<Rc<Chart>, String>>,
     pub(super) display: PlotOverrides,
     viewport: Viewport,
@@ -55,6 +59,7 @@ pub(super) struct Analysis {
 impl Default for Analysis {
     fn default() -> Self {
         Self {
+            statistics_back: super::navigation::Page::Explore,
             ranking: SpeakerListState {
                 search: SpeakerSearch {
                     quality: QUALITIES.map(|quality| quality == "High"),
@@ -63,11 +68,14 @@ impl Default for Analysis {
                 },
                 ..SpeakerListState::default()
             },
+            ranking_back: Page::Explore,
             rank_measurements: None,
+            ranking_measurements_back: Page::Ranking,
             stats_filter: Filter::default(),
             saved: SavedViews::default(),
             query: Query::default(),
             numbers: Default::default(),
+            statistics_draft: None,
             chart: None,
             display: PlotOverrides::default(),
             viewport: Viewport::default(),
@@ -87,6 +95,11 @@ impl Default for Analysis {
     }
 }
 
+struct StatisticsDraft {
+    query: Query,
+    numbers: [String; 8],
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum StatisticsScreen {
     Chart,
@@ -95,19 +108,19 @@ enum StatisticsScreen {
     Members(Aggregate),
 }
 
-#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
+#[derive(Clone, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
 struct StatisticsInspection {
     speakers: Vec<String>,
     drill_down: Option<DrillDown>,
 }
 
-#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
+#[derive(Clone, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
 enum DrillDown {
     Nearby(String),
     Members { cohort: Cohort, query: String },
 }
 
-#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
+#[derive(Clone, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
 struct Cohort {
     label: String,
     // Preserve the exact bin edges when the mobile session is serialized.
@@ -143,6 +156,12 @@ impl Cohort {
 #[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
 pub(super) struct StatisticsSession {
     saved: SavedStatistics,
+    #[serde(flatten)]
+    view: StatisticsView,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
+pub(crate) struct StatisticsView {
     expanded: bool,
     show_filters: bool,
     #[serde(default)]
@@ -158,8 +177,7 @@ pub(super) struct StatisticsSession {
     scroll: StatisticsScroll,
 }
 
-#[cfg(any(target_os = "android", target_os = "ios", test))]
-#[derive(Clone, Debug, Default, serde::Deserialize, serde::Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Deserialize, serde::Serialize)]
 struct StatisticsScroll {
     results: f32,
     nearby: f32,
@@ -169,7 +187,7 @@ struct StatisticsScroll {
 #[cfg(any(target_os = "android", target_os = "ios", test))]
 impl StatisticsSession {
     pub(super) fn clear_inspection(&mut self) {
-        self.inspection = None;
+        self.view.inspection = None;
     }
 }
 
@@ -185,12 +203,10 @@ impl StatisticsResults {
         self.scroll.scroll_to_item_strict(0, ScrollStrategy::Top);
     }
 
-    #[cfg(any(target_os = "android", target_os = "ios", test))]
     fn offset_y(&self) -> f32 {
         self.scroll.0.borrow().base_handle.offset().y.into()
     }
 
-    #[cfg(any(target_os = "android", target_os = "ios", test))]
     fn restore_offset(&self, y: f32) {
         let mut scroll = self.scroll.0.borrow_mut();
         let y = if y.is_finite() { y.min(0.0) } else { 0.0 };
@@ -247,6 +263,7 @@ impl Analysis {
                 ..Query::default()
             },
             filter: Filter::default(),
+            view: None,
         });
     }
 
@@ -276,6 +293,13 @@ impl Analysis {
         } else {
             StatisticsScreen::Chart
         };
+        if screen == Screen::StatisticsConfigure {
+            self.query.view = View::Custom;
+            self.statistics_draft = Some(StatisticsDraft {
+                query: self.query,
+                numbers: self.numbers.clone(),
+            });
+        }
         if bins {
             self.results
                 .scroll
@@ -290,8 +314,12 @@ impl Analysis {
     }
 
     fn query(&self) -> Result<Query, String> {
+        Self::parse_query(self.query, &self.numbers)
+    }
+
+    fn parse_query(mut query: Query, numbers: &[String; 8]) -> Result<Query, String> {
         let number = |field: Field| -> Result<Option<f64>, String> {
-            let text = self.numbers[field as usize].trim();
+            let text = numbers[field as usize].trim();
             if text.is_empty() {
                 return Ok(None);
             }
@@ -301,7 +329,6 @@ impl Analysis {
                 .map(Some)
                 .ok_or_else(|| format!("Enter a number for {}.", field.label().to_lowercase()))
         };
-        let mut query = self.query;
         if query.view == View::Value {
             query.price_range = (number(Field::PriceMin)?, number(Field::PriceMax)?);
             query.score_range = (number(Field::ScoreMin)?, number(Field::ScoreMax)?);
@@ -333,6 +360,21 @@ impl Analysis {
             }
         }
         Ok(query)
+    }
+
+    pub(super) fn statistics_draft_open(&self) -> bool {
+        self.statistics_draft.is_some()
+    }
+
+    pub(super) fn cancel_statistics_draft(&mut self) {
+        self.statistics_draft = None;
+        self.dropdown = None;
+    }
+
+    fn draft_query_mut(&mut self) -> &mut Query {
+        self.statistics_draft
+            .as_mut()
+            .map_or(&mut self.query, |draft| &mut draft.query)
     }
 
     fn changed(&mut self) {
@@ -419,13 +461,18 @@ impl Analysis {
         Ok(SavedStatistics {
             query: self.query()?,
             filter: self.stats_filter.clone(),
+            view: None,
         })
     }
 
-    #[cfg(any(target_os = "android", target_os = "ios", test))]
-    pub(super) fn session(&self) -> Option<StatisticsSession> {
-        Some(StatisticsSession {
-            saved: self.snapshot().ok()?,
+    pub(super) fn snapshot_view(&self) -> Result<SavedStatistics, String> {
+        let mut saved = self.snapshot()?;
+        saved.view = Some(self.statistics_view());
+        Ok(saved)
+    }
+
+    fn statistics_view(&self) -> StatisticsView {
+        StatisticsView {
             expanded: self.statistics_expanded,
             show_filters: self.show_filters,
             show_query_options: self.show_query_options,
@@ -443,22 +490,34 @@ impl Analysis {
                 nearby: self.nearby.offset_y(),
                 members: self.members.offset_y(),
             },
+        }
+    }
+
+    #[cfg(any(target_os = "android", target_os = "ios", test))]
+    pub(super) fn session(&self) -> Option<StatisticsSession> {
+        Some(StatisticsSession {
+            saved: self.snapshot().ok()?,
+            view: self.statistics_view(),
         })
     }
 
     #[cfg(any(target_os = "android", target_os = "ios", test))]
     pub(super) fn restore_session(&mut self, session: StatisticsSession) {
         self.restore(session.saved);
-        self.statistics_expanded = session.expanded;
-        self.show_filters = session.show_filters;
-        self.show_query_options = session.show_query_options && !session.show_filters;
-        self.viewport = session.viewport.validated();
-        self.display = session.display;
-        self.pending_inspection = session.inspection;
-        self.results.restore_offset(session.scroll.results);
-        self.nearby.restore_offset(session.scroll.nearby);
-        self.members.restore_offset(session.scroll.members);
-        if let Some(query) = session.results_query {
+        self.apply_statistics_view(session.view);
+    }
+
+    fn apply_statistics_view(&mut self, view: StatisticsView) {
+        self.statistics_expanded = view.expanded;
+        self.show_filters = view.show_filters;
+        self.show_query_options = view.show_query_options && !view.show_filters;
+        self.viewport = view.viewport.validated();
+        self.display = view.display;
+        self.pending_inspection = view.inspection;
+        self.results.restore_offset(view.scroll.results);
+        self.nearby.restore_offset(view.scroll.nearby);
+        self.members.restore_offset(view.scroll.members);
+        if let Some(query) = view.results_query {
             self.statistics_screen = StatisticsScreen::Results;
             self.results.query = query;
         }
@@ -480,6 +539,7 @@ impl Analysis {
             self.numbers[field as usize] = value;
         }
         self.query = query;
+        self.cancel_statistics_draft();
         self.display = PlotOverrides::default();
         self.statistics_expanded = false;
         self.statistics_screen = StatisticsScreen::Chart;
@@ -488,6 +548,9 @@ impl Analysis {
         self.stats_filter = saved.filter;
         self.dropdown = None;
         self.changed();
+        if let Some(view) = saved.view {
+            self.apply_statistics_view(view);
+        }
     }
 
     pub(super) fn statistics_results_open(&self) -> bool {
@@ -521,6 +584,45 @@ impl Analysis {
         self.chart.as_ref()?.as_ref().ok().map(Rc::as_ref)
     }
 
+    pub(super) fn breadcrumb_view(&self) -> &'static str {
+        if self.query.view == View::Value {
+            "Pareto"
+        } else {
+            self.query.view.label()
+        }
+    }
+
+    pub(super) fn breadcrumb_panel(&self) -> Option<&'static str> {
+        if self.statistics_draft_open() {
+            Some("Configure chart")
+        } else if self.statistics_results_open() {
+            Some("Results")
+        } else if self.show_query_options {
+            Some("Options")
+        } else {
+            None
+        }
+    }
+
+    #[cfg(any(test, target_os = "android"))]
+    pub(super) fn picker_open(&self) -> bool {
+        self.dropdown.is_some()
+    }
+
+    pub(super) fn open_statistics_overview(&mut self) {
+        self.cancel_statistics_draft();
+        self.close_statistics_view();
+        self.show_filters = false;
+        self.show_query_options = true;
+    }
+
+    pub(super) fn open_statistics_chart(&mut self) {
+        self.cancel_statistics_draft();
+        self.show_filters = false;
+        self.show_query_options = false;
+        self.close_statistics_results();
+    }
+
     pub(super) fn statistics_view_title(&self) -> &'static str {
         self.query.view.label()
     }
@@ -539,6 +641,7 @@ impl Analysis {
     }
 
     pub(super) fn open_pareto(&mut self) {
+        self.cancel_statistics_draft();
         self.query.view = View::Value;
         self.close_statistics_view();
         self.changed();
@@ -588,7 +691,90 @@ impl SpinoramaApp {
         cx: &Context<Self>,
         set: impl Fn(&mut Self, T, &mut Context<Self>) + 'static,
     ) -> Select {
-        let selected = choices.iter().position(|(choice, _)| *choice == value);
+        self.choice_picker(
+            id,
+            label.into(),
+            Some(value),
+            choices,
+            cx,
+            move |app, value, _, cx| {
+                set(app, value, cx);
+                if app.page == Page::Statistics && !app.analysis.statistics_draft_open() {
+                    app.analysis.changed();
+                }
+            },
+        )
+    }
+
+    pub(super) fn form_width(&self, cx: &gpui::App) -> f32 {
+        if self.page == Page::Browse {
+            // Browse forms are rendered inside an anchored panel.
+            0.0
+        } else if self.page == Page::Settings && !super::use_phone_display(self.content_width) {
+            self.content_width
+                - super::settings::SETTINGS_INDEX_WIDTH
+                - cx.design().spacing.section_gap
+        } else {
+            self.content_width
+        }
+    }
+
+    pub(super) fn form_select<T: Clone + PartialEq + 'static>(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        value: T,
+        choices: Vec<(T, String)>,
+        cx: &Context<Self>,
+        set: impl Fn(&mut Self, T, &mut Context<Self>) + 'static,
+    ) -> Div {
+        let select = self
+            .choose(id, None, value, choices, cx, set)
+            .aria_label(label);
+        self.form_field(label, select.size(gpui_ui_kit::SelectSize::Sm), cx)
+    }
+
+    pub(super) fn form_field(
+        &self,
+        label: &'static str,
+        control: impl IntoElement,
+        cx: &gpui::App,
+    ) -> Div {
+        let inline = self.form_width(cx) >= 460.0;
+        div()
+            .w_full()
+            .max_w(px(440.0))
+            .flex()
+            .gap_1()
+            .when(inline, |row| row.items_center().gap_3())
+            .when(!inline, |row| row.flex_col())
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().text_secondary)
+                    .when(inline, |label| label.w(px(156.0)).flex_none())
+                    .child(label),
+            )
+            .child(
+                div()
+                    .min_w_0()
+                    .when(inline, |field| field.flex_1())
+                    .child(control),
+            )
+    }
+
+    pub(super) fn choice_picker<T: Clone + PartialEq + 'static>(
+        &self,
+        id: &'static str,
+        label: Option<&'static str>,
+        value: Option<T>,
+        choices: Vec<(T, String)>,
+        cx: &Context<Self>,
+        set: impl Fn(&mut Self, T, &mut gpui::Window, &mut Context<Self>) + 'static,
+    ) -> Select {
+        let selected = choices
+            .iter()
+            .position(|(choice, _)| Some(choice) == value.as_ref());
         let options = choices
             .iter()
             .enumerate()
@@ -618,21 +804,18 @@ impl SpinoramaApp {
                     cx.notify();
                 });
             })
-            .on_change(move |key, _, cx| {
+            .on_change(move |key, window, cx| {
                 let Some((value, _)) = key.parse::<usize>().ok().and_then(|i| choices.get(i))
                 else {
                     return;
                 };
                 let _ = app.update(cx, |app, cx| {
                     app.analysis.dropdown = None;
-                    set(app, value.clone(), cx);
-                    if app.page == Page::Statistics {
-                        app.analysis.changed();
-                    }
+                    set(app, value.clone(), window, cx);
                     cx.notify();
                 });
             });
-        if let Some(label) = label.into() {
+        if let Some(label) = label {
             select = select.label(label);
         }
         if let Some(selected) = selected {
@@ -710,72 +893,28 @@ impl SpinoramaApp {
             Err(error) => (Vec::new(), error, false),
         };
         let count = rows.len();
-        let filter_count = search.active_filters();
-        let filter_label = if filter_count == 0 {
-            "Filters".into()
+        let metrics_width: f32 = RANKING_METRICS.iter().map(|(_, _, width)| width).sum();
+        let spare_width = self.content_width
+            - 2.
+            - metrics_width
+            - RANKING_PRICE_WIDTH
+            - RANKING_MODEL_MIN_WIDTH
+            - RANKING_REVIEW_MIN_WIDTH;
+        let compact = spare_width < 0.;
+        let review_width = RANKING_REVIEW_MIN_WIDTH + (spare_width * 0.4).clamp(0., 112.);
+        let status = if compact {
+            format!("{status} · Default measurements")
         } else {
-            format!("Filters ({filter_count})")
+            format!("{status} · Default measurement in bold")
         };
-        let sort = self.choose(
-            "ranking-sort",
-            "Sort by",
-            search.sort,
-            SORTS
-                .iter()
-                .map(|&r| (r, r.label(&ranking.query).into()))
-                .collect(),
-            cx,
-            |app, value, _cx| {
-                app.analysis.ranking.search.sort = value;
-                app.analysis.ranking.search.reverse = false;
-                app.analysis.ranking.reset_scroll();
-            },
-        );
-        let app = cx.entity().downgrade();
-        let search_app = app.clone();
-        let rows: Vec<_> = rows.into_iter().map(RankingRow::new).collect();
         div()
             .size_full()
             .flex()
             .flex_col()
-            .gap_2()
-            .child(with_software_keyboard_search(
-                SearchBar::new("ranking-search")
-                    .aria_label("Search speaker ranking")
-                    .placeholder("Search by brand or model")
-                    .value(ranking.query.clone())
-                    .on_change(move |text, _, cx| {
-                        let _ = search_app.update(cx, |app, cx| {
-                            app.analysis.ranking.query = text.to_owned();
-                            app.analysis.ranking.reset_scroll();
-                            cx.notify();
-                        });
-                    }),
-            ))
+            .gap_1()
             .child(
                 div()
                     .flex()
-                    .items_end()
-                    .gap_2()
-                    .child(div().flex_1().min_w_0().child(sort))
-                    .when(!search.sort.uses_relevance(&ranking.query), |row| {
-                        row.child(Self::plot_toggle(
-                            "ranking-direction",
-                            "Reverse order",
-                            search.reverse,
-                            cx,
-                            |app, value, _cx| {
-                                let ranking = &mut app.analysis.ranking;
-                                ranking.search.reverse = value;
-                                ranking.reset_scroll();
-                            },
-                        ))
-                    }),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
                     .items_center()
                     .gap_2()
                     .child(
@@ -788,53 +927,50 @@ impl SpinoramaApp {
                             .text_color(theme.text_secondary)
                             .child(status),
                     )
-                    .child(Self::plot_control_action(
-                        "ranking-filters",
-                        Button::new("ranking-filters", filter_label.clone()),
-                        filter_label,
-                        cx,
-                        |app, window, cx| {
-                            dismiss_text_input(window, cx);
-                            app.close_analysis_select();
-                            app.page = Page::SpeakerFilters(SpeakerList::Ranking);
-                        },
-                    ))
                     .when(valid, |el| el.children(self.ranking_link_button(cx))),
             )
             .when(count > 0, |el| {
-                // Website-style ranking table: one row per speaker,
-                // metric cells stack every measurement version with
-                // the default measurement in bold. Pagination matches
-                // the website scores page (20 per page).
+                // The full comparison table needs more width than the compact result view.
                 const PAGE_SIZE: usize = 20;
+                let lead = match search.sort {
+                    Rank::Metric(metric) => metric,
+                    _ => Metric::Score,
+                };
                 let total_pages = count.div_ceil(PAGE_SIZE).max(1);
                 let page = ranking.page.clamp(1, total_pages);
                 let offset = (page - 1) * PAGE_SIZE;
-                let page_rows: Vec<_> = rows.into_iter().skip(offset).take(PAGE_SIZE).collect();
+                let page_rows: Vec<_> = rows
+                    .into_iter()
+                    .skip(offset)
+                    .take(PAGE_SIZE)
+                    .map(|row| RankingRow::new(row, lead))
+                    .collect();
                 let entity = cx.entity().downgrade();
                 let open_entity = entity.clone();
                 let versions_entity = entity.clone();
-                let stacked = |lines: Vec<(String, bool)>| {
-                    div()
-                        .flex()
-                        .flex_col()
-                        .children(lines.into_iter().map(|(line, bold)| {
-                            let cell = div().truncate().child(line);
-                            if bold {
-                                cell.font_weight(FontWeight::BOLD)
-                            } else {
-                                cell
-                            }
-                        }))
-                        .into_any_element()
-                };
+                let review_entity = entity.clone();
                 let metric_cell = |column: usize| {
-                    move |row: &RankingRow, _: usize, _: &mut gpui::Window, _: &mut gpui::App| {
-                        stacked(
-                            row.versions
-                                .iter()
-                                .map(|(is_default, cells)| (cells[column].clone(), *is_default))
-                                .collect(),
+                    move |row: &RankingRow,
+                          row_index: usize,
+                          _: &mut gpui::Window,
+                          _: &mut gpui::App| {
+                        div().w_full().min_w_0().flex().flex_col().children(
+                            row.versions.iter().enumerate().map(
+                                |(version, (is_default, cells))| {
+                                    div()
+                                        .debug_selector(move || {
+                                            format!("ranking-metric-{row_index}-{version}-{column}")
+                                        })
+                                        .h_6()
+                                        .flex_none()
+                                        .flex()
+                                        .items_center()
+                                        .when(*is_default, |cell| {
+                                            cell.font_weight(FontWeight::BOLD)
+                                        })
+                                        .child(div().truncate().child(cells[column].clone()))
+                                },
+                            ),
                         )
                     }
                 };
@@ -842,7 +978,7 @@ impl SpinoramaApp {
                     .aria_label("Speaker ranking")
                     .column(
                         Column::new("brand", "Brand Model")
-                            .min_width(px(180.0))
+                            .min_width(px(if compact { 0. } else { RANKING_MODEL_MIN_WIDTH }))
                             .cell_render(move |row: &RankingRow, index, _, _| {
                                 let global = offset + index;
                                 let name = row.name.clone();
@@ -851,107 +987,120 @@ impl SpinoramaApp {
                                     let name = row.name.clone();
                                     let label = format!("{} measurements", row.measurement_count);
                                     let entity = versions_entity.clone();
-                                    div()
-                                        .id(("ranking-versions", global))
-                                        .debug_selector(move || {
-                                            format!("ranking-versions-{global}")
-                                        })
-                                        .role(Role::Button)
-                                        .aria_label(format!("{label} for {}", row.name))
-                                        .tab_index(0)
-                                        .flex_none()
-                                        .px_2()
-                                        .rounded_md()
-                                        .border_1()
-                                        .cursor_pointer()
-                                        .text_sm()
-                                        .on_click(move |_, window, cx| {
+                                    ranking_action(
+                                        ("ranking-versions", global),
+                                        label.clone(),
+                                        format!("{label} for {}", row.name),
+                                        move |window, cx| {
                                             dismiss_text_input(window, cx);
                                             let _ = entity.update(cx, |app, cx| {
                                                 app.close_analysis_select();
                                                 app.analysis.rank_measurements = Some(name.clone());
+                                                app.analysis.ranking_measurements_back =
+                                                    Page::Ranking;
                                                 app.page = Page::RankingMeasurements;
                                                 cx.notify();
                                             });
-                                        })
-                                        .child(label)
+                                        },
+                                    )
+                                    .debug_selector(move || format!("ranking-versions-{global}"))
+                                    .text_xs()
                                 });
                                 div()
                                     .debug_selector(move || format!("rank-speaker-{global}"))
                                     .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(
-                                        div().flex_1().min_w_0().child(
-                                            Button::new(
-                                                ElementId::NamedInteger(
-                                                    "rank-speaker".into(),
-                                                    global as u64,
-                                                ),
-                                                row.name.clone(),
-                                            )
-                                            .variant(ButtonVariant::Ghost)
-                                            .full_width(true)
-                                            .on_click(
-                                                move |_, cx| {
-                                                    let _ = open.update(cx, |app, cx| {
-                                                        app.open_catalog_speaker(&name, cx);
-                                                    });
-                                                },
-                                            ),
-                                        ),
-                                    )
+                                    .w_full()
+                                    .min_w_0()
+                                    .flex_col()
+                                    .justify_center()
+                                    .child(ranking_action(
+                                        ("rank-speaker", global),
+                                        row.name.clone(),
+                                        row.name.clone(),
+                                        move |_, cx| {
+                                            let _ = open.update(cx, |app, cx| {
+                                                app.open_catalog_speaker(&name, cx);
+                                            });
+                                        },
+                                    ))
                                     .children(versions)
                                     .into_any_element()
                             }),
-                    )
-                    .column(
-                        Column::new("price", "USD")
-                            .width(px(64.0))
-                            .cell_render(|row: &RankingRow, _, _, _| row.price.clone()),
-                    )
-                    .column(
-                        Column::new("reviews", "Reviews")
-                            .width(px(150.0))
+                    );
+                if compact {
+                    let column = ranking_sort_column(Rank::Metric(lead));
+                    let title = RANKING_METRICS
+                        .iter()
+                        .find_map(|(id, title, _)| (Some(*id) == column).then_some(*title))
+                        .unwrap_or(lead.label());
+                    table = table.column(
+                        Column::new("leading-value", title)
+                            .width(px(116.0))
+                            .sortable(false)
                             .cell_render(move |row: &RankingRow, _, _, _| {
-                                stacked(
-                                    row.reviews
-                                        .iter()
-                                        .map(|review| (review.clone(), false))
-                                        .collect(),
-                                )
+                                ranking_number(row.leading_value)
                             }),
-                    )
-                    .column(
-                        Column::new("f3", "-3dB")
-                            .width(px(64.0))
-                            .cell_render(metric_cell(0)),
-                    )
-                    .column(
-                        Column::new("flatness", "Flat.")
-                            .width(px(76.0))
-                            .cell_render(metric_cell(1)),
-                    )
-                    .column(
-                        Column::new("tone", "Tone")
-                            .width(px(56.0))
-                            .cell_render(metric_cell(2)),
-                    )
-                    .column(
-                        Column::new("sub", "w/sub")
-                            .width(px(60.0))
-                            .cell_render(metric_cell(3)),
-                    )
-                    .column(
-                        Column::new("eq", "w/eq")
-                            .width(px(56.0))
-                            .cell_render(metric_cell(4)),
-                    )
-                    .column(
-                        Column::new("both", "w/both")
-                            .width(px(64.0))
-                            .cell_render(metric_cell(5)),
-                    )
+                    );
+                } else {
+                    table = table
+                        .column(
+                            Column::new("price", "USD")
+                                .width(px(RANKING_PRICE_WIDTH))
+                                .cell_render(|row: &RankingRow, _, _, _| row.price.clone()),
+                        )
+                        .column(
+                            Column::new("reviews", "Reviews")
+                                .width(px(review_width))
+                                .sortable(false)
+                                .cell_render(move |row: &RankingRow, row_index, _, _| {
+                                    div()
+                                        .w_full()
+                                        .min_w_0()
+                                        .flex()
+                                        .flex_col()
+                                        .children(row.reviews.iter().cloned().enumerate().map(
+                                            |(index, measurement)| {
+                                                let app = review_entity.clone();
+                                                let label = row.review_label(&measurement);
+                                                ranking_action(
+                                                    format!("ranking-source-{row_index}-{index}"),
+                                                    label,
+                                                    format!("Open {}", measurement.label()),
+                                                    move |_, cx| {
+                                                        let _ = app.update(cx, |app, cx| {
+                                                            app.speaker_back = Page::Ranking;
+                                                            app.show_catalog_variant(
+                                                                measurement.clone(),
+                                                                None,
+                                                                cx,
+                                                            );
+                                                        });
+                                                    },
+                                                )
+                                                .debug_selector(move || {
+                                                    format!("ranking-review-{row_index}-{index}")
+                                                })
+                                                .h_6()
+                                                .line_height(gpui::rems(1.5))
+                                                .when(row.versions[index].0, |cell| {
+                                                    cell.font_weight(FontWeight::BOLD)
+                                                })
+                                                .flex_none()
+                                                .text_sm()
+                                            },
+                                        ))
+                                        .into_any_element()
+                                }),
+                        );
+                    for (index, (id, title, width)) in RANKING_METRICS.into_iter().enumerate() {
+                        table = table.column(
+                            Column::new(id, title)
+                                .width(px(width))
+                                .cell_render(metric_cell(index)),
+                        );
+                    }
+                }
+                table = table
                     .pagination(PaginationState {
                         current_page: page - 1,
                         page_size: PAGE_SIZE,
@@ -1221,7 +1370,78 @@ impl SpinoramaApp {
             }))
     }
 
+    fn configure_statistics_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        Self::plot_control_action(
+            "statistics-configure",
+            Button::new("statistics-configure", "Configure chart"),
+            "Configure chart",
+            cx,
+            |app, window, cx| {
+                dismiss_text_input(window, cx);
+                app.analysis.dropdown = None;
+                app.analysis.statistics_draft = Some(StatisticsDraft {
+                    query: app.analysis.query,
+                    numbers: app.analysis.numbers.clone(),
+                });
+                cx.notify();
+            },
+        )
+    }
+
+    fn render_statistics_draft(&self, draft: &StatisticsDraft, cx: &mut Context<Self>) -> Div {
+        let error = Analysis::parse_query(draft.query, &draft.numbers).err();
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(self.plot_controls(cx))
+            .children(error.as_ref().map(|message| {
+                div()
+                    .id("statistics-draft-error")
+                    .role(Role::Status)
+                    .child(message.clone())
+            }))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(Self::plot_control_action(
+                        "statistics-apply-chart",
+                        Button::new("statistics-apply-chart", "Apply")
+                            .variant(ButtonVariant::Primary)
+                            .disabled(error.is_some()),
+                        "Apply chart configuration",
+                        cx,
+                        |app, window, cx| {
+                            if let Some(draft) = app.analysis.statistics_draft.take() {
+                                dismiss_text_input(window, cx);
+                                app.analysis.query = draft.query;
+                                app.analysis.numbers = draft.numbers;
+                                app.analysis.close_statistics_view();
+                                app.analysis.changed();
+                                cx.notify();
+                            }
+                        },
+                    ))
+                    .child(Self::plot_control_action(
+                        "statistics-cancel-chart",
+                        Button::new("statistics-cancel-chart", "Cancel"),
+                        "Cancel chart configuration",
+                        cx,
+                        |app, window, cx| {
+                            dismiss_text_input(window, cx);
+                            app.analysis.cancel_statistics_draft();
+                            cx.notify();
+                        },
+                    )),
+            )
+    }
+
     pub(super) fn render_statistics(&mut self, cx: &mut Context<Self>) -> Div {
+        if let Some(draft) = &self.analysis.statistics_draft {
+            return self.render_statistics_draft(draft, cx);
+        }
         let theme = cx.theme();
         let view = self.analysis.query.view;
         if let Some(catalog) = self.catalog.as_ref()
@@ -1384,7 +1604,9 @@ impl SpinoramaApp {
                     .flex_col()
                     .gap_2()
                     .child(self.statistics_preset_buttons(cx))
-                    .when(view == View::Custom, |el| el.child(self.plot_controls(cx)))
+                    .when(view == View::Custom, |el| {
+                        el.child(self.configure_statistics_button(cx))
+                    })
                     .child(self.render_saved_views(SavedKind::Statistics, cx))
                     .children(self.statistics_link_button(cx));
                 panel.child(queries)
@@ -1392,6 +1614,9 @@ impl SpinoramaApp {
         } else {
             body.child(views)
                 .child(self.statistics_preset_buttons(cx))
+                .when(view == View::Custom, |el| {
+                    el.child(self.configure_statistics_button(cx))
+                })
                 .when(have_chart, |el| el.child(self.statistics_screen_picker(cx)))
                 .child(self.render_saved_views(SavedKind::Statistics, cx))
                 .child(
@@ -1406,8 +1631,7 @@ impl SpinoramaApp {
         let body = body
             .when(self.analysis.show_filters, |el| el.child(self.filters(cx)))
             .when(
-                (view != View::Value || self.analysis.show_filters)
-                    && (!compact || view != View::Custom),
+                view != View::Custom && (view != View::Value || self.analysis.show_filters),
                 |el| el.child(self.plot_controls(cx)),
             );
         let chart = match chart {
@@ -2221,7 +2445,11 @@ impl SpinoramaApp {
     }
 
     fn plot_controls(&self, cx: &mut Context<Self>) -> Div {
-        let q = self.analysis.query;
+        let q = self
+            .analysis
+            .statistics_draft
+            .as_ref()
+            .map_or(self.analysis.query, |draft| draft.query);
         match q.view {
             View::Value => div().when(self.analysis.show_filters, |el| {
                 el.child(self.numeric_controls(&Field::VALUE, cx))
@@ -2249,7 +2477,7 @@ impl SpinoramaApp {
                     )
                 })),
             View::Components => div().child(
-                self.choose(
+                self.form_select(
                     "statistics-component",
                     "Component",
                     q.component,
@@ -2277,7 +2505,7 @@ impl SpinoramaApp {
                         .map(|&k| (k, k.label().into()))
                         .collect(),
                     cx,
-                    |app, kind, _cx| app.analysis.query.kind = kind,
+                    |app, kind, _cx| app.analysis.draft_query_mut().kind = kind,
                 );
                 let x = self.choose(
                     "statistics-x",
@@ -2285,7 +2513,7 @@ impl SpinoramaApp {
                     q.x,
                     metrics(),
                     cx,
-                    |app, metric, _cx| app.analysis.query.x = metric,
+                    |app, metric, _cx| app.analysis.draft_query_mut().x = metric,
                 );
                 let y = self.choose(
                     "statistics-y",
@@ -2293,7 +2521,7 @@ impl SpinoramaApp {
                     q.y,
                     metrics(),
                     cx,
-                    |app, metric, _cx| app.analysis.query.y = metric,
+                    |app, metric, _cx| app.analysis.draft_query_mut().y = metric,
                 );
                 let group = self.choose(
                     "statistics-group",
@@ -2304,7 +2532,7 @@ impl SpinoramaApp {
                         .map(|&g| (g, g.label().into()))
                         .collect(),
                     cx,
-                    |app, group, _cx| app.analysis.query.group = group,
+                    |app, group, _cx| app.analysis.draft_query_mut().group = group,
                 );
                 let toggles = [
                     ("statistics-log-x", "Log X", q.x_scale == Scale::Log),
@@ -2346,7 +2574,7 @@ impl SpinoramaApp {
                                             ),
                                             cx,
                                             move |app| {
-                                                let q = &mut app.analysis.query;
+                                                let q = app.analysis.draft_query_mut();
                                                 let scale = if enabled {
                                                     Scale::Linear
                                                 } else {
@@ -2358,7 +2586,9 @@ impl SpinoramaApp {
                                                     "statistics-trend" => q.trend = !enabled,
                                                     _ => q.pareto = !enabled,
                                                 }
-                                                app.analysis.changed();
+                                                if !app.analysis.statistics_draft_open() {
+                                                    app.analysis.changed();
+                                                }
                                             },
                                         );
                                         #[cfg(all(target_os = "macos", feature = "capture-bench"))]
@@ -2395,11 +2625,22 @@ impl SpinoramaApp {
                         Input::new(label)
                             .aria_label(label)
                             .label(label)
-                            .value(self.analysis.numbers[field as usize].clone())
+                            .value(
+                                self.analysis
+                                    .statistics_draft
+                                    .as_ref()
+                                    .map_or(&self.analysis.numbers, |draft| &draft.numbers)
+                                    [field as usize]
+                                    .clone(),
+                            )
                             .on_text_change(move |text, _, cx| {
                                 let _ = app.update(cx, |app, cx| {
-                                    app.analysis.numbers[field as usize] = text.to_owned();
-                                    app.analysis.changed();
+                                    if let Some(draft) = &mut app.analysis.statistics_draft {
+                                        draft.numbers[field as usize] = text.to_owned();
+                                    } else {
+                                        app.analysis.numbers[field as usize] = text.to_owned();
+                                        app.analysis.changed();
+                                    }
                                     cx.notify();
                                 });
                             }),
@@ -2457,16 +2698,62 @@ fn statistics_values(chart: &Chart, sample: &Sample) -> [String; 2] {
         .map(|(axis, coordinate)| statistics_reading(axis.label, axis.scale.value(coordinate)))
 }
 
+// Column widths include the toolkit table's padding, sort indicator and header gap.
+const RANKING_MODEL_MIN_WIDTH: f32 = 200.;
+const RANKING_REVIEW_MIN_WIDTH: f32 = 216.;
+const RANKING_PRICE_WIDTH: f32 = 88.;
+const RANKING_METRICS: [(&str, &str, f32); 6] = [
+    ("f3", "-3dB", 88.),
+    ("flatness", "Flat.", 94.),
+    ("tone", "Tone", 86.),
+    ("sub", "w/sub", 90.),
+    ("eq", "w/eq", 84.),
+    ("both", "w/both", 98.),
+];
+
+fn ranking_action(
+    id: impl Into<ElementId>,
+    label: String,
+    accessible_label: String,
+    activate: impl Fn(&mut gpui::Window, &mut gpui::App) + Clone + 'static,
+) -> gpui::Stateful<Div> {
+    let click = activate.clone();
+    let accessible = activate.clone();
+    div()
+        .id(id)
+        .role(Role::Button)
+        .aria_label(accessible_label)
+        .tab_index(0)
+        .w_full()
+        .min_w_0()
+        .truncate()
+        .cursor_pointer()
+        .hover(|style| style.underline())
+        .focus_visible(|style| style.underline())
+        .on_click(move |_, window, cx| click(window, cx))
+        .on_a11y_action(AccessibleAction::Click, move |_, window, cx| {
+            accessible(window, cx)
+        })
+        .on_key_down(move |event, window, cx| {
+            if matches!(event.keystroke.key.as_str(), "enter" | "space" | " ") {
+                activate(window, cx);
+                cx.stop_propagation();
+            }
+        })
+        .child(label)
+}
+
 /// One speaker in the ranking table, mirroring the website scores
 /// table: metric cells stack every measurement version, with the
 /// default measurement's scores in bold.
 struct RankingRow {
     name: String,
     price: String,
-    reviews: Vec<String>,
+    reviews: Vec<crate::catalog::MeasurementRef>,
     /// Per-version cells: -3dB, flatness, tone, w/sub, w/eq, w/both.
     versions: Vec<(bool, [String; 6])>,
     measurement_count: usize,
+    leading_value: Option<f64>,
 }
 
 fn ranking_number(value: Option<f64>) -> String {
@@ -2474,7 +2761,32 @@ fn ranking_number(value: Option<f64>) -> String {
 }
 
 impl RankingRow {
-    fn new(row: Summary<'_>) -> Self {
+    fn review_label(&self, measurement: &crate::catalog::MeasurementRef) -> String {
+        let source = crate::catalog::origin_label(&measurement.origin, &measurement.version, true);
+        if !self
+            .reviews
+            .iter()
+            .any(|other| other.origin == measurement.origin && other.version != measurement.version)
+        {
+            return source.to_owned();
+        }
+        let version = if measurement.origin.starts_with("Vendors-") {
+            measurement
+                .version
+                .strip_prefix("vendor-")
+                .unwrap_or(&measurement.version)
+        } else {
+            &measurement.version
+        };
+        let label = crate::catalog::version_label(version);
+        if label.split(" · ").next() == Some(source) {
+            label
+        } else {
+            format!("{source} · {label}")
+        }
+    }
+
+    fn new(row: Summary<'_>, lead: Metric) -> Self {
         let meaningful = row.score_is_meaningful();
         let price = row
             .value(Metric::Price)
@@ -2486,6 +2798,11 @@ impl RankingRow {
             reviews,
             versions,
             measurement_count: row.measurement_count(),
+            leading_value: if Metric::SCORES.contains(&lead) && !meaningful {
+                None
+            } else {
+                row.value(lead)
+            },
         }
     }
 }
@@ -2623,6 +2940,55 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn ranking_keeps_dated_reviews_aligned_with_their_scores(cx: &mut TestAppContext) {
+        cx.set_global(gpui_ui_kit::theme::ThemeState::new());
+        cx.set_global(gpui_design::DesignSystemState::new());
+        let window = cx.add_window(|_, cx| {
+            let mut app = SpinoramaApp::new_offline(cx);
+            app.page = Page::Ranking;
+            app.catalog = Some(
+                crate::catalog::Catalog::parse(
+                    br#"{"KEF Blade 2 Meta":{
+                "brand":"KEF","default_measurement":"eac","measurements":{
+                    "eac":{"origin":"ErinsAudioCorner","quality":"high"},
+                    "vendor-v1-20220217":{"origin":"Vendors-KEF","quality":"high"},
+                    "vendor-v2-20230503-long-port":{"origin":"Vendors-KEF","quality":"high"}
+                }}}"#,
+                )
+                .unwrap(),
+            );
+            app.catalog_load = LoadState::Loaded;
+            app
+        });
+        let mut ui = VisualTestContext::from_window(window.into(), cx);
+        for width in [1193., 390., 768., 1100.] {
+            ui.simulate_window_resize(window.into(), size(px(width), px(800.)));
+            ui.run_until_parked();
+            let name = ui.debug_bounds("rank-speaker-0").unwrap();
+            assert!(name.left() >= px(0.) && name.right() <= px(width));
+            if width < 1000. {
+                assert!(ui.debug_bounds("ranking-review-0-2").is_none());
+                assert!(ui.debug_bounds("ranking-versions-0").is_some());
+                continue;
+            }
+            let review = ui.debug_bounds("ranking-review-0-2").unwrap();
+            let first = ui.debug_bounds("ranking-metric-0-2-0").unwrap();
+            let last = ui.debug_bounds("ranking-metric-0-2-5").unwrap();
+            assert!(review.right() < first.left() && last.right() <= px(width));
+            assert_eq!((review.top(), review.bottom()), (last.top(), last.bottom()));
+        }
+        click(&mut ui, "ranking-review-0-2");
+        window
+            .update(&mut ui, |app, _, _| {
+                assert_eq!(
+                    app.selected_version.as_deref(),
+                    Some("vendor-v2-20230503-long-port")
+                );
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
     async fn ranking_opens_the_exact_measurement_and_returns_to_the_same_search(
         cx: &mut TestAppContext,
     ) {
@@ -2648,11 +3014,11 @@ mod tests {
         cx.simulate_input("A Pair");
         cx.run_until_parked();
         let first = cx.debug_bounds("ranking-versions-0").unwrap();
-        // The ranking table paginates like the website, so row 8 is
+        // The ranking table paginates like the website, so row 6 is
         // on the first page without scrolling.
-        let scrolled = cx.debug_bounds("ranking-versions-8").unwrap();
+        let scrolled = cx.debug_bounds("ranking-versions-6").unwrap();
         assert!(scrolled.top() > first.top() && scrolled.bottom() < px(844.0));
-        click(&mut cx, "ranking-versions-8");
+        click(&mut cx, "ranking-versions-6");
 
         assert!(cx.debug_bounds("ranking-open-measurement-0").is_some());
         assert!(cx.debug_bounds("ranking-open-measurement-2").is_none());
@@ -2661,8 +3027,8 @@ mod tests {
                 .update(&mut cx, |_, window, _| window.debug_a11y_tree_json())
                 .unwrap()
                 .expect("enabled accessibility tree");
-            assert!(tree.contains("Vendor · alt, default measurement"), "{tree}");
-            assert!(tree.contains("ASR · asr"), "{tree}");
+            assert!(tree.contains("Vendor · Alt, default measurement"), "{tree}");
+            assert!(tree.contains("Audio Science Review · ASR"), "{tree}");
             assert!(tree.contains("Preference score 9.0"), "{tree}");
             assert!(tree.contains("Score with EQ and sub 7.0"), "{tree}");
         }
@@ -2670,15 +3036,16 @@ mod tests {
         click(&mut cx, "ranking-open-measurement-1");
         window
             .update(&mut cx, |app, _, _| {
-                assert_eq!(app.page, Page::Speaker);
-                assert_eq!(app.selected_speaker.as_deref(), Some("A Pair 08"));
+                assert_eq!(app.page, Page::GraphGallery);
+                assert_eq!(app.selected_speaker.as_deref(), Some("A Pair 10"));
                 assert_eq!(app.selected_version.as_deref(), Some("asr"));
             })
             .unwrap();
+        click(&mut cx, "open-root-menu");
         click(&mut cx, "navigation-back");
         assert!(cx.debug_bounds("ranking-open-measurement-1").is_some());
         click(&mut cx, "navigation-back");
-        assert_eq!(cx.debug_bounds("ranking-versions-8"), Some(scrolled));
+        assert_eq!(cx.debug_bounds("ranking-versions-6"), Some(scrolled));
         window
             .update(&mut cx, |app, _, _| {
                 assert_eq!(app.analysis.ranking.query, "A Pair")
@@ -2738,6 +3105,7 @@ mod tests {
                 quality: "high".into(),
                 ..Filter::default()
             };
+            app.analysis.viewport.navigate(super::Navigation::zoom(2.0));
             app.analysis.saved.name = Some("Bookshelf score spread".into());
             app.save_view(SavedKind::Statistics, cx);
             app
@@ -2745,7 +3113,7 @@ mod tests {
         let window = cx.add_window(|_, cx| {
             let mut app =
                 SpinoramaApp::with_local_state(LocalState::open(Some(directory.path())), cx);
-            app.page = Page::Statistics;
+            app.open_saved_category(super::super::navigation::SavedCategory::Views);
             app.catalog = Some(serde_json::from_str(crate::analytics::FIXTURE).unwrap());
             app.catalog_load = LoadState::Loaded;
             app
@@ -2753,16 +3121,16 @@ mod tests {
         cx.simulate_window_resize(window.into(), size(px(390.0), px(844.0)));
         let mut cx = VisualTestContext::from_window(window.into(), cx);
         cx.run_until_parked();
-        click(&mut cx, "statistics-query-options");
-        click(&mut cx, "show-saved");
         click(&mut cx, "saved-statistics-0");
         window
             .update(&mut cx, |app, _, _| {
                 let restored = app.analysis.snapshot().unwrap();
-                assert_eq!(
-                    restored,
-                    app.local_state.values().statistics_queries["Bookshelf score spread"]
-                );
+                assert_eq!(app.page, Page::Statistics);
+                assert_eq!(app.analysis.statistics_back, Page::Saved);
+                let saved = &app.local_state.values().statistics_queries["Bookshelf score spread"];
+                assert_eq!(restored.query, saved.query);
+                assert_eq!(restored.filter, saved.filter);
+                assert!(app.analysis.viewport.zoomed());
                 assert_eq!(app.analysis.numbers[Field::BinEnd as usize], "10");
                 assert_eq!(restored.query.bins.count, 5);
                 assert_eq!(app.analysis.statistics_filter_count(), 2);
@@ -2786,10 +3154,11 @@ mod tests {
         window
             .update(&mut cx, |app, _, _| {
                 assert_eq!(app.page, Page::Statistics);
-                assert_eq!(
-                    app.analysis.snapshot().unwrap(),
-                    app.local_state.values().statistics_queries["Bookshelf score spread"]
-                );
+                let restored = app.analysis.snapshot().unwrap();
+                let saved = &app.local_state.values().statistics_queries["Bookshelf score spread"];
+                assert_eq!(restored.query, saved.query);
+                assert_eq!(restored.filter, saved.filter);
+                assert!(!app.analysis.viewport.zoomed());
                 assert_eq!(
                     app.analysis
                         .chart
@@ -2824,6 +3193,7 @@ mod tests {
         pick(&mut cx, "statistics-chart-view-picker-trigger", 3);
         assert!(cx.debug_bounds("statistics-chart-kind-trigger").is_none());
         click(&mut cx, "statistics-query-options");
+        click(&mut cx, "statistics-configure");
         pick(&mut cx, "statistics-chart-kind-trigger", 2);
         assert!(cx.debug_bounds("statistics-chart-kind-option-2").is_none());
         click(&mut cx, "statistics-group-trigger");
@@ -2835,13 +3205,22 @@ mod tests {
         assert!(cx.debug_bounds("statistics-chart-kind-option-3").is_none());
         window
             .update(&mut cx, |app, _, _| {
+                assert_eq!(app.analysis.query.kind, Kind::Scatter);
+                assert_eq!(app.analysis.query.group, Group::All);
+                let draft = app.analysis.statistics_draft.as_ref().unwrap();
+                assert_eq!(draft.query.kind, Kind::Box);
+                assert_eq!(draft.query.group, Group::Shape);
+            })
+            .unwrap();
+        click(&mut cx, "statistics-apply-chart");
+        assert!(cx.debug_bounds("statistics-chart-kind-trigger").is_none());
+        assert!(cx.debug_bounds("statistics-chart").is_some());
+        window
+            .update(&mut cx, |app, _, _| {
                 assert_eq!(app.analysis.query.kind, Kind::Box);
                 assert_eq!(app.analysis.query.group, Group::Shape);
             })
             .unwrap();
-        click(&mut cx, "statistics-query-options");
-        assert!(cx.debug_bounds("statistics-chart-kind-trigger").is_none());
-        assert!(cx.debug_bounds("statistics-chart").is_some());
     }
 
     #[gpui::test]
@@ -2937,7 +3316,7 @@ mod tests {
         let legacy = &mut legacy["view"]["Statistics"];
         legacy.as_object_mut().unwrap().remove("display");
         let legacy: StatisticsSession = serde_json::from_value(legacy.take()).unwrap();
-        assert_eq!(legacy.display, PlotOverrides::default());
+        assert_eq!(legacy.view.display, PlotOverrides::default());
         recreated
             .update(&mut restored_cx, |app, _, cx| {
                 let session = super::super::session::ActivitySession::decode(&encoded).unwrap();
@@ -3098,6 +3477,7 @@ mod tests {
                 assert_eq!(app.selected_speaker.as_deref(), Some("Test Pair"));
             })
             .unwrap();
+        click(&mut restored_cx, "open-root-menu");
         click(&mut restored_cx, "navigation-back");
         assert!(restored_cx.debug_bounds("statistics-member-0").is_some());
         recreated
@@ -3129,10 +3509,11 @@ mod tests {
         click(&mut cx, "statistics-member-1");
         window
             .update(&mut cx, |app, _, _| {
-                assert_eq!(app.page, Page::Speaker);
+                assert_eq!(app.page, Page::GraphGallery);
                 assert_eq!(app.selected_speaker.as_deref(), Some("Test Pair"));
             })
             .unwrap();
+        click(&mut cx, "open-root-menu");
         click(&mut cx, "navigation-back");
         assert!(cx.debug_bounds("statistics-member-2").is_some());
         click(&mut cx, "navigation-back");
@@ -3199,7 +3580,7 @@ mod tests {
         click(&mut cx, "statistics-member-12");
         let (name, viewport, saved) = window
             .update(&mut cx, |app, _, _| {
-                assert_eq!(app.page, Page::Speaker);
+                assert_eq!(app.page, Page::GraphGallery);
                 assert!(app.analysis.viewport.zoomed());
                 assert!(app.analysis.members.offset_y() < 0.0);
                 (
@@ -3217,11 +3598,12 @@ mod tests {
                 assert_eq!(app.page, Page::OpenLink);
                 app.install_speaker_catalog(serde_json::from_value(data).unwrap(), true, cx);
                 app.advance_website_link(cx);
-                assert_eq!(app.page, Page::Speaker);
+                assert_eq!(app.page, Page::GraphGallery);
                 assert_eq!(app.selected_speaker.as_deref(), Some(name.as_str()));
             })
             .unwrap();
         restored_cx.run_until_parked();
+        click(&mut restored_cx, "open-root-menu");
         click(&mut restored_cx, "navigation-back");
         assert!(
             restored_cx
@@ -3368,9 +3750,10 @@ mod tests {
                 (app.page, app.selected_version.clone(), app.pictures_only())
             })
             .unwrap();
-        assert_eq!(page, Page::Speaker);
+        assert_eq!(page, Page::GraphGallery);
         assert_eq!(version.as_deref(), Some("asr"));
         assert!(public);
+        click(&mut cx, "open-root-menu");
         click(&mut cx, "navigation-back");
         click(&mut cx, "statistics-results-view");
         assert!(cx.debug_bounds("statistics-result-1").is_some());
@@ -3381,10 +3764,11 @@ mod tests {
         click(&mut cx, "statistics-result-0");
         window
             .update(&mut cx, |app, _, _| {
-                assert_eq!(app.page, Page::Speaker);
+                assert_eq!(app.page, Page::GraphGallery);
                 assert_eq!(app.selected_version.as_deref(), Some("alt"));
             })
             .unwrap();
+        click(&mut cx, "open-root-menu");
         click(&mut cx, "navigation-back");
         window
             .update(&mut cx, |app, _, _| {
@@ -3584,18 +3968,19 @@ mod tests {
         click(&mut cx, "statistics-result-0");
         window
             .update(&mut cx, |app, window, _| {
-                assert_eq!(app.page, Page::Speaker);
+                assert_eq!(app.page, Page::GraphGallery);
                 assert_eq!(app.selected_speaker.as_deref(), Some("C Tied"));
                 assert_eq!(app.selected_version.as_deref(), Some("vendor-qa"));
                 if std::env::var("GPUI_A11Y_ACTIVE").as_deref() != Ok("0") {
                     let tree = window
                         .debug_a11y_tree_json()
                         .expect("enabled accessibility tree");
-                    assert!(tree.contains("Speaker: C Tied"), "{tree}");
-                    assert!(tree.contains("Version: vendor-qa"), "{tree}");
+                    assert!(tree.contains("C Tied"), "{tree}");
+                    assert!(tree.contains("Vendor · QA"), "{tree}");
                 }
             })
             .unwrap();
+        click(&mut cx, "open-root-menu");
         click(&mut cx, "navigation-back");
         assert!(cx.debug_bounds("statistics-all-speakers").is_some());
         click(&mut cx, "statistics-all-speakers");

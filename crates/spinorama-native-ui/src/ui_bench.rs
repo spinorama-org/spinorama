@@ -210,7 +210,7 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
         } else {
             handle
                 .update(&mut context, |app, _, cx| {
-                    let result = install_fixture(app, workload, metadata);
+                    let result = install_fixture(app, workload, metadata, cx);
                     cx.notify();
                     result
                 })
@@ -306,6 +306,7 @@ fn install_fixture(
     app: &mut SpinoramaApp,
     workload: Workload,
     metadata: Option<&Path>,
+    cx: &mut gpui::Context<SpinoramaApp>,
 ) -> Result<(), String> {
     let screen = match workload {
         Workload::Browse | Workload::Speaker => {
@@ -334,6 +335,7 @@ fn install_fixture(
             text_size: PlotTextSize::Standard,
         },
         None,
+        cx,
     )
 }
 

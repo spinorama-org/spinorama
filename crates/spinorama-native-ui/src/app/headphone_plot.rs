@@ -33,7 +33,8 @@ impl SpinoramaApp {
     ) -> Div {
         let theme = cx.theme();
         let options = self.headphone_display();
-        let plot = apply_display_options(plot, &options);
+        let mut plot = apply_display_options(plot, &options);
+        crate::render::adapt_plot_colors(&mut plot, options.palette, &theme);
         let name = graph.view.graph_name(graph.deviation);
         let definition = GraphDef {
             measurement: name,
@@ -62,7 +63,13 @@ impl SpinoramaApp {
         let position = options
             .visible_legend()
             .filter(|_| traces().next().is_some());
-        let layout = LegendLayout::new(self.content_width, gap, position);
+        let layout = LegendLayout::for_names(
+            self.content_width,
+            gap,
+            options,
+            traces().map(|(_, trace)| trace.name.as_str()),
+            cx,
+        );
         let width = layout.plot_width;
         let legend_strip = full && position.is_some() && !layout.is_side();
         let full_body_height = self.content_height
@@ -150,7 +157,7 @@ impl SpinoramaApp {
 
                     Self::plot_toggle(
                         format!("headphone-trace-{index}"),
-                        name.clone(),
+                        layout.labels.format(&trace.name).to_owned(),
                         visible,
                         cx,
                         move |app, value, _cx| {
@@ -173,7 +180,14 @@ impl SpinoramaApp {
                         .child(legend.items_center().whitespace_nowrap()),
                 )
             } else {
-                legend.flex_wrap()
+                super::frequency_panel::legend_scroll(
+                    "headphone-legend-scroll",
+                    legend.flex_wrap(),
+                    layout.is_side(),
+                    height,
+                    options.text_size.scale(),
+                    &design,
+                )
             }
         });
         let cursor = range.map(|range| FrequencyCursor {

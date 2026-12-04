@@ -43,6 +43,7 @@ struct Measurement {
     extras: Option<Extras>,
     pref_rating: Option<Rating>,
     pref_rating_eq: Option<Rating>,
+    scaled_pref_rating: Option<ScaledRating>,
     estimates: Option<Estimates>,
     computed_sensitivity: Option<Sensitivity>,
     sensitivity: Option<Sensitivity>,
@@ -59,6 +60,13 @@ struct Extras {
 struct PlotImages {
     reference: Vec<String>,
     eq: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ScaledRating {
+    scaled_pref_score: Option<Number>,
+    scaled_lfx_hz: Option<Number>,
+    scaled_flatness: Option<Number>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -255,7 +263,10 @@ impl Summary<'_> {
     /// Website ranking-table cells: review origins plus, per
     /// measurement version, -3dB / flatness / scores. The boolean
     /// marks the default measurement (bold on the website).
-    pub(crate) fn ranking_cells(self, meaningful: bool) -> (Vec<String>, Vec<(bool, [String; 6])>) {
+    pub(crate) fn ranking_cells(
+        self,
+        meaningful: bool,
+    ) -> (Vec<MeasurementRef>, Vec<(bool, [String; 6])>) {
         let number = |value: Option<f64>| {
             value.map_or_else(|| "—".to_string(), |value| format!("{value:.1}"))
         };
@@ -272,9 +283,11 @@ impl Summary<'_> {
             .measurements
             .iter()
             .map(|(version, measurement)| {
-                if measurement.review.is_some() {
-                    reviews.push(measurement.origin.clone());
-                }
+                reviews.push(MeasurementRef {
+                    speaker: self.name.to_owned(),
+                    origin: measurement.origin.clone(),
+                    version: version.clone(),
+                });
                 let estimates = measurement.estimates.as_ref();
                 let f3 = estimates.and_then(|estimates| estimates.f3);
                 let flat = estimates.and_then(|estimates| estimates.ref_band);
@@ -364,6 +377,13 @@ impl Summary<'_> {
 }
 
 impl<'a> Summary<'a> {
+    pub(crate) fn listed_price(self) -> Option<(f64, Option<&'a str>)> {
+        Some((
+            self.speaker.price.as_ref()?.value()?,
+            self.speaker.amount.as_deref(),
+        ))
+    }
+
     pub(crate) fn reviewers(self) -> impl Iterator<Item = Cow<'a, str>> {
         self.speaker
             .measurements
@@ -437,20 +457,36 @@ impl<'a> Summary<'a> {
         self.speaker.model.as_deref()
     }
 
-    /// Web card SPL line (`Peak/Max/Continuous SPL: N dB`).
-    pub(crate) fn spl_label(self) -> Option<String> {
-        let spl = self.measurement.specifications.as_ref()?.spl.as_ref()?;
-        let (kind, value) = if let Some(value) = &spl.peak {
-            ("Peak", value)
-        } else if let Some(value) = &spl.max {
-            ("Max", value)
-        } else if let Some(value) = &spl.continuous {
-            ("Continuous", value)
-        } else {
-            return None;
-        };
-        let value = value.value()?;
-        Some(format!("{kind} SPL: {value:.0} dB"))
+    pub(crate) fn spl_ratings(self) -> impl Iterator<Item = (&'static str, f64)> {
+        self.measurement
+            .specifications
+            .as_ref()
+            .and_then(|spec| spec.spl.as_ref())
+            .into_iter()
+            .flat_map(|spl| {
+                [
+                    ("Peak SPL", &spl.peak),
+                    ("Max SPL", &spl.max),
+                    ("Continuous SPL", &spl.continuous),
+                ]
+            })
+            .filter_map(|(label, value)| Some((label, value.as_ref()?.value()?)))
+    }
+
+    pub(crate) fn card_icon_levels(self) -> [u8; 3] {
+        let scaled = self.measurement.scaled_pref_rating.as_ref();
+        [
+            scaled.and_then(|value| value.scaled_pref_score.as_ref()),
+            scaled.and_then(|value| value.scaled_lfx_hz.as_ref()),
+            scaled.and_then(|value| value.scaled_flatness.as_ref()),
+        ]
+        .map(|value| {
+            let value = value.and_then(Number::value).unwrap_or_default().trunc();
+            [30.0, 60.0, 90.0]
+                .into_iter()
+                .filter(|limit| value > *limit)
+                .count() as u8
+        })
     }
 
     /// Card sensitivity as on the website (`get_sensitivity`):
@@ -581,7 +617,93 @@ pub(crate) fn reviewer_version(version: &str) -> String {
         })
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) fn source_name(origin: &str) -> &str {
+    let origin = origin.strip_prefix("Vendors-").unwrap_or(origin);
+    match origin.to_ascii_lowercase().as_str() {
+        "asr" => "Audio Science Review",
+        "erinsaudiocorner" => "Erin's Audio Corner",
+        "napilopez" => "Napilopez",
+        "speakerdata2034" => "SpeakerData2034",
+        "archimago" => "Archimago",
+        "audioxpress" => "AudioXPress",
+        "audioholics" => "Audioholics",
+        "soundstageultra" => "SoundStage! Ultra",
+        "sr" => "Sound & Recording",
+        "pp" => "Production Partner",
+        "nuyes" => "Nuyes",
+        _ => origin,
+    }
+}
+
+pub(crate) fn origin_label<'a>(origin: &'a str, version: &'a str, compact: bool) -> &'a str {
+    if origin.eq_ignore_ascii_case("misc") {
+        return version.strip_prefix("misc-").unwrap_or(version);
+    }
+    let name = source_name(origin);
+    if !compact {
+        return name;
+    }
+    match name {
+        "Audio Science Review" => "ASR",
+        "Erin's Audio Corner" => "EAC",
+        "SpeakerData2034" => "SPD",
+        "SoundStage! Ultra" => "SSU",
+        "Sound & Recording" => "S&R",
+        "Production Partner" => "PP",
+        _ => name,
+    }
+}
+
+pub(crate) fn version_label(version: &str) -> String {
+    let version = version.strip_prefix("misc-").unwrap_or(version);
+    let (reference, eq) = version
+        .strip_suffix("_eq")
+        .map_or((version, false), |reference| (reference, true));
+    let label = reference
+        .replace("no-grille", "Grille off")
+        .replace("grille-on", "Grille on")
+        .replace("short-port", "Short port")
+        .replace("long-port", "Long port")
+        .replace("pattern-", "")
+        .split(['-', '_'])
+        .filter(|part| !part.is_empty())
+        .map(|part| match part {
+            "bassreflex" => "Bass reflex".to_owned(),
+            "fullrange" => "Full range".to_owned(),
+            "lowcut" => "Low cut".to_owned(),
+            "klippel" => "Klippel".to_owned(),
+            "gll" => "GLL".to_owned(),
+            "asr" => "ASR".to_owned(),
+            "eac" => "EAC".to_owned(),
+            "qa" => "QA".to_owned(),
+            _ if part.contains('x')
+                && part.split('x').all(|angle| angle.parse::<u16>().is_ok()) =>
+            {
+                part.split('x')
+                    .map(|angle| format!("{angle}°"))
+                    .collect::<Vec<_>>()
+                    .join(" × ")
+            }
+            _ => {
+                let mut characters = part.chars();
+                let mut name = String::new();
+                if let Some(first) = characters.next() {
+                    name.extend(first.to_uppercase());
+                    name.push_str(characters.as_str());
+                }
+                name
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" · ");
+    if eq {
+        format!("{label} · With EQ")
+    } else {
+        label
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct MeasurementRef {
     pub(crate) speaker: String,
     pub(crate) origin: String,
@@ -593,12 +715,12 @@ impl MeasurementRef {
         self.origin.strip_prefix("Vendors-").unwrap_or(&self.origin)
     }
 
-    pub(crate) fn supports_interactive(&self) -> bool {
-        !self.image_origin().eq_ignore_ascii_case("ErinsAudioCorner")
-    }
-
     pub(crate) fn label(&self) -> String {
-        format!("{} · {}", self.image_origin(), self.version)
+        let origin = origin_label(&self.origin, &self.version, false);
+        if self.origin.eq_ignore_ascii_case("misc") {
+            return version_label(&self.version);
+        }
+        format!("{origin} · {}", version_label(&self.version))
     }
 }
 
@@ -674,6 +796,13 @@ impl Catalog {
         })
     }
 
+    pub(crate) fn has_public_figure_source(&self, reference: &MeasurementRef) -> bool {
+        self.measurement_summary(&reference.speaker, Some(&reference.version))
+            .is_some_and(|summary| {
+                summary.measurement.origin == reference.origin && !summary.is_restricted()
+            })
+    }
+
     pub(crate) fn measurement_is_restricted(&self, name: &str, version: &str) -> bool {
         self.measurement_summary(name, Some(version))
             .is_some_and(Summary::is_restricted)
@@ -738,6 +867,25 @@ impl Catalog {
         Some(if eq { &images.eq } else { &images.reference })
     }
 
+    pub(crate) fn has_eq_graphs(&self, selected: &MeasurementRef) -> bool {
+        let base = selected
+            .version
+            .strip_suffix("_eq")
+            .unwrap_or(&selected.version);
+        self.0
+            .get(&selected.speaker)
+            .and_then(|speaker| speaker.measurements.get(base))
+            .is_some_and(|measurement| {
+                measurement.origin == selected.origin
+                    && measurement
+                        .plot_images
+                        .as_ref()
+                        .map_or(measurement.pref_rating_eq.is_some(), |images| {
+                            !images.eq.is_empty()
+                        })
+            })
+    }
+
     pub(crate) fn neighbors(&self, name: &str) -> impl Iterator<Item = (f64, &str)> {
         self.0
             .get(name)
@@ -756,7 +904,7 @@ impl Catalog {
 pub(crate) const FIXTURE: &str = r#"{
   "A & B / One": {
     "default_measurement": "v2",
-    "measurements": {"v1": {"origin": "ASR"}, "v2": {"origin": "Vendors-A & B"}},
+    "measurements": {"v1": {"origin": "ASR", "pref_rating_eq": {}}, "v2": {"origin": "Vendors-A & B", "pref_rating_eq": {}}},
     "nearest": [[0.14, "Other Two"], [0.22, "Other One"], [0.35, "Removed"]]
   },
   "Other One": {"default_measurement": "asr", "measurements": {"asr": {"origin": "ASR"}}},

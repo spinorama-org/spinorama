@@ -6,11 +6,10 @@ public API withholds its traces, web pictures render black-and-white,
 and only the authenticated native-app API serves it in colour. The
 flag defaults to `true` when absent.
 
-By default this migrates the historical hard-coded rule (origin
-`ErinsAudioCorner` was blocked by the API) into explicit flags:
+Specify an origin and a value to change its measurements:
 
-    python scripts/set_public_api.py [--dry-run]
-    python scripts/set_public_api.py --origin SomeOrigin --value false
+    python scripts/set_public_api.py --origin SomeOrigin --value false --dry-run
+    python scripts/set_public_api.py --origin SomeOrigin --value true
 
 Edits are made with tomlkit so formatting and comments survive.
 The script is idempotent: measurements that already carry the target
@@ -32,9 +31,9 @@ DEFAULT_DIR = ROOT / "datas" / "measurements"
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--metadata-dir", type=pathlib.Path, default=DEFAULT_DIR)
-    parser.add_argument("--origin", default="ErinsAudioCorner",
+    parser.add_argument("--origin", required=True,
                         help="only touch measurements with this origin")
-    parser.add_argument("--value", choices=("true", "false"), default="false")
+    parser.add_argument("--value", choices=("true", "false"), required=True)
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
     value = args.value == "true"
@@ -52,7 +51,7 @@ def main() -> int:
             examined += 1
             if measurement.get("origin") != args.origin:
                 continue
-            if measurement.get("public_api") is value:
+            if measurement.get("public_api", True) is value:
                 continue
             measurement["public_api"] = value
             changed_measurements += 1

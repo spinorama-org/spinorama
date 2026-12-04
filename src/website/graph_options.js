@@ -158,6 +158,15 @@ export function isDefaultOptions(options) {
     );
 }
 
+function showPicture(target) {
+    if (target.interactive) {
+        purgeMeasurementPlots(target.interactive);
+        target.interactive.replaceChildren();
+        target.interactive.hidden = true;
+    }
+    target.img.hidden = false;
+}
+
 export function initGraphOptions() {
     const bar = document.getElementById('graph-options');
     if (!bar) return;
@@ -219,23 +228,24 @@ export function initGraphOptions() {
                 let picture = target.fallback;
                 try {
                     if (target.useBrowserPlot) {
-                        target.interactive.hidden = false;
-                        const plotted = await renderMeasurementPlot(target.interactive, [target.measurement], target.options);
-                        if (source !== target.wanted) {
-                            target.interactive.hidden = true;
-                            continue;
-                        }
-                        if (plotted) {
+                        // Plotly needs a connected element with its final width for layout.
+                        const candidate = document.createElement('div');
+                        candidate.style.cssText = 'height:0; overflow:hidden; visibility:hidden';
+                        target.interactive.after(candidate);
+                        const plotted = await renderMeasurementPlot(candidate, [target.measurement], target.options);
+                        if (plotted && source === target.wanted) {
+                            purgeMeasurementPlots(target.interactive);
+                            target.interactive.remove();
+                            candidate.removeAttribute('style');
+                            target.interactive = candidate;
                             img.hidden = true;
                             target.applied = source;
                             continue;
                         }
+                        purgeMeasurementPlots(candidate);
+                        candidate.remove();
+                        if (source !== target.wanted) continue;
                     }
-                    if (target.interactive) {
-                        target.interactive.hidden = true;
-                        purgeMeasurementPlots(target.interactive);
-                    }
-                    img.hidden = false;
                     if (picture !== staticSrc) {
                         for (let attempt = 0; ; attempt++) {
                             const response = await fetch(picture);
@@ -269,6 +279,7 @@ export function initGraphOptions() {
                         continue;
                     }
                     img.src = picture;
+                    showPicture(target);
                     if (target.objectUrl) URL.revokeObjectURL(target.objectUrl);
                     target.objectUrl = picture.startsWith('blob:') ? picture : null;
                     target.applied = source;
@@ -283,14 +294,15 @@ export function initGraphOptions() {
                     if (source === target.wanted) {
                         target.failed = true;
                         img.removeAttribute('aria-busy');
-                        if (target.useSavedGlobeOnError) {
+                        if (target.useSavedPictureOnError) {
+                            showPicture(target);
                             if (target.applied !== staticSrc) img.src = staticSrc;
                             if (target.objectUrl) URL.revokeObjectURL(target.objectUrl);
                             target.objectUrl = null;
                             target.applied = staticSrc;
                             delete img.dataset.renderUrl;
                             img.style.visibility = '';
-                            target.status.textContent = 'Showing the saved Globe plot.';
+                            target.status.textContent = 'Showing the saved graph.';
                         } else {
                             target.status.textContent = 'Graph could not be loaded. Change an option to retry.';
                         }
@@ -321,9 +333,9 @@ export function initGraphOptions() {
         const defaults = isDefaultOptions(effective);
         const needsDynamic = info.measurement === 'Group Delay' || needsOverlay || needsSurface || isGlobe || !defaults;
         const source = needsDynamic ? buildGraphUrl(info, effective, 1400) : staticSrc;
-        target.useSavedGlobeOnError = isGlobe && defaults;
-        target.useBrowserPlot = Boolean(target.interactive) && !needsOverlay && !isGlobe && hasBrowserPlotOptions(effective);
-        target.options = effective;
+        target.useBrowserPlot = Boolean(target.interactive) && !isGlobe && hasBrowserPlotOptions(effective);
+        target.useSavedPictureOnError = defaults && (isGlobe || (target.useBrowserPlot && needsDynamic));
+        target.options = { ...effective, onAxisGroupDelay: needsOverlay };
         target.fallback = source;
         target.wanted = target.useBrowserPlot ? buildGraphUrl(info, effective, 1400) : source;
         target.failed = false;

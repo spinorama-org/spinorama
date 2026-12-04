@@ -101,8 +101,60 @@ impl CatalogFile {
             MAX_CATALOG_BYTES
         };
         let response = crate::public_http::response(url, CATALOG_TIMEOUT_SECONDS).await?;
+        #[cfg(not(target_family = "wasm"))]
+        if asset.is_none()
+            && response.status() == reqwest::StatusCode::NOT_FOUND
+            && crate::api::dev_site() == Some(site)
+        {
+            let kind = match self {
+                Self::Speakers => Some(("speakers", "speaker")),
+                Self::Headphones => Some(("headphones", "headphone")),
+                _ => None,
+            };
+            if let Some((collection, item)) = kind {
+                return api_catalog(crate::api::api_base()?, collection, item).await;
+            }
+        }
         response_bytes(response, limit).await
     }
+}
+
+// API-only servers can supply the public catalogue without hosting the website feeds.
+#[cfg(not(target_family = "wasm"))]
+async fn api_catalog(base: &str, collection: &str, item: &str) -> Result<Vec<u8>, String> {
+    let fetch = |url: String| crate::public_http::response(url, CATALOG_TIMEOUT_SECONDS);
+    let bulk = fetch(format!("{base}/catalog/{collection}")).await?;
+    if bulk.status() != reqwest::StatusCode::NOT_FOUND {
+        return response_bytes(bulk, MAX_CATALOG_BYTES).await;
+    }
+    let index = fetch(format!("{base}/{collection}")).await?;
+    let names: Vec<String> =
+        serde_json::from_slice(&response_bytes(index, MAX_CATALOG_BYTES).await?)
+            .map_err(|e| e.to_string())?;
+    // Older servers return one record per request. Avoid exhausting their connection workers.
+    let mut json = vec![b'{'];
+    for name in names {
+        let url = format!("{base}/{item}/{}/metadata", urlencoding::encode(&name));
+        let response = match fetch(url.clone()).await {
+            Ok(response) => response,
+            Err(_) => {
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                fetch(url).await?
+            }
+        };
+        let record = response_bytes(response, MAX_CATALOG_BYTES).await?;
+        if json.len() > 1 {
+            json.push(b',');
+        }
+        serde_json::to_writer(&mut json, &name).map_err(|e| e.to_string())?;
+        if json.len() + record.len() + 2 > MAX_CATALOG_BYTES {
+            return Err("API catalogue exceeds its size limit.".into());
+        }
+        json.push(b':');
+        json.extend_from_slice(&record);
+    }
+    json.push(b'}');
+    Ok(json)
 }
 
 #[derive(Clone, Deserialize, Eq, PartialEq)]
@@ -312,6 +364,16 @@ impl CatalogBatch {
     }
 }
 
+pub(crate) async fn fetch_catalog_preview() -> Result<Catalog, String> {
+    let site = crate::api::dev_site().unwrap_or(SITE);
+    let response = crate::public_http::response(
+        format!("{site}json/metadata-head.json"),
+        CATALOG_TIMEOUT_SECONDS,
+    )
+    .await?;
+    Catalog::parse(&response_bytes(response, 4 * 1024 * 1024).await?)
+}
+
 async fn response_bytes(response: reqwest::Response, limit: usize) -> Result<Vec<u8>, String> {
     let response = response
         .error_for_status()
@@ -396,6 +458,40 @@ fn save_snapshot(path: &Path, header: &[u8], feeds: [&[u8]; 4]) -> std::io::Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires SPINORAMA_API_BASE pointing to a local catalogue API"]
+    fn configured_api_restores_its_own_speakers_offline() {
+        let base = std::env::var(crate::api::ENV_API_BASE_URL).unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let local = crate::preferences::LocalState::open(Some(tmp.path()));
+        let directory = local.catalog_directory().unwrap();
+        assert_ne!(directory, tmp.path());
+        assert_eq!(crate::api::api_base().unwrap(), base.trim_end_matches('/'));
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let names: std::collections::BTreeSet<_> = crate::api::fetch_available_speakers()
+                .await
+                .unwrap()
+                .into_iter()
+                .collect();
+            let data = CatalogBatch::refresh(Some(&directory), None)
+                .await
+                .unwrap()
+                .unwrap();
+            let catalog = data.speakers.unwrap();
+            let local_names: std::collections::BTreeSet<_> =
+                catalog.names().map(str::to_owned).collect();
+            assert_eq!(local_names, names);
+            let saved = CatalogBatch::cached(Some(&directory)).speakers.unwrap();
+            assert!(saved.names().eq(catalog.names()));
+            assert!(CatalogBatch::cached(Some(tmp.path())).speakers.is_err());
+            println!("Loaded and reopened {} speakers from {base}", names.len());
+        });
+    }
 
     #[test]
     #[ignore = "requires a local website fixture with first, mixed, manifest-only and second releases"]

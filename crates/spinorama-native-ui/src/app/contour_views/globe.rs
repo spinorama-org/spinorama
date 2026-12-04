@@ -33,7 +33,11 @@ pub(super) fn pick(axes: ContourAxes, x: f64, y: f64, center_angle: f64) -> Cont
     }
 }
 
-fn raster(grid: &ContourPlotData, axes: ContourAxes, colors: ContourColors) -> image::RgbaImage {
+pub(super) fn raster(
+    grid: &ContourPlotData,
+    axes: ContourAxes,
+    colors: ContourColors,
+) -> image::RgbaImage {
     // Render at least two pixels per sample on the denser axis, up to a bounded texture size.
     let size = (2 * grid.freq_count.max(grid.angle_count)).clamp(512, 1536) as u32;
     let scale = colors.palette.color_scale();

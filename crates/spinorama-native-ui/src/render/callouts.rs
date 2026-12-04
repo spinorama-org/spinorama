@@ -57,6 +57,16 @@ impl Callouts {
         anchor: (f32, f32),
         size: (f32, f32),
     ) -> Option<(f32, f32)> {
+        self.place_where(preferred, anchor, size, |_| true)
+    }
+
+    pub(super) fn place_where(
+        &mut self,
+        preferred: (f32, f32),
+        anchor: (f32, f32),
+        size: (f32, f32),
+        allowed: impl Fn((f32, f32)) -> bool,
+    ) -> Option<(f32, f32)> {
         if !preferred.0.is_finite()
             || !preferred.1.is_finite()
             || size.0 > self.extent.0
@@ -101,6 +111,7 @@ impl Callouts {
                             && !placed.crosses_leader(*candidate)
                     })
             })
+            .filter(|candidate| allowed(candidate.center))
             .min_by(|a, b| distance(a).total_cmp(&distance(b)))?;
         self.placed.push(callout);
         Some(callout.center)

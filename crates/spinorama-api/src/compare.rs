@@ -87,10 +87,11 @@ const GLOBE_MEASUREMENTS: [&str; 4] = [
 ];
 
 /// Measurements the comparison view may overlay (Python whitelist).
-pub(crate) const ALLOWED_MEASUREMENTS: [&str; 14] = [
+pub(crate) const ALLOWED_MEASUREMENTS: [&str; 15] = [
     "CEA2034",
     "CEA2034 Normalized",
     "On Axis",
+    "Group Delay",
     "Estimated In-Room Response",
     "Estimated In-Room Response Normalized",
     "Early Reflections",
@@ -1569,7 +1570,10 @@ pub(crate) fn serve_with_access(
     force_monochrome: bool,
 ) -> CompareResult<ComparePicture> {
     let measurement = query.get("measurement").map_or("", String::as_str);
-    if !ALLOWED_MEASUREMENTS.contains(&measurement) {
+    let paired_contour = layout == ComparisonLayout::Paired
+        && CONTOUR_MEASUREMENTS.contains(&measurement)
+        && !measurement.ends_with(" 3D");
+    if !ALLOWED_MEASUREMENTS.contains(&measurement) && !paired_contour {
         return fail(400, "measurement not allowed for comparison");
     }
     let width: u32 = query.get("w").map_or(1400, |w| w.parse().unwrap_or(0));
@@ -1599,14 +1603,13 @@ pub(crate) fn serve_with_access(
 
     let mut paths: Vec<PathBuf> = Vec::new();
     for (speaker, origin, version) in &sides {
-        let Some(path) = crate::safe_path(
-            &spin_files
-                .join(speaker)
-                .join(origin)
-                .join(version)
-                .join("traces"),
-            &[&format!("{measurement}.json")],
-        ) else {
+        let directory = spin_files.join(speaker).join(origin).join(version);
+        let directory = if paired_contour {
+            directory
+        } else {
+            directory.join("traces")
+        };
+        let Some(path) = crate::safe_path(&directory, &[&format!("{measurement}.json")]) else {
             return fail(400, "invalid speaker, origin, or version");
         };
         paths.push(path);
@@ -1654,15 +1657,28 @@ pub(crate) fn serve_with_access(
         .cache_dir
         .join(format!("{:x}.{extension}", digest.finalize()));
     cached_render(state, &cache_file, cost, || {
-        let bundle_a = parse_bundle(std::str::from_utf8(&bundle_bytes[0])?)?;
-        let bundle_b = parse_bundle(std::str::from_utf8(&bundle_bytes[1])?)?;
         let name_a = format!("{} ({})", sides[0].0, sides[0].1);
         let name_b = format!("{} ({})", sides[1].0, sides[1].1);
         let source_a = source_label(&sides[0].1, &sides[0].2);
         let source_b = source_label(&sides[1].1, &sides[1].2);
-        let bundles = [&bundle_a, &bundle_b];
         let names = [name_a.as_str(), name_b.as_str()];
         let sources = [source_a.as_str(), source_b.as_str()];
+        let texts = [
+            std::str::from_utf8(&bundle_bytes[0])?,
+            std::str::from_utf8(&bundle_bytes[1])?,
+        ];
+        if paired_contour {
+            return encode_pair(contour::render_pair(
+                texts,
+                names,
+                measurement,
+                width,
+                sources,
+                &opts,
+            )?);
+        }
+        let [bundle_a, bundle_b] = texts.map(parse_bundle);
+        let bundles = [&bundle_a?, &bundle_b?];
         match layout {
             ComparisonLayout::Overlay => {
                 render_bundles(&bundles, &names, measurement, width, &sources, &opts)
@@ -1698,9 +1714,8 @@ fn render_pair(
         "incompatible secondary axes for paired plots"
     );
 
-    let mut archive = zip::ZipWriter::new(Cursor::new(Vec::new()));
-    for (index, entry) in ["a.webp", "b.webp"].into_iter().enumerate() {
-        let panel = render_bundles_on_frame(
+    let [left, right] = [0, 1].map(|index| {
+        render_bundles_on_frame(
             &bundles[index..=index],
             &names[index..=index],
             measurement,
@@ -1708,7 +1723,14 @@ fn render_pair(
             &sources[index..=index],
             options,
             bundles,
-        )?;
+        )
+    });
+    encode_pair([left?, right?])
+}
+
+fn encode_pair(panels: [Vec<u8>; 2]) -> Result<Vec<u8>> {
+    let mut archive = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for (entry, panel) in ["a.webp", "b.webp"].into_iter().zip(panels) {
         archive.start_file(
             entry,
             zip::write::SimpleFileOptions::default()
@@ -2165,6 +2187,9 @@ pub(crate) fn serve_graph_with_access(
     }
     if is_globe {
         digest.update(b"globe-polar-v1");
+    }
+    if is_radar && width == 900 {
+        digest.update(b"radar-stacked-v1");
     }
     if let Some(inputs) = &summary_inputs {
         for bytes in inputs {

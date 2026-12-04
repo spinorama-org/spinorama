@@ -5,18 +5,14 @@ use crate::eq::EqKind;
 use crate::preferences::Units;
 use crate::speaker_search::category_label;
 use gpui::prelude::*;
-use gpui::{Context, Div, FontWeight, ObjectFit, Role, Stateful, div, img, px};
+use gpui::{
+    Context, Div, FontWeight, HighlightStyle, ObjectFit, Role, Stateful, StyledText, div, img, px,
+};
 use gpui_design::DesignExt;
 use gpui_ui_kit::theme::ThemeExt;
-use gpui_ui_kit::{Alert, AlertVariant, Button, ButtonVariant};
+use gpui_ui_kit::{Button, ButtonSize, ButtonVariant, MetadataEntry, MetadataList};
 
-pub(super) fn source_name(origin: &str) -> &str {
-    match origin {
-        "ASR" => "Audio Science Review",
-        "ErinsAudioCorner" => "Erin's Audio Corner",
-        other => other.strip_prefix("Vendors-").unwrap_or(other),
-    }
-}
+pub(super) use crate::catalog::source_name;
 
 pub(super) fn license_url(license: Option<&str>) -> Option<reqwest::Url> {
     let url = reqwest::Url::parse(license?).ok()?;
@@ -55,8 +51,27 @@ pub(super) fn published_reviews<'a>(
 }
 
 impl SpinoramaApp {
-    fn catalog_eq_pair(&self, name: &str, version: &str) -> Option<[MeasurementRef; 2]> {
-        let catalog = self.catalog.as_ref()?;
+    pub(super) fn catalog_eq_pair(&self, name: &str, version: &str) -> Option<[MeasurementRef; 2]> {
+        let pair = self.measurement_pair(name, version)?;
+        self.browse_catalog()?
+            .has_eq_graphs(&pair[0])
+            .then_some(pair)
+    }
+
+    pub(super) fn speaker_gallery_pair(
+        &self,
+        name: &str,
+        version: &str,
+    ) -> Option<[MeasurementRef; 2]> {
+        if self.online_requests && !self.picture_mode {
+            self.measurement_pair(name, version)
+        } else {
+            self.catalog_eq_pair(name, version)
+        }
+    }
+
+    fn measurement_pair(&self, name: &str, version: &str) -> Option<[MeasurementRef; 2]> {
+        let catalog = self.browse_catalog()?;
         let base = version.strip_suffix("_eq").unwrap_or(version);
         let eq_version = format!("{base}_eq");
         let reference = catalog
@@ -77,8 +92,7 @@ impl SpinoramaApp {
             return div().child("Select a measurement first.");
         };
         let Some(row) = self
-            .catalog
-            .as_ref()
+            .browse_catalog()
             .and_then(|catalog| catalog.measurement_summary(name, Some(version)))
         else {
             return div().child("Published details are unavailable for this measurement.");
@@ -91,11 +105,24 @@ impl SpinoramaApp {
             "" | "?" | "unknown" => "Unknown",
             other => other,
         };
-        let subtitle = [category_label(row.shape), row.power]
-            .into_iter()
-            .filter(|value| !value.is_empty() && *value != "?")
-            .collect::<Vec<_>>()
-            .join(" · ");
+        let price = row.listed_price().map(|(value, amount)| {
+            let unit = match amount {
+                Some("pair") => " per pair",
+                Some("each" | "piece" | "single") => " each",
+                _ => "",
+            };
+            format!("USD {}{unit}", format_value(value))
+        });
+        let subtitle = [
+            Some(category_label(row.shape).to_owned()),
+            Some(row.power.to_owned()),
+            price,
+        ]
+        .into_iter()
+        .flatten()
+        .filter(|value| !value.is_empty() && value != "?")
+        .collect::<Vec<_>>()
+        .join(" · ");
         let format = match row.format() {
             "klippel" => "Klippel NFS",
             "webplotdigitizer" => "Digitized graph",
@@ -105,11 +132,17 @@ impl SpinoramaApp {
             other => other,
         };
         let facts = [
+            ("Version", Some(crate::catalog::version_label(version))),
             (
-                "Measurement source",
-                Some(source_name(row.origin()).to_owned()),
+                "Orientation",
+                if version.contains("horizontal") {
+                    Some("Horizontal".into())
+                } else if version.contains("vertical") {
+                    Some("Vertical".into())
+                } else {
+                    None
+                },
             ),
-            ("Version", Some(version.to_owned())),
             ("Measurement quality", Some(quality.to_owned())),
             (
                 "Data format",
@@ -118,36 +151,27 @@ impl SpinoramaApp {
             ("Published", row.review_date().and_then(date_label)),
         ];
         let specs = [
-            Metric::Price,
             Metric::Width,
             Metric::Height,
             Metric::Depth,
             Metric::Weight,
             Metric::Impedance,
-            Metric::PeakSpl,
         ];
         let spec_labels = specs
             .into_iter()
             .filter_map(|metric| {
-                let value = if metric == Metric::Sensitivity {
-                    row.sensitivity_at_one_meter().or_else(|| row.value(metric))
-                } else {
-                    row.specification_value(metric)
-                        .or_else(|| row.value(metric))
-                }?;
-                let label =
-                    if metric == Metric::Sensitivity && row.sensitivity_at_one_meter().is_some() {
-                        "Sensitivity (dB at 1 m)"
-                    } else {
-                        metric.label()
-                    };
+                let value = row.specification_value(metric)?;
                 Some(display_specification(
                     metric,
-                    label,
+                    metric.label(),
                     value,
                     self.local_state.values().units,
                 ))
             })
+            .chain(
+                row.spl_ratings()
+                    .map(|(label, value)| (label, format!("{value:.0} dB"))),
+            )
             .collect::<Vec<_>>();
         // Sensitivity with provenance, estimates and directivity,
         // mirroring the website Data & EQ tab.
@@ -213,8 +237,7 @@ impl SpinoramaApp {
         }
         let dispersion = row.dispersion();
         let default_measurement = self
-            .catalog
-            .as_ref()
+            .browse_catalog()
             .and_then(|catalog| catalog.default_measurement(name))
             .filter(|default| default.version != version);
         let shape_note = matches!(
@@ -236,36 +259,175 @@ impl SpinoramaApp {
             _ => None,
         };
         let score_lines = score_narrative(row.rating(), row.rating_eq());
-        // Inline EQ cards mirroring the website Data & EQ tab, when
-        // the EQ library is loaded for this speaker.
-        let inline_presets: Vec<(String, crate::eq::Preset)> = self
-            .eq
-            .library(crate::eq::EqKind::Speaker)
-            .and_then(|library| library.get(name))
-            .map(|product| {
-                let mut presets: Vec<(String, crate::eq::Preset)> = product
-                    .presets()
-                    .map(|(key, preset)| (key.to_owned(), preset.clone()))
-                    .collect();
-                if let Some(default) = product.default_preset()
-                    && let Some(position) = presets.iter().position(|(key, _)| key == default)
-                {
-                    let first = presets.remove(position);
-                    presets.insert(0, first);
-                }
-                presets
-            })
-            .unwrap_or_default();
-        let product = name.to_owned();
-        let pair = row
-            .value(Metric::ScoreEq)
-            .and_then(|_| self.catalog_eq_pair(name, version));
         let reviews: Vec<_> = published_reviews(row.review_links()).collect();
-        div()
+        #[derive(Clone, PartialEq)]
+        enum Jump {
+            Compare,
+            Similar,
+            RoomFit,
+            Catalog(Box<crate::speaker_search::SpeakerSearch>),
+        }
+        let jump = self.selected_published_plot().map(|measurement| {
+            let facets = [
+                ("Brand", row.brand),
+                ("Shape", row.shape),
+                ("Power type", row.power),
+            ];
+            let mut filters: Vec<_> = facets
+                .into_iter()
+                .enumerate()
+                .filter(|(_, (_, value))| !value.is_empty() && *value != "?")
+                .map(|(index, (label, value))| {
+                    let mut search = crate::speaker_search::SpeakerSearch::default();
+                    *[&mut search.brand, &mut search.category, &mut search.power][index] =
+                        value.to_owned();
+                    (Jump::Catalog(Box::new(search)), format!("{label}: {value}"))
+                })
+                .collect();
+            for metric in [
+                Metric::Price,
+                Metric::Weight,
+                Metric::Height,
+                Metric::Width,
+                Metric::Depth,
+            ] {
+                let Some(value) = row
+                    .specification_value(metric)
+                    .or_else(|| row.value(metric))
+                    .filter(|value| *value > 0.0)
+                else {
+                    continue;
+                };
+                let index = crate::speaker_search::RANGE_FIELDS
+                    .iter()
+                    .position(|&field| field == metric)
+                    .expect("comparable specification has a catalogue range filter");
+                let mut search = crate::speaker_search::SpeakerSearch::default();
+                search.ranges[index] = [(value * 0.8).to_string(), (value * 1.2).to_string()];
+                filters.push((
+                    Jump::Catalog(Box::new(search)),
+                    format!("Similar {}", metric.label().to_ascii_lowercase()),
+                ));
+            }
+            filters.extend([
+                (Jump::Compare, "Compare this measurement".into()),
+                (Jump::Similar, "Similar speakers".into()),
+                (Jump::RoomFit, "Room fit".into()),
+            ]);
+            self.choice_picker(
+                "speaker-jump",
+                None,
+                None,
+                filters,
+                cx,
+                move |app, jump, _, cx| match jump {
+                    Jump::Compare => app.compare_current_speaker(cx),
+                    Jump::Similar => app.open_explore(super::navigation::Page::Similar, cx),
+                    Jump::RoomFit => app.open_room_fit(cx),
+                    Jump::Catalog(search) => {
+                        app.browse.return_measurement = Some(measurement.clone());
+                        app.browse.query.clear();
+                        app.browse.search = *search;
+                        app.browse.reset_scroll();
+                        app.show_catalog_kind(
+                            Some(super::navigation::ProductGallery::Speakers),
+                            cx,
+                        );
+                    }
+                },
+            )
+            .placeholder("Jump to")
+            .aria_label("Jump to related speakers or actions")
+            .size(gpui_ui_kit::SelectSize::Sm)
+            .width(116.)
+        });
+        let panel_width = self.content_width.min(DETAILS_MAX_WIDTH);
+        let wide_details = panel_width > 600.;
+        let photo_width = if wide_details {
+            (panel_width * 0.35).min(320.)
+        } else {
+            160.
+        };
+        let picture = self.speaker_picture_image(name).map(|image| {
+            div()
+                .id("speaker-picture")
+                .debug_selector(|| "speaker-picture".into())
+                .w(px(photo_width))
+                .h(px(photo_width * 1.5))
+                .flex_none()
+                .rounded_md()
+                .overflow_hidden()
+                .bg(theme.surface)
+                .when(!wide_details, |el| el.self_center())
+                .flex()
+                .justify_center()
+                .child(img(image).size_full().object_fit(ObjectFit::Contain))
+        });
+        let source_name = crate::catalog::origin_label(row.origin(), version, false);
+        let source = match reviews.first() {
+            Some((_, url)) => {
+                let url = url.clone();
+                div().child(
+                    Button::new("speaker-measurement-source", source_name.to_owned())
+                        .size(ButtonSize::Sm)
+                        .variant(ButtonVariant::Ghost)
+                        .on_click(move |_, cx| crate::links::open_website(url.as_str(), cx)),
+                )
+            }
+            None => div().child(source_name.to_owned()),
+        };
+        let credit = div()
+            .w_full()
+            .rounded_md()
+            .bg(theme.surface_hover)
+            .py_1()
+            .px_2()
+            .justify_center()
             .flex()
-            .flex_col()
-            .gap_3()
-            .when_some(default_measurement, |el, default| {
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .min_w_0()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .flex_wrap()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("Measurement source"),
+                    )
+                    .child(source)
+                    .children(super::icons::source_logo(row.origin())),
+            )
+            .child(if let Some(url) = license_url(row.license()) {
+                div()
+                    .flex()
+                    .child(license_button("speaker-measurement-license", url, cx))
+            } else if let Some(text) = row.license().filter(|value| !value.trim().is_empty()) {
+                div()
+                    .text_sm()
+                    .text_color(theme.text_secondary)
+                    .child(text.to_owned())
+            } else if let Some(measurement) = self.selected_published_plot() {
+                // The published page can carry a per-measurement license absent from metadata.json.
+                let url = crate::links::speaker_url(&measurement, None);
+                div().child(
+                    Button::new("speaker-published-license", "License on website")
+                        .variant(ButtonVariant::Ghost)
+                        .size(ButtonSize::Sm)
+                        .on_click(move |_, cx| crate::links::open_website(&url, cx)),
+                )
+            } else {
+                div().text_sm().child("Measurement license unspecified")
+            });
+        let body = div().flex().flex_col().gap_3().child(credit).when_some(
+            default_measurement,
+            |el, default| {
                 el.child(
                     div()
                         .id("speaker-default-warning")
@@ -274,102 +436,90 @@ impl SpinoramaApp {
                         .flex_col()
                         .gap_2()
                         .child(
-                            Alert::new(
-                                "speaker-default-warning-alert",
-                                "We have multiple measurements for this speaker. See the default one (which is higher quality if we have one measurement better than the others).",
-                            )
-                            .title("Warning")
-                            .variant(AlertVariant::Warning),
+                            div()
+                                .text_sm()
+                                .text_color(theme.text_secondary)
+                                .child("You’re viewing another measurement for this speaker."),
                         )
                         .child(
                             div()
                                 .id("speaker-show-default-area")
                                 .debug_selector(|| "speaker-show-default".into())
                                 .child(
-                                Button::new(
-                                    "speaker-show-default",
-                                    "See the default measurement",
-                                )
-                                .variant(ButtonVariant::Secondary)
-                                .on_click_event(cx.listener(move |app, _, _, cx| {
-                                    app.select_catalog_measurement(default.clone(), None, cx);
-                                })),
-                            ),
+                                    Button::new("speaker-show-default", "Default measurement")
+                                        .size(ButtonSize::Sm)
+                                        .variant(ButtonVariant::Secondary)
+                                        .on_click_event(cx.listener(move |app, _, _, cx| {
+                                            app.select_catalog_measurement(
+                                                default.clone(),
+                                                None,
+                                                cx,
+                                            );
+                                        })),
+                                ),
                         ),
                 )
-            })
+            },
+        );
+        let heading = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .flex_wrap()
+            .gap_2()
             .child(
                 div()
-                    .id("speaker-info-model")
-                    .debug_selector(|| "speaker-info-model".into())
-                    .text_xl()
-                    .font_weight(FontWeight::BOLD)
-                    .child(name.to_owned()),
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .id("speaker-info-model")
+                            .debug_selector(|| "speaker-info-model".into())
+                            .text_xl()
+                            .font_weight(FontWeight::BOLD)
+                            .child(name.to_owned()),
+                    )
+                    .when(!subtitle.is_empty(), |el| {
+                        el.child(div().text_color(theme.text_secondary).child(subtitle))
+                    }),
             )
-            .when(!subtitle.is_empty(), |el| {
-                el.child(div().text_color(theme.text_secondary).child(subtitle))
-            })
-            .when_some(self.speaker_picture_image(name), |el, image| {
-                el.child(
-                    div()
-                        .id("speaker-picture")
-                        .debug_selector(|| "speaker-picture".into())
-                        .w_full()
-                        .h(px(260.0))
-                        .flex()
-                        .justify_center()
-                        .child(img(image).h_full().object_fit(ObjectFit::Contain)),
-                )
-            })
-            .child(fact_section(
+            .child(div().flex().flex_wrap().gap_2().children(jump).child(
+                self.render_collection_buttons(
+                    "speaker",
+                    name.to_owned(),
+                    row.value(Metric::Price),
+                    cx,
+                ),
+            ));
+        let description = div()
+            .when(wide_details, |el| el.flex_1())
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(speaker_facts(
                 "Measurement",
                 facts
                     .into_iter()
                     .filter_map(|(label, value)| value.map(|value| (label, value))),
             ))
-            .when_some(license_url(row.license()), |el, url| {
-                el.child(
-                    div()
-                        .flex()
-                        .child(license_button("speaker-measurement-license", url, cx)),
-                )
-            })
-            .when_some(row.notes().map(str::to_owned), |el, note| {
-                el.child(div().text_sm().text_color(theme.text_secondary).child(note))
-            })
             .when(row.is_equed(), |el| {
                 el.child(
                     div()
                         .id("speaker-equed-warning")
                         .debug_selector(|| "speaker-equed-warning".into())
-                        .child(
-                            Alert::new(
-                                "speaker-equed-warning-alert",
-                                "Warning: this measurement was already processed with an equalizer.",
-                            )
-                            .variant(AlertVariant::Warning),
-                        ),
+                        .text_sm()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child("EQ applied"),
                 )
-            })
-            .when(!spec_labels.is_empty() || dispersion.is_some(), |el| {
-                let mut all_specs = spec_labels;
-                if let Some((horizontal, vertical)) = dispersion {
-                    all_specs.push((
-                        "Dispersion",
-                        format!("{horizontal:.0}° horizontal, {vertical:.0}° vertical"),
-                    ));
-                }
-                el.child(fact_section("Specifications", all_specs))
-            })
-            .when_some(size_mm, |el, (width, height, depth)| {
-                el.child(self.render_size_diagram(width, height, depth, cx))
             })
             .when(!sensitivity_facts.is_empty(), |el| {
                 el.child(
                     div()
                         .id("speaker-sensitivity")
                         .debug_selector(|| "speaker-sensitivity".into())
-                        .child(fact_section("Sensitivity", sensitivity_facts)),
+                        .child(speaker_facts("Sensitivity", sensitivity_facts)),
                 )
             })
             .when(!estimate_facts.is_empty(), |el| {
@@ -377,7 +527,7 @@ impl SpinoramaApp {
                     div()
                         .id("speaker-estimates")
                         .debug_selector(|| "speaker-estimates".into())
-                        .child(fact_section("Estimates", estimate_facts)),
+                        .child(speaker_facts("Estimates", estimate_facts)),
                 )
             })
             .when(!directivity_facts.is_empty(), |el| {
@@ -385,63 +535,59 @@ impl SpinoramaApp {
                     div()
                         .id("speaker-directivity")
                         .debug_selector(|| "speaker-directivity".into())
-                        .child(fact_section(
+                        .child(speaker_facts(
                             "Directivity (-6 dB, 1-10 kHz)",
                             directivity_facts,
                         )),
                 )
             })
-            .when(
-                row.rating().is_some() || row.rating_eq().is_some() || row.estimates().is_some(),
-                |el| {
-                el.child(
-                    div()
-                        .id("speaker-scores")
-                        .debug_selector(|| "speaker-scores".into())
-                        .flex()
-                        .flex_col()
-                        .gap_2()
-                        .child(
+            .child(
+                div()
+                    .id("speaker-scores")
+                    .debug_selector(|| "speaker-scores".into())
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("Preference scores"),
+                    )
+                    .when_some(shape_note.clone(), |el, note| {
+                        el.child(
                             div()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child("Preference scores"),
+                                .id("speaker-score-shape-note")
+                                .debug_selector(|| "speaker-score-shape-note".into())
+                                .text_sm()
+                                .text_color(theme.text_secondary)
+                                .child(note),
                         )
-                        .when_some(shape_note.clone(), |el, note| {
-                            el.child(
-                                div()
-                                    .id("speaker-score-shape-note")
-                                    .debug_selector(|| "speaker-score-shape-note".into())
-                                    .text_sm()
-                                    .text_color(theme.text_secondary)
-                                    .child(note),
-                            )
-                        })
-                        .children(score_lines.into_iter().enumerate().map(
-                            |(index, (line, detail))| {
-                                let accessible = match &detail {
-                                    Some(detail) => format!("{line} {detail}"),
-                                    None => line.clone(),
-                                };
-                                div()
-                                    .id(("speaker-score-line", index))
-                                    .role(Role::Group)
-                                    .aria_label(accessible)
-                                    .flex()
-                                    .flex_col()
-                                    .gap_1()
-                                    .child(div().text_sm().child(line))
-                                    .when_some(detail, |el, detail| {
-                                        el.child(
-                                            div()
-                                                .text_sm()
-                                                .text_color(theme.text_secondary)
-                                                .child(detail),
-                                        )
-                                    })
-                            },
-                        )),
-                )
-            })
+                    })
+                    .children(score_lines.into_iter().enumerate().map(
+                        |(index, (line, detail))| {
+                            let accessible = match &detail {
+                                Some(detail) => format!("{line} {detail}"),
+                                None => line.clone(),
+                            };
+                            div()
+                                .id(("speaker-score-line", index))
+                                .role(Role::Group)
+                                .aria_label(accessible)
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .child(div().text_sm().child(line))
+                                .when_some(detail, |el, detail| {
+                                    el.child(
+                                        div()
+                                            .text_sm()
+                                            .text_color(theme.text_secondary)
+                                            .child(detail),
+                                    )
+                                })
+                        },
+                    )),
+            )
             .when(!reviews.is_empty(), |el| {
                 el.child(div().font_weight(FontWeight::SEMIBOLD).child("Reviews"))
                     .child(
@@ -459,125 +605,253 @@ impl SpinoramaApp {
                         ),
                     )
             })
-            .child(div().font_weight(FontWeight::SEMIBOLD).child("EQ"))
-            .child(
+            .when_some(row.notes(), |el, note| {
+                el.child(div().text_sm().child(format!("Note: {note}")))
+            });
+        let body = body.child(
+            detail_block(&theme).child(heading).child(
                 div()
                     .flex()
-                    .flex_wrap()
-                    .gap_2()
-                    .child(
-                        Button::new("speaker-info-eq", "Browse EQ presets").on_click_event(
-                            cx.listener(move |app, _, _, cx| {
-                                app.open_eq(EqKind::Speaker, Some(product.clone()), cx);
-                            }),
-                        ),
-                    )
-                    .when_some(pair, |el, measurements| {
-                        let reference = measurements[0].clone();
-                        let eq = measurements[1].clone();
-                        let graph = self.picture_measurement();
-                        let graph = if GRAPHS.contains(&graph) {
-                            graph
-                        } else {
-                            "CEA2034"
-                        };
-                        let comparison = Request {
-                            measurements,
-                            graph,
-                        };
-                        el.child(
-                            Button::new("speaker-info-reference", "Reference graphs")
-                                .on_click_event(cx.listener(move |app, _, _, cx| {
-                                    app.show_catalog_variant(reference.clone(), None, cx)
-                                })),
-                        )
-                        .child(
-                            Button::new("speaker-info-corrected", "EQed graphs").on_click_event(
-                                cx.listener(move |app, _, _, cx| {
-                                    app.show_catalog_variant(eq.clone(), None, cx)
-                                }),
-                            ),
-                        )
-                        .child(
-                            div()
-                                .id("speaker-info-compare-area")
-                                .debug_selector(|| "speaker-info-compare".into())
-                                .child(
-                                    Button::new("speaker-info-compare", "Reference vs EQ")
-                                        .on_click_event(cx.listener(move |app, _, _, cx| {
-                                            app.open_measurement_comparison(comparison.clone(), cx)
-                                        })),
-                                ),
-                        )
-                    }),
+                    .gap_4()
+                    .when(!wide_details, |el| el.flex_col())
+                    .child(description)
+                    .children(picture),
+            ),
+        );
+
+        let specs = (!spec_labels.is_empty() || dispersion.is_some()).then(|| {
+            let mut all_specs = spec_labels;
+            if let Some((horizontal, vertical)) = dispersion {
+                all_specs.push((
+                    "Dispersion",
+                    format!("{horizontal:.0}° horizontal, {vertical:.0}° vertical"),
+                ));
+            }
+            div()
+                .min_w_0()
+                .flex()
+                .flex_wrap()
+                .items_start()
+                .gap_2()
+                .child(
+                    div()
+                        .min_w(px(160.))
+                        .flex_1()
+                        .child(fact_section("Vendor specifications", all_specs)),
+                )
+                .when_some(size_mm, |el, (width, height, depth)| {
+                    el.child(self.render_size_diagram(width, height, depth, cx))
+                })
+        });
+        if let Some(measurement) = self.selected_published_plot() {
+            self.speaker_detail_figures(body, specs, &measurement, cx)
+        } else {
+            body.children(specs.map(|specs| detail_block(&theme).child(specs)))
+        }
+    }
+
+    fn speaker_detail_figures(
+        &self,
+        body: Div,
+        specs: Option<Div>,
+        measurement: &MeasurementRef,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let catalog = self.browse_catalog();
+        let published = catalog.and_then(|c| c.plot_images(measurement));
+        let theme = cx.theme();
+        let panel_width = self.content_width.min(DETAILS_MAX_WIDTH);
+        let width = if panel_width >= 680. {
+            (panel_width - 12.) / 2.
+        } else {
+            panel_width
+        };
+        let two_columns = specs.is_some() && panel_width >= 1024.;
+        let block_width = if two_columns {
+            (panel_width - 12.) / 2.
+        } else {
+            panel_width
+        };
+        let directivity_width = block_width - DETAILS_BLOCK_INSET * 2.;
+        let charts = ["Horizontal Directivity", "Vertical Directivity"]
+            .into_iter()
+            .filter(|name| published.is_none_or(|images| images.iter().any(|graph| graph == name)))
+            .map(|graph| {
+                super::speaker_figure::SpeakerFigure::new(
+                    cx.entity().clone(),
+                    measurement.clone(),
+                    graph,
+                    graph,
+                    directivity_width,
+                )
+            })
+            .collect::<Vec<_>>();
+        let directivity = if !charts.is_empty() {
+            Some(div().flex().flex_col().gap_2().children(charts))
+        } else if self.online_requests
+            && published.is_some_and(|images| images.iter().any(|name| name.ends_with(" Contour")))
+        {
+            Some(div().child(super::coverage::Coverage {
+                app: cx.entity().clone(),
+                measurement: measurement.clone(),
+                width: directivity_width,
+            }))
+        } else {
+            None
+        };
+        let body = body.when(specs.is_some() || directivity.is_some(), |body| {
+            body.child(
+                div()
+                    .flex()
+                    .gap_3()
+                    .items_start()
+                    .when(!two_columns, |el| el.flex_col())
+                    .children(specs.map(|specs| {
+                        detail_block(&theme)
+                            .w(px(if directivity.is_some() {
+                                block_width
+                            } else {
+                                panel_width
+                            }))
+                            .child(specs)
+                    }))
+                    .children(directivity.map(|plots| {
+                        // Older catalogues omit the graph list. Optional figures disappear
+                        // when unavailable, including the surrounding panel.
+                        if published.is_none() {
+                            return div().max_w_full().child(plots);
+                        }
+                        detail_block(&theme)
+                            .w(px(block_width))
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child("Directivity (−6 dB)"),
+                            )
+                            .child(plots)
+                    })),
             )
-            .children(
-                inline_presets
-                    .into_iter()
-                    .enumerate()
-                    .map(|(index, (key, preset))| {
-                        let product = name.to_owned();
+        });
+        let Some(product) = self
+            .eq
+            .library(EqKind::Speaker)
+            .and_then(|library| library.get(&measurement.speaker))
+        else {
+            return body;
+        };
+        let presets: Vec<_> = product.presets().collect();
+        if presets.is_empty() {
+            return body;
+        }
+        let count = presets.len();
+        let body =
+            body.child(div().font_weight(FontWeight::SEMIBOLD).child("EQ presets"))
+                .child(div().flex().flex_wrap().gap_2().children(
+                    presets.into_iter().enumerate().map(|(index, (_, preset))| {
                         div()
                             .id(("speaker-eq-card", index))
                             .debug_selector(move || format!("speaker-eq-{index}"))
-                            .flex()
-                            .flex_col()
-                            .gap_2()
-                            .p_3()
-                            .bg(theme.surface)
+                            .w(px(width))
+                            .max_w_full()
+                            .rounded(px(12.))
                             .border_1()
                             .border_color(theme.border)
-                            .rounded(px(cx.design().corners.lg))
+                            .bg(theme.muted)
+                            .p_3()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
                             .child(
                                 div()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .child(preset.display_name.clone()),
                             )
-                            .when_some(preset.guidance(), |el, guidance| {
+                            .child(format!("Preamp {:+.1} dB", preset.preamp_gain))
+                            .child(self.render_eq_filter_table(preset, cx))
+                            .children(preset.guidance().map(|text| div().text_sm().child(text)))
+                            .when_some(preset.file_url(EqKind::Speaker), |el, url| {
                                 el.child(
-                                    div()
-                                        .text_sm()
-                                        .text_color(theme.text_secondary)
-                                        .child(guidance),
+                                    div().child(
+                                        Button::new(("speaker-eq-download", index), "Download")
+                                            .size(ButtonSize::Sm)
+                                            .on_click(move |_, cx| {
+                                                crate::links::open_website(&url, cx)
+                                            }),
+                                    ),
                                 )
                             })
-                            .child(
-                                div().text_sm().child(format!(
-                                    "Set preamp gain to: {:.1} dB",
-                                    preset.preamp_gain
-                                )),
-                            )
-                            .child(self.render_eq_filter_table(&preset, cx))
-                            .child(Self::plot_control_action(
-                                format!("speaker-eq-open-{index}"),
-                                Button::new(
-                                    format!("speaker-eq-open-{index}"),
-                                    "Open in EQ library",
-                                )
-                                .variant(ButtonVariant::Secondary),
-                                "Open in EQ library",
-                                cx,
-                                move |app, _window, cx| {
-                                    app.open_eq_preset(
-                                        crate::eq::EqKind::Speaker,
-                                        product.clone(),
-                                        key.clone(),
-                                        cx,
-                                    );
-                                },
-                            ))
                     }),
-            )
+                ));
+        let reference = catalog
+            .and_then(|c| c.default_measurement(&measurement.speaker))
+            .unwrap_or_else(|| measurement.clone());
+        let graphs = [
+            ("filters_auto_eq", "AutoEQ"),
+            ("filters_eq_full", "Target vs EQ"),
+            ("filters_on_hist_fullrange", "On Axis (full range)"),
+            ("filters_lw_hist_fullrange", "Listening Window (full range)"),
+            (
+                "filters_pir_hist_fullrange",
+                "Predicted In-Room Response (full range)",
+            ),
+            ("spider", "Improvements made by EQ"),
+            ("eq_compare", "EQ comparison"),
+        ];
+        body.child(
+            div().flex().flex_wrap().gap_2().children(
+                graphs
+                    .into_iter()
+                    .filter(|(graph, _)| *graph != "eq_compare" || count > 1)
+                    .map(|(graph, label)| {
+                        super::speaker_figure::SpeakerFigure::new(
+                            cx.entity().clone(),
+                            reference.clone(),
+                            graph,
+                            label,
+                            width,
+                        )
+                    }),
+            ),
+        )
+    }
+
+    pub(super) fn speaker_eq_comparison(&self, cx: &mut Context<Self>) -> Div {
+        let pair = self
+            .selected_speaker
+            .as_deref()
+            .zip(self.selected_version.as_deref())
+            .and_then(|(name, version)| self.catalog_eq_pair(name, version));
+        div().when_some(pair, |el, measurements| {
+            let current = self.picture_measurement();
+            let graph = if GRAPHS.contains(&current) {
+                current
+            } else {
+                "CEA2034"
+            };
+            let request = Request {
+                measurements,
+                graph,
+            };
+            el.child(Self::plot_control_action(
+                "speaker-info-compare",
+                Button::new("speaker-info-compare-button", "Reference vs EQ"),
+                "Compare the reference and EQ measurements",
+                cx,
+                move |app, window, cx| {
+                    app.close_root_menu(window, cx);
+                    app.open_measurement_comparison(request.clone(), cx);
+                },
+            ))
+        })
     }
 
     /// Product picture for the Data & EQ header, once loaded.
-    fn speaker_picture_image(&self, name: &str) -> Option<std::sync::Arc<gpui::Image>> {
-        match self.speaker_picture.as_ref() {
-            Some((current, super::navigation::ProductPicture::Ready(image))) if current == name => {
-                Some(image.clone())
-            }
-            _ => None,
-        }
+    pub(super) fn speaker_picture_image(&self, name: &str) -> Option<std::sync::Arc<gpui::Image>> {
+        self.speaker_picture
+            .as_ref()
+            .filter(|(current, _)| current == name)
+            .and_then(|(_, image)| image.clone())
     }
 
     pub(super) fn render_speaker_info(&mut self, cx: &mut Context<Self>) -> Div {
@@ -598,9 +872,77 @@ impl SpinoramaApp {
                     .min_h_0()
                     .overflow_y_scroll()
                     .p(px(design.spacing.card_padding))
-                    .child(details),
+                    .child(
+                        div()
+                            .w_full()
+                            .max_w(px(DETAILS_MAX_WIDTH))
+                            .mx_auto()
+                            .child(details),
+                    ),
             )
     }
+}
+
+// The website uses a centered desktop container and 16 px padding inside its Details blocks.
+const DETAILS_MAX_WIDTH: f32 = 1152.;
+const DETAILS_BLOCK_INSET: f32 = 17.; // Padding plus the 1 px outline.
+
+fn detail_block(theme: &gpui_ui_kit::theme::Theme) -> Div {
+    div()
+        .min_w_0()
+        .max_w_full()
+        .flex()
+        .flex_col()
+        .gap_3()
+        .p(px(DETAILS_BLOCK_INSET - 1.))
+        .rounded(px(12.))
+        .border_1()
+        .border_color(theme.border)
+        .bg(if theme.variant.is_dark() {
+            theme.surface_hover
+        } else {
+            theme.muted
+        })
+}
+
+fn speaker_facts(
+    title: &'static str,
+    facts: impl IntoIterator<Item = (&'static str, String)>,
+) -> Stateful<Div> {
+    div()
+        .id((gpui::ElementId::from(title), "facts"))
+        .role(Role::Group)
+        .aria_label(title)
+        .flex()
+        .flex_col()
+        .gap_1()
+        .child(
+            div()
+                .id((gpui::ElementId::from(title), "heading"))
+                .role(Role::Heading)
+                .aria_level(2)
+                .aria_label(title)
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(title),
+        )
+        .children(facts.into_iter().map(|(label, value)| {
+            let prefix = format!("•  {label}: ");
+            let range = prefix.len()..prefix.len() + value.len();
+            div()
+                .id((gpui::ElementId::from(title), label))
+                .role(Role::Group)
+                .aria_label(format!("{label}, {value}"))
+                .pl_2()
+                .child(
+                    StyledText::new(format!("{prefix}{value}")).with_highlights([(
+                        range,
+                        HighlightStyle {
+                            font_weight: Some(FontWeight::SEMIBOLD),
+                            ..Default::default()
+                        },
+                    )]),
+                )
+        }))
 }
 
 fn display_specification(
@@ -638,7 +980,7 @@ pub(super) fn format_value(value: f64) -> String {
         .to_owned()
 }
 
-fn date_label(date: f64) -> Option<String> {
+pub(super) fn date_label(date: f64) -> Option<String> {
     let text = format!("{date:.0}");
     if text.len() != 8 || !text.bytes().all(|byte| byte.is_ascii_digit()) {
         return None;
@@ -729,28 +1071,36 @@ fn score_narrative(
 pub(super) fn fact_section(
     title: &'static str,
     facts: impl IntoIterator<Item = (&'static str, String)>,
-) -> Div {
+) -> Stateful<Div> {
+    let entries: Vec<_> = facts
+        .into_iter()
+        .map(|(label, value)| MetadataEntry::new(label, value))
+        .collect();
+    let description = entries
+        .iter()
+        .map(|entry| format!("{}, {}", entry.label, entry.value))
+        .collect::<Vec<_>>()
+        .join(". ");
     div()
+        .id((gpui::ElementId::from(title), "facts"))
+        .role(Role::Group)
+        .aria_label(title)
+        .aria_description(description)
         .flex()
         .flex_col()
-        .gap_2()
-        .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
+        .gap_1()
         .child(
-            div().flex().flex_wrap().gap_x_4().gap_y_2().children(
-                facts
-                    .into_iter()
-                    .enumerate()
-                    .map(|(index, (label, value))| {
-                        div()
-                            .id((title, index))
-                            .role(Role::Group)
-                            .aria_label(format!("{label}, {value}"))
-                            .flex()
-                            .flex_col()
-                            .text_sm()
-                            .child(label)
-                            .child(div().font_weight(FontWeight::SEMIBOLD).child(value))
-                    }),
-            ),
+            div()
+                .id((gpui::ElementId::from(title), "heading"))
+                .role(Role::Heading)
+                .aria_level(2)
+                .aria_label(title)
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(title),
+        )
+        .child(
+            MetadataList::new((gpui::ElementId::from(title), "metadata"))
+                .aria_label(title)
+                .entries(entries),
         )
 }

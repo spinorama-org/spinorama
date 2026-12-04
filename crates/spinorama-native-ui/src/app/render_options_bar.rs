@@ -389,7 +389,12 @@ impl SpinoramaApp {
             self.set_view_display(options);
         } else {
             let (family, _) = self.display_preferences(target);
-            let overrides = PlotOverrides::between(self.plot_defaults(family), options);
+            let defaults = if target == DisplayTarget::Compare {
+                self.comparison_defaults(self.compare.graph)
+            } else {
+                self.plot_defaults(family)
+            };
+            let overrides = PlotOverrides::between(defaults, options);
             self.set_display_overrides(target, overrides, cx);
         }
         cx.notify();
@@ -446,6 +451,9 @@ impl SpinoramaApp {
     pub(super) fn reset_graph_options(&mut self, cx: &mut Context<Self>) {
         let target = self.display_target();
         self.set_display_overrides(target, PlotOverrides::default(), cx);
+        if target == DisplayTarget::Compare {
+            self.compare.side_display = Default::default();
+        }
         if target == DisplayTarget::Speaker {
             self.reset_plot_controls();
             if self.current_section == PlotSection::PolarDirectivity {
@@ -471,6 +479,8 @@ impl SpinoramaApp {
         let target = self.display_target();
         let (_, overrides) = self.display_preferences(target);
         overrides != PlotOverrides::default()
+            || (target == DisplayTarget::Compare
+                && self.compare.side_display != [PlotOverrides::default(); 2])
             || (target == DisplayTarget::Speaker
                 && (self.contour_mode_spl != ContourRenderMode::default()
                     || self.contour_mode_directivity != ContourRenderMode::default()
@@ -494,7 +504,13 @@ impl SpinoramaApp {
                 |app, _, cx| {
                     let target = app.display_target();
                     let (family, view) = app.display_preferences(target);
-                    app.edit_plot_defaults(Some(family), |options| *options = view.apply(*options));
+                    if target == DisplayTarget::Compare {
+                        app.save_comparison_display(family, view);
+                    } else {
+                        app.edit_plot_defaults(Some(family), |options| {
+                            *options = view.apply(*options)
+                        });
+                    }
                     if app.settings.notice.is_none() {
                         app.set_display_overrides(target, PlotOverrides::default(), cx);
                         app.close_display_panel();
@@ -683,6 +699,7 @@ impl SpinoramaApp {
     pub(super) fn close_display_panel(&mut self) {
         self.display_open = false;
         self.display_curves_open = false;
+        self.curves_query.clear();
         self.curves_scroll.set_offset(Point::default());
         self.options_menu_open = None;
     }
@@ -918,11 +935,14 @@ impl SpinoramaApp {
                 )
             })
             .when(phase.show, |el| {
-                el.child(div().flex().flex_shrink_0().flex_wrap().gap_2().children(
-                    phase_menus.into_iter().filter_map(|(menu, visible)| {
-                        visible.then(|| self.render_option_toggle(menu, cx))
-                    }),
-                ))
+                el.child(
+                    div().flex().flex_shrink_0().flex_wrap().gap_2().children(
+                        phase_menus
+                            .into_iter()
+                            .filter(|&(_, visible)| visible)
+                            .map(|(menu, _)| self.render_option_toggle(menu, cx)),
+                    ),
+                )
             })
             .children(menus.chunks(columns).map(|row| {
                 div()
@@ -935,12 +955,17 @@ impl SpinoramaApp {
                             .min_w_0()
                             .child(self.display_panel_option(target, prefix, menu, cx))
                     }))
-            }));
+            }))
+            .children(
+                (target == DisplayTarget::Compare)
+                    .then(|| self.comparison_layers(cx))
+                    .flatten(),
+            );
         let panel = div()
             .id(id.clone())
             .debug_selector(move || id.clone())
             .absolute()
-            .top(px(navigation::TOOLBAR_HEIGHT))
+            .top(px(navigation::TOOLBAR_HEIGHT + self.breadcrumb_height()))
             .right(px(padding))
             .w(px(width))
             .max_h(px((self.content_height - padding).max(0.0)))
@@ -1159,9 +1184,8 @@ impl SpinoramaApp {
             .gap(px(ds.spacing.control_gap))
             .px(px(ds.spacing.card_padding))
             .py(px(ds.spacing.control_padding_y * 0.5))
-            .bg(theme.surface)
-            .border_b_1()
-            .border_color(theme.border)
+            .bg(theme.muted)
+            .rounded(px(8.))
             .when(self.display_open, |el| {
                 el.on_key_down(cx.listener(Self::close_display_on_escape))
             });

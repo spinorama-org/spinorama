@@ -237,6 +237,16 @@ run: dev ## Alias for the local build-and-run workflow.
 
 test: test-rust test-python test-js ## Run Rust, Python, and frontend test suites.
 
+.PHONY: test-native test-native-replay
+test-native: ## Run the native application and GPUI interaction tests.
+	$(CARGO) test --locked -p spinorama-native-ui --lib
+
+NATIVE_TARGET_DIR := $(abspath $(or $(CARGO_TARGET_DIR),target))
+test-native-replay: ## Replay native interactions on a Metal-capable Mac and compare reviewed screenshots.
+	$(CARGO) build --locked -p spinorama-native-ui --features capture-bench --bin spinorama
+	$(PYTHON) scripts/test_native_replay.py --binary "$(NATIVE_TARGET_DIR)/debug/spinorama" --output "$(NATIVE_TARGET_DIR)/native-replay" $(NATIVE_REPLAY_FLAGS)
+	$(PYTHON) scripts/compare_native_visuals.py "$(NATIVE_TARGET_DIR)/native-replay" $(NATIVE_REPLAY_FLAGS)
+
 test-rust: workspace-test ## Run workspace and annotation-solver Rust tests.
 
 test-annotations-rust: ## Run Rust annotation solver unit tests.

@@ -1,0 +1,222 @@
+{
+  "data": [
+    {
+      "name": "On Axis",
+      "type": "scatter",
+      "x": {
+        "dtype": "f8",
+        "bdata": "sAPnjCitQEA+6Nms+kxEQPXb14FztkhAr5RliGMVTkAr9pfdk09SQCfChqdXSlZA0SLb+X4iW0BqvHSTGIRgQF66SQwCG2RAEoPAyqF5aECPwvUoXMttQI2XbhKDInJAc2iR7XwTdkA5tMh2vt96QFg5tMh2W4BAqMZLN4npg0BmZmZmZj2IQHnpJjEIgo1AAAAAAABAj0B7FK5H4fWRQFyPwvUo3ZVAmpmZmZmdmkAzMzMzMzOgQNejcD2KuKNACtejcL0BqEBSuB6FazmtQD0K16OwybFAmpmZmVmntUCamZmZGVy6QKRwPQpXC8BAAAAAAACIw0BmZmZmpsbHQAAAAACA8cxAZmZmZuad0UAzMzMzU4TTQA=="
+      },
+      "y": {
+        "dtype": "f8",
+        "bdata": "Cl/gGe3pQsCwE2Dfh1w4wBBvoTkkxyTAAG7FUKbx77/AtKbQzW70PwBjXYpTjew/ANMrEyZs4z8AfNBhZn/kP4CW/z6LheU/AM8iNxOT3z8AkIc9jfvOPwBHUFgyh9w/gA9Y58BS4z8AVFJ+ps7wPwCcRSZZTrk/wAzghJbl+z8A80q1n0zbPwBoqqghKs2/AMa4251RxL8A7nzoLhn3vwBjf4I3NPO/wLbzps4z878AAk3WAMXgvwAMTwuued0/gFpCle4e9z8AU3TSo4nhPwAsh7q/utK/ADLN84D5wz8A0t6OGB3iP4A4tHaDSO4/wAesc2Cp8D8AUif3j/XzPwC0LrZw2cm/QFfKicr28j8gYpCDvFYDQA=="
+      },
+      "yaxis": "y"
+    },
+    {
+      "name": "Listening Window",
+      "type": "scatter",
+      "x": {
+        "dtype": "f8",
+        "bdata": "sAPnjCitQEA+6Nms+kxEQPXb14FztkhAr5RliGMVTkAr9pfdk09SQCfChqdXSlZA0SLb+X4iW0BqvHSTGIRgQF66SQwCG2RAEoPAyqF5aECPwvUoXMttQI2XbhKDInJAc2iR7XwTdkA5tMh2vt96QFg5tMh2W4BAqMZLN4npg0BmZmZmZj2IQHnpJjEIgo1AAAAAAABAj0B7FK5H4fWRQFyPwvUo3ZVAmpmZmZmdmkAzMzMzMzOgQNejcD2KuKNACtejcL0BqEBSuB6FazmtQD0K16OwybFAmpmZmVmntUCamZmZGVy6QKRwPQpXC8BAAAAAAACIw0BmZmZmpsbHQAAAAACA8cxAZmZmZuad0UAzMzMzU4TTQA=="
+      },
+      "y": {
+        "dtype": "f8",
+        "bdata": "rxyiMRPtQsB8os3vuak+wBSWRkcdhTTAUK1Qi19YIMAApgqdK7ryPwAfY5xnzO4/AA/pZbyN4z8AZKoOYdzhP4AdFhhafec/AJNl5Hxx3T8AdC3ZURzHPwACeGc9PN8/AK9Qx7OL3T+AOnB8lVzvPwD45mzzjaY/AFIn94/1+z8A98LAw3TRPwCggG6PXs2/AJNcoirm1L/ApSzsFab8v0CPUx0eUvm/wMxd9MHC8r+AHcmOOV/3v4A8TiOF0uG/gJ1e19ea4T8AikqiN1zDP4D/bi8RT+4/AOYUZZa9xb8AgAbQ4eioPwD4QV8BhbO/gFuPcAKz5D8A6NkDAaLyPwAUYRXHoeC/AHQt2VEcxz8A3AIrYSv1Pw=="
+      },
+      "yaxis": "y"
+    },
+    {
+      "name": "Early Reflections",
+      "type": "scatter",
+      "x": {
+        "dtype": "f8",
+        "bdata": "sAPnjCitQEA+6Nms+kxEQPXb14FztkhAr5RliGMVTkAr9pfdk09SQCfChqdXSlZA0SLb+X4iW0BqvHSTGIRgQF66SQwCG2RAEoPAyqF5aECPwvUoXMttQI2XbhKDInJAc2iR7XwTdkA5tMh2vt96QFg5tMh2W4BAqMZLN4npg0BmZmZmZj2IQHnpJjEIgo1AAAAAAABAj0B7FK5H4fWRQFyPwvUo3ZVAmpmZmZmdmkAzMzMzMzOgQNejcD2KuKNACtejcL0BqEBSuB6FazmtQD0K16OwybFAmpmZmVmntUCamZmZGVy6QKRwPQpXC8BAAAAAAACIw0BmZmZmpsbHQAAAAACA8cxAZmZmZuad0UAzMzMzU4TTQA=="
+      },
+      "y": {
+        "dtype": "f8",
+        "bdata": "hsASbx10QsBymgc3Us84wBiKP5hNMiPAgG6jqrXA8L9Azaom3Jv1P4CMlxwfDe0/gCAfonng4z+Apuj2OonkP4CDDf27HuI/AGjezaOi3T8AIBWdnWKNvwBwhnhAhJy/AArOYR6ywb8AzPcLFs7FP4DfTzaRKfG/AMp/pNiR3j8Aezb9Mc3ivwABXteF5wHAAFmoh8Cx6b8w4piBdYARwGCO9UWY6g3A4O4JLgHcEMCw3dPxQ0kVwCDnzJKrPBfAoMV+h/jPDMCAhI0jLHIJwIDxY3VXBvy/gP7DzmrJCMDA2+jU614KwIDqhAiOEwzAYHBOXU88B8Cg8AWe0Z4FwEDQxKxtUg7AIKhGILTmB8AgDb2ONSUFwA=="
+      },
+      "yaxis": "y"
+    },
+    {
+      "name": "Sound Power",
+      "type": "scatter",
+      "x": {
+        "dtype": "f8",
+        "bdata": "sAPnjCitQEA+6Nms+kxEQPXb14FztkhAr5RliGMVTkAr9pfdk09SQCfChqdXSlZA0SLb+X4iW0BqvHSTGIRgQF66SQwCG2RAEoPAyqF5aECPwvUoXMttQI2XbhKDInJAc2iR7XwTdkA5tMh2vt96QFg5tMh2W4BAqMZLN4npg0BmZmZmZj2IQHnpJjEIgo1AAAAAAABAj0B7FK5H4fWRQFyPwvUo3ZVAmpmZmZmdmkAzMzMzMzOgQNejcD2KuKNACtejcL0BqEBSuB6FazmtQD0K16OwybFAmpmZmVmntUCamZmZGVy6QKRwPQpXC8BAAAAAAACIw0BmZmZmpsbHQAAAAACA8cxAZmZmZuad0UAzMzMzU4TTQA=="
+      },
+      "y": {
+        "dtype": "f8",
+        "bdata": "VSfoVojXQcDO0+Wjq387wAz81oS2VzHAgGtlqtnqE8CAZfc7aOb3P8Cvcr+XMvA/AD81DMfT6D8Ao3DrFmHkPwC42uYWetw/AEwezpx1xT8AwuzmCQTCvwBAV/+Xq9+/gMDs8C+i678Ahuujq5TsvwAm5CyYiPm/wEi/Jhfz9L9APRsqHIkCwCDl4XVTEgvAAP8yUG+OCcAgAmvx1AcWwDD0rMA7nRjAoLmrc7cPG8BQeZgS9DsbwIDVJ9XpZBzAID3bv11aGcBwuol2wBkbwFDGHCBDKxvA4DuOO1ALHMCAbzDwh0McwPDwNLUXdR7AwGke3Eg9HcBAXM8stNcbwDA2fCcRRR/AAAV0e/QqHcDwCYGQY9UZwA=="
+      },
+      "yaxis": "y"
+    },
+    {
+      "name": "Early Reflections DI",
+      "type": "scatter",
+      "x": {
+        "dtype": "f8",
+        "bdata": "sAPnjCitQEA+6Nms+kxEQPXb14FztkhAr5RliGMVTkAr9pfdk09SQCfChqdXSlZA0SLb+X4iW0BqvHSTGIRgQF66SQwCG2RAEoPAyqF5aECPwvUoXMttQI2XbhKDInJAc2iR7XwTdkA5tMh2vt96QFg5tMh2W4BAqMZLN4npg0BmZmZmZj2IQHnpJjEIgo1AAAAAAABAj0B7FK5H4fWRQFyPwvUo3ZVAmpmZmZmdmkAzMzMzMzOgQNejcD2KuKNACtejcL0BqEBSuB6FazmtQD0K16OwybFAmpmZmVmntUCamZmZGVy6QKRwPQpXC8BAAAAAAACIw0BmZmZmpsbHQAAAAACA8cxAZmZmZuad0UAzMzMzU4TTQA=="
+      },
+      "y": {
+        "dtype": "f8",
+        "bdata": "QArXo3A97r8oIBjjnmkXwBCiTfbs1yXAAH/4q5GAHMAAOgFNhA3HvwAoufyH9Ks/AGCEDU+vhL8AFPJBz2a1vwBoImx4esU/AIBqvHSTaL8Axv6ye/LIP4A0gLdAguA/ANobfGEy4z+AR3L5D+npP0AXt9EA3vE/gF8HzhlR9D+A9pfdk4frPwD3deCcEQBAAB/0bFZ93j+AcRsN4K0EQMDGSzeJQQFAYPfkYaFWCECgLEMc6+IOQJAfY+5aAhVAgDarPlebEEAgLbKd76cKQKC4jQbwlgVAILByaJFtB0DA9Shcj8IKQMDaiv1ldwtAQEdy+Q9pDECg5PIf0u8OQECLbOf7KQpAYH/ZPXlYCUAgez4k5roPQA=="
+      },
+      "yaxis": "y2"
+    },
+    {
+      "name": "Sound Power DI",
+      "type": "scatter",
+      "x": {
+        "dtype": "f8",
+        "bdata": "sAPnjCitQEA+6Nms+kxEQPXb14FztkhAr5RliGMVTkAr9pfdk09SQCfChqdXSlZA0SLb+X4iW0BqvHSTGIRgQF66SQwCG2RAEoPAyqF5aECPwvUoXMttQI2XbhKDInJAc2iR7XwTdkA5tMh2vt96QFg5tMh2W4BAqMZLN4npg0BmZmZmZj2IQHnpJjEIgo1AAAAAAABAj0B7FK5H4fWRQFyPwvUo3ZVAmpmZmZmdmkAzMzMzMzOgQNejcD2KuKNACtejcL0BqEBSuB6FazmtQD0K16OwybFAmpmZmVmntUCamZmZGVy6QKRwPQpXC8BAAAAAAACIw0BmZmZmpsbHQAAAAACA8cxAZmZmZuad0UAzMzMzU4TTQA=="
+      },
+      "y": {
+        "dtype": "f8",
+        "bdata": "oFWfq61YAcBwdT5fclAJwEDQfBM2awnAQN532MqLCcAA/rJ78rDUvwAIJCh+jKm/AMAwmSoYxb8A+DHmriW0vwCDUUmdgNI/AG1Wfa620j8AGw3gLZDUPwChZ7Pqc+8/AIxK6gQ09T9A4C2QoPj9P8BdS8gHPfo/YE3zjlN0CEAgnDOitLcEQCDb+X5qPAlAoGzn+6nxBkBgsb/snrwNQGAQWDm0SBJAcEaU9gZfFkDwMeauJWQVQPANvjCZKhpA0BDHuriNG0DADpwzorQbQECmCkYl9R5AsJRliGNdG0CAfNCzWXUcQBDpt68DJx5AMFUwKqnTH0Ag6+I2GkAgQLAT0ETYMB1AoHA9CtfjHUDwwEHbOyAfQA=="
+      },
+      "yaxis": "y2"
+    }
+  ],
+  "layout": {
+    "xaxis": {
+      "anchor": "y",
+      "domain": [
+        0.0,
+        0.94
+      ],
+      "title": {
+        "font": {
+          "size": 12,
+          "family": "Arial"
+        },
+        "text": "Frequency (Hz)"
+      },
+      "tickfont": {
+        "size": 12,
+        "family": "Arial"
+      },
+      "type": "log",
+      "range": [
+        1.3010299956639813,
+        4.301029995663981
+      ],
+      "autorange": false,
+      "showline": true,
+      "dtick": "D1",
+      "ticks": "inside"
+    },
+    "yaxis": {
+      "anchor": "x",
+      "domain": [
+        0.0,
+        1.0
+      ],
+      "title": {
+        "font": {
+          "size": 12,
+          "family": "Arial"
+        },
+        "text": "SPL (dB)"
+      },
+      "tickfont": {
+        "size": 12,
+        "family": "Arial"
+      },
+      "range": [
+        -45,
+        5
+      ],
+      "autorange": false,
+      "dtick": 5,
+      "tickvals": [
+        -45,
+        -40,
+        -35,
+        -30,
+        -25,
+        -20,
+        -15,
+        -10,
+        -5,
+        0,
+        5
+      ],
+      "ticktext": [
+        " ",
+        "-40",
+        " ",
+        "-30",
+        " ",
+        "-20",
+        " ",
+        "-10",
+        " ",
+        "0",
+        " "
+      ],
+      "ticks": "inside",
+      "showline": true
+    },
+    "yaxis2": {
+      "anchor": "x",
+      "overlaying": "y",
+      "side": "right",
+      "title": {
+        "font": {
+          "size": 12,
+          "family": "Arial"
+        },
+        "text": "DI (dB)                                                    &nbsp;"
+      },
+      "tickfont": {
+        "size": 12,
+        "family": "Arial"
+      },
+      "range": [
+        -10,
+        40
+      ],
+      "autorange": false,
+      "dtick": 5,
+      "tickvals": [
+        -10,
+        -5,
+        0,
+        5,
+        10,
+        15,
+        20,
+        25,
+        30,
+        35
+      ],
+      "ticktext": [
+        "-10",
+        "-5",
+        "0",
+        "5",
+        "10",
+        "",
+        "",
+        "",
+        "",
+        ""
+      ],
+      "ticks": "inside",
+      "showline": true
+    },
+    "title": {
+      "font": {
+        "size": 16,
+        "family": "Arial"
+      },
+      "x": 0.5,
+      "y": 0.99,
+      "xanchor": "center",
+      "yanchor": "top",
+      "text": "CEA2034 for Cambridge Audio LR S measured by ErinsAudioCorner"
+    }
+  }
+}

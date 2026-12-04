@@ -56,7 +56,16 @@ pub(super) fn render(
             }
             plot.layout.polar_radial_range = Some((-30.0, 0.0));
             let plot = apply_display_options(&plot, &options);
-            let layout = LegendLayout::new(width, gap, options.visible_legend());
+            let layout = LegendLayout::for_names(
+                width,
+                gap,
+                options,
+                plot.traces
+                    .iter()
+                    .filter(|trace| trace.show_legend)
+                    .map(|trace| trace.name.as_str()),
+                cx,
+            );
             let chart = render_generic_polar(
                 &plot,
                 &HashSet::new(),
@@ -64,7 +73,14 @@ pub(super) fn render(
                 &theme,
                 Some(&options),
             );
-            let legend = preview_legend(&plot, options, &theme);
+            let legend = preview_legend(
+                &plot,
+                GraphDisplayOptions {
+                    legend_labels: layout.labels,
+                    ..options
+                },
+                &theme,
+            );
             (
                 "Example polar response",
                 layout.arrange(div().flex().flex_col().gap(px(gap)), chart, legend),
@@ -75,7 +91,16 @@ pub(super) fn render(
             let definition =
                 graph_for_measurement(measurement).expect("example uses an existing graph");
             let plot = apply_display_options(&plot, &options);
-            let layout = LegendLayout::new(width, gap, options.visible_legend());
+            let layout = LegendLayout::for_names(
+                width,
+                gap,
+                options,
+                plot.traces
+                    .iter()
+                    .filter(|trace| trace.show_legend)
+                    .map(|trace| trace.name.as_str()),
+                cx,
+            );
             let chart = render_generic_freq_chart(
                 &plot,
                 definition,
@@ -85,19 +110,27 @@ pub(super) fn render(
                 &theme,
                 &options,
             );
-            let legend = preview_legend(&plot, options, &theme);
+            let legend = preview_legend(
+                &plot,
+                GraphDisplayOptions {
+                    legend_labels: layout.labels,
+                    ..options
+                },
+                &theme,
+            );
             (
                 label,
                 layout.arrange(div().flex().flex_col().gap(px(gap)), chart, legend),
             )
         }
     };
+    let label = format!("Example data · {label}");
     div().child(
         div()
             .id("settings-plot-preview")
             .debug_selector(|| "settings-plot-preview".into())
             .role(Role::Group)
-            .aria_label(label)
+            .aria_label(label.clone())
             .flex()
             .flex_col()
             .gap(px(gap))
@@ -122,7 +155,11 @@ fn orange() -> D3Color {
     D3Color::rgb(230, 126, 34)
 }
 
-fn preview_legend(plot: &PlotData, options: GraphDisplayOptions, theme: &Theme) -> Option<Div> {
+pub(super) fn preview_legend(
+    plot: &PlotData,
+    options: GraphDisplayOptions,
+    theme: &Theme,
+) -> Option<Div> {
     options.legend.then(|| {
         div().flex().flex_wrap().gap_2().children(
             plot.traces
@@ -329,7 +366,7 @@ fn contour_preview(options: GraphDisplayOptions, width: f32, gap: f32, theme: &T
     let y = LinearScale::new()
         .domain(-180.0, 180.0)
         .range(0.0, f64::from(height));
-    let field_y = y.clone().range(f64::from(height), 0.0);
+    let field_y = y.range(f64::from(height), 0.0);
     let heatmap = render_heatmap(
         HeatmapData::new(frequencies, angles, values),
         &x,

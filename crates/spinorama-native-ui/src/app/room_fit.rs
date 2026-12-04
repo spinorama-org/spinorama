@@ -2,14 +2,17 @@
 //! modal analysis and speaker fit verdicts out. Speaker data comes
 //! from the catalogue (bass extension and sensitivity).
 
+mod simulation;
+
 use gpui::prelude::*;
 use gpui::{Context, Div, Stateful, div, px};
 use gpui_ui_kit::theme::ThemeExt;
-use gpui_ui_kit::{Button, ButtonSize, ButtonVariant, Input};
+use gpui_ui_kit::{Button, ButtonSize, ButtonVariant, Input, SearchBar};
 
+use super::navigation::{Page, dismiss_text_input};
 use super::spinorama_app::SpinoramaApp;
-use super::text_input::with_software_keyboard;
-use crate::catalog::Metric;
+use super::text_input::{with_software_keyboard, with_software_keyboard_search};
+use crate::catalog::{MeasurementRef, Metric};
 use crate::room_fit::{RoomInput, SpeakerFit, analyze};
 
 const FURNISHINGS: [(&str, f64); 3] = [
@@ -18,7 +21,6 @@ const FURNISHINGS: [(&str, f64); 3] = [
     ("Dead (treated)", 0.25),
 ];
 
-#[derive(Clone)]
 pub(super) struct RoomFitUi {
     pub(super) step: usize,
     pub(super) length: String,
@@ -26,7 +28,10 @@ pub(super) struct RoomFitUi {
     pub(super) height: String,
     pub(super) distance: String,
     pub(super) furnishing: usize,
-    pub(super) speaker_query: String,
+    bass: simulation::BassUi,
+    back: Page,
+    speaker_query: String,
+    speaker: Option<MeasurementRef>,
 }
 
 impl Default for RoomFitUi {
@@ -38,7 +43,10 @@ impl Default for RoomFitUi {
             height: "2.5".into(),
             distance: "3.0".into(),
             furnishing: 1,
+            bass: Default::default(),
+            back: Page::Explore,
             speaker_query: String::new(),
+            speaker: None,
         }
     }
 }
@@ -49,7 +57,7 @@ fn parse(value: &str) -> Option<f64> {
         .replace(',', ".")
         .parse::<f64>()
         .ok()
-        .filter(|v| *v > 0.0)
+        .filter(|v| v.is_finite() && *v > 0.0)
 }
 
 impl SpinoramaApp {
@@ -63,36 +71,115 @@ impl SpinoramaApp {
         })
     }
 
-    /// Speaker named by the query (first catalogue contains-match),
-    /// falling back to the currently selected speaker.
+    pub(super) fn room_fit_origin(&self) -> Page {
+        self.room_fit_ui.back
+    }
+
+    pub(super) fn open_room_fit(&mut self, cx: &mut Context<Self>) {
+        self.room_fit_ui.back = self.page;
+        if matches!(
+            self.page,
+            Page::Speaker | Page::SpeakerInfo | Page::GraphGallery
+        ) {
+            self.room_fit_ui.speaker = self.browse_catalog().and_then(|catalog| {
+                let speaker = self.selected_speaker.as_deref()?;
+                match self.selected_version.as_deref() {
+                    Some(version) => catalog
+                        .measurements(speaker)
+                        .find(|m| m.version == version.strip_suffix("_eq").unwrap_or(version)),
+                    None => catalog.default_measurement(speaker),
+                }
+            });
+            self.room_fit_ui.speaker_query.clear();
+        }
+        self.page = Page::RoomFit;
+        cx.notify();
+    }
+
     fn room_fit_speaker(&self) -> Option<(String, SpeakerFit)> {
-        let catalog = self.catalog.as_ref()?;
-        let query = self.room_fit_ui.speaker_query.trim().to_lowercase();
-        let name = if query.is_empty() {
-            self.selected_speaker.clone()?
-        } else {
-            catalog
-                .names()
-                .find(|name| name.to_lowercase().contains(&query))?
-                .to_owned()
-        };
-        let version = if Some(&name) == self.selected_speaker.as_ref() {
-            self.selected_version.clone()
-        } else {
-            catalog
-                .default_measurement(&name)
-                .map(|measurement| measurement.version.to_owned())
-        };
-        let summary = catalog.measurement_summary(&name, version.as_deref())?;
+        let measurement = self.room_fit_ui.speaker.as_ref()?;
+        let summary = self.browse_catalog().and_then(|catalog| {
+            catalog.measurement_summary(&measurement.speaker, Some(&measurement.version))
+        });
         Some((
-            name,
-            SpeakerFit {
+            format!("{} · {}", measurement.speaker, measurement.label()),
+            summary.map_or_else(SpeakerFit::default, |summary| SpeakerFit {
                 f3_hz: summary
                     .value(Metric::F3)
                     .or_else(|| summary.value(Metric::Lfx)),
                 sensitivity_db: summary.sensitivity_at_one_meter(),
-            },
+            }),
         ))
+    }
+
+    fn choose_room_fit_speaker(&self, cx: &mut Context<Self>) -> Div {
+        let input = cx.entity().downgrade();
+        let selected = self.room_fit_ui.speaker.as_ref();
+        let query = &self.room_fit_ui.speaker_query;
+        let options = self
+            .catalog
+            .as_ref()
+            .map(|catalog| {
+                if query.trim().is_empty() {
+                    Vec::new()
+                } else {
+                    self.browse_matches(query)
+                        .into_iter()
+                        .take(8)
+                        .filter_map(|name| catalog.default_measurement(&name))
+                        .collect()
+                }
+            })
+            .unwrap_or_default();
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(selected.map_or_else(
+                || "Room only".into(),
+                |measurement| format!("{} · {}", measurement.speaker, measurement.label()),
+            ))
+            .child(Self::plot_control_action(
+                "room-fit-no-speaker",
+                Button::new("room-fit-no-speaker-button", "Room only"),
+                "Run without a speaker",
+                cx,
+                |app, window, cx| {
+                    app.room_fit_ui.speaker = None;
+                    app.room_fit_ui.speaker_query.clear();
+                    dismiss_text_input(window, cx);
+                },
+            ))
+            .child(with_software_keyboard_search(
+                SearchBar::new("room-fit-speaker-search")
+                    .aria_label("Find a speaker")
+                    .placeholder("Find a speaker by brand or model")
+                    .value(query.clone())
+                    .on_change(move |value, _, cx| {
+                        let _ = input.update(cx, |app, cx| {
+                            app.room_fit_ui.speaker_query = value.to_owned();
+                            cx.notify();
+                        });
+                    }),
+            ))
+            .when(!query.trim().is_empty() && options.is_empty(), |el| {
+                el.child("No matching speakers.")
+            })
+            .children(options.into_iter().enumerate().map(|(index, measurement)| {
+                let label = format!("{} · {}", measurement.speaker, measurement.label());
+                let id = format!("room-fit-speaker-{index}");
+                Self::plot_control_action(
+                    id.clone(),
+                    Button::new(format!("{id}-button"), label.clone()),
+                    label,
+                    cx,
+                    move |app, window, cx| {
+                        app.room_fit_ui.speaker = Some(measurement.clone());
+                        app.room_fit_ui.speaker_query.clear();
+                        dismiss_text_input(window, cx);
+                    },
+                )
+            }))
     }
 
     fn room_fit_input(
@@ -104,23 +191,30 @@ impl SpinoramaApp {
         apply: fn(&mut RoomFitUi, String),
     ) -> Stateful<Div> {
         let app = cx.entity().downgrade();
+        let input = Input::new(id).aria_label(label).label(label);
+        let input = if id != "room-fit-distance"
+            && !parse(&value).is_some_and(|v| (0.5..=30.).contains(&v))
+        {
+            input.error("Enter a dimension from 0.5 to 30 m.")
+        } else if parse(&value).is_none() {
+            input.error("Enter a positive number.")
+        } else {
+            input
+        };
         div()
             .id(format!("{id}-area"))
             .debug_selector(move || id.into())
             .flex_1()
             .min_w(px(130.0))
-            .child(with_software_keyboard(
-                Input::new(id)
-                    .aria_label(label)
-                    .label(label)
-                    .value(value)
-                    .on_text_change(move |text, _, cx| {
-                        let _ = app.update(cx, |app, cx| {
-                            apply(&mut app.room_fit_ui, text.to_owned());
-                            cx.notify();
-                        });
-                    }),
-            ))
+            .max_w(px(204.0))
+            .child(with_software_keyboard(input.value(value).on_text_change(
+                move |text, _, cx| {
+                    let _ = app.update(cx, |app, cx| {
+                        apply(&mut app.room_fit_ui, text.to_owned());
+                        cx.notify();
+                    });
+                },
+            )))
     }
 
     pub(super) fn render_room_fit(&mut self, cx: &mut Context<Self>) -> Div {
@@ -128,6 +222,8 @@ impl SpinoramaApp {
         let step = self.room_fit_ui.step;
         let mut body = div()
             .id("room-fit-body")
+            .flex_1()
+            .min_h_0()
             .overflow_y_scroll()
             .p_4()
             .flex()
@@ -173,27 +269,29 @@ impl SpinoramaApp {
                         )),
                 )
                 .child(div().child("Furnishing"))
-                .children(FURNISHINGS.iter().enumerate().map(|(index, (label, _))| {
-                    let selected = self.room_fit_ui.furnishing == index;
-                    let id = [
-                        "room-fit-furnishing-0",
-                        "room-fit-furnishing-1",
-                        "room-fit-furnishing-2",
-                    ][index];
-                    Self::plot_control(
-                        id,
-                        Button::new(format!("{id}-btn"), *label)
-                            .size(ButtonSize::Sm)
-                            .variant(if selected {
-                                ButtonVariant::Primary
-                            } else {
-                                ButtonVariant::Secondary
-                            }),
-                        label.to_owned(),
-                        cx,
-                        move |app| app.room_fit_ui.furnishing = index,
-                    )
-                })),
+                .child(div().flex().flex_wrap().gap_2().children(
+                    FURNISHINGS.iter().enumerate().map(|(index, (label, _))| {
+                        let selected = self.room_fit_ui.furnishing == index;
+                        let id = [
+                            "room-fit-furnishing-0",
+                            "room-fit-furnishing-1",
+                            "room-fit-furnishing-2",
+                        ][index];
+                        Self::plot_control(
+                            id,
+                            Button::new(format!("{id}-btn"), *label)
+                                .size(ButtonSize::Sm)
+                                .variant(if selected {
+                                    ButtonVariant::Primary
+                                } else {
+                                    ButtonVariant::Secondary
+                                }),
+                            label.to_owned(),
+                            cx,
+                            move |app| app.room_fit_ui.furnishing = index,
+                        )
+                    }),
+                )),
             1 => body
                 .child(self.room_fit_input(
                     "room-fit-distance",
@@ -202,15 +300,24 @@ impl SpinoramaApp {
                     cx,
                     |ui, v| ui.distance = v,
                 ))
-                .child(self.room_fit_input(
-                    "room-fit-speaker",
-                    "Speaker (blank = current)",
-                    self.room_fit_ui.speaker_query.clone(),
-                    cx,
-                    |ui, v| ui.speaker_query = v,
-                )),
-            _ => self.room_fit_results(body),
+                .child(self.choose_room_fit_speaker(cx)),
+            _ => self.room_fit_results(body, cx),
         };
+        let can_advance = match step {
+            0 => [
+                &self.room_fit_ui.length,
+                &self.room_fit_ui.width,
+                &self.room_fit_ui.height,
+            ]
+            .into_iter()
+            .all(|value| parse(value).is_some_and(|v| (0.5..=30.).contains(&v))),
+            1 => {
+                parse(&self.room_fit_ui.distance).is_some()
+                    && self.room_fit_ui.speaker_query.trim().is_empty()
+            }
+            _ => false,
+        };
+        let next_label = if step == 0 { "Next" } else { "Show results" };
         let nav = div()
             .flex()
             .gap_2()
@@ -226,10 +333,19 @@ impl SpinoramaApp {
             .when(step < 2, |el| {
                 el.child(Self::plot_control(
                     "room-fit-next",
-                    Button::new("room-fit-next-btn", "Next").size(ButtonSize::Sm),
-                    "Next",
+                    Button::new("room-fit-next-btn", next_label).disabled(!can_advance),
+                    next_label,
                     cx,
-                    |app| app.room_fit_ui.step = (app.room_fit_ui.step + 1).min(2),
+                    move |app| {
+                        if can_advance {
+                            if app.room_fit_ui.step == 1
+                                && let Some(room) = app.room_input()
+                            {
+                                app.room_fit_ui.bass.place_listener(room);
+                            }
+                            app.room_fit_ui.step = (app.room_fit_ui.step + 1).min(2);
+                        }
+                    },
                 ))
             });
         div()
@@ -241,21 +357,23 @@ impl SpinoramaApp {
             .child(div().p_4().child(nav))
     }
 
-    fn room_fit_results(&mut self, body: Stateful<Div>) -> Stateful<Div> {
+    fn room_fit_results(&mut self, body: Stateful<Div>, cx: &mut Context<Self>) -> Stateful<Div> {
         let Some(room) = self.room_input() else {
             return body.child("Enter positive room dimensions and distance first.");
         };
         let (speaker_name, speaker) = self
             .room_fit_speaker()
-            .unwrap_or_else(|| ("(no speaker)".into(), SpeakerFit::default()));
-        let analysis = analyze(room, speaker);
-        let modes = analysis
-            .modes
+            .unwrap_or_else(|| ("Room only".into(), SpeakerFit::default()));
+        if [room.width_m, room.length_m, room.height_m]
             .iter()
-            .take(24)
-            .map(|(f, dim)| format!("{f:.0} Hz {dim}"))
-            .collect::<Vec<_>>()
-            .join(" · ");
+            .any(|v| !(0.5..=30.).contains(v))
+        {
+            return body
+                .child("Use room dimensions between 0.5 and 30 metres for the bass simulation.");
+        }
+        let distance_m = self.room_fit_ui.bass.distance(room);
+        let analysis = analyze(RoomInput { distance_m, ..room }, speaker);
+        let simulation = self.render_bass_simulation(room, cx);
         body.child(
             div()
                 .id("room-fit-results")
@@ -267,13 +385,26 @@ impl SpinoramaApp {
                     "{speaker_name} in a {:.0} m³ room · Schroeder frequency {:.0} Hz",
                     analysis.volume_m3, analysis.schroeder_hz
                 ))
+                .child(simulation)
                 .children(
                     analysis
                         .verdicts
                         .iter()
                         .map(|verdict| div().child(verdict.clone())),
                 )
-                .child(div().text_sm().child(format!("Axial modes: {modes}"))),
+                .child(format!("First source to listener: {distance_m:.2} m · estimates based on room and furnishing."))
+                .child("Axial modes")
+                .children(
+                    analysis
+                        .modes
+                        .iter()
+                        .take(24)
+                        .map(|(frequency, dimension)| {
+                            div()
+                                .text_sm()
+                                .child(format!("{frequency:.0} Hz · {dimension}"))
+                        }),
+                ),
         )
     }
 }

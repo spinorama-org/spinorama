@@ -210,8 +210,10 @@ pub struct SpinoramaApp {
     /// measurement on screen); see `crate::secure_window`.
     capture_protected: bool,
     pub(super) room_fit_ui: super::room_fit::RoomFitUi,
-    pub(super) speaker_picture: Option<(String, super::navigation::ProductPicture)>,
+    pub(super) speaker_picture: Option<(String, Option<Arc<gpui::Image>>)>,
     pub(super) palette_open: bool,
+    pub(super) root_menu_open: bool,
+    pub(super) palette_return_focus: Option<gpui::FocusHandle>,
     pub(super) palette_query: String,
     pub(super) palette_selected: usize,
     pub(super) palette_entries: Vec<(String, String, &'static str)>,
@@ -220,8 +222,10 @@ pub struct SpinoramaApp {
     /// One-shot back target: a graph opened from the gallery returns there.
     pub(super) gallery_return: bool,
     pub(super) data_export_status: Option<String>,
-    pub(super) local_measurement_index: Option<usize>,
-    pub(super) import_status: Option<String>,
+    pub(super) data_export_open: bool,
+    pub(super) saved_category: super::navigation::SavedCategory,
+    pub(super) collection_ui: super::collection::CollectionUi,
+    pub(super) local_measurement: super::local_measurement::LocalMeasurementUi,
     /// Shell language (miniapp i18n), persisted in preferences.
     pub(super) language: gpui_ui_kit::i18n::Language,
     pub(super) links: Links,
@@ -237,6 +241,7 @@ pub struct SpinoramaApp {
     pub(super) local_state: LocalState,
     pub(super) settings: Settings,
     pub(super) catalog: Option<Catalog>,
+    pub(super) catalog_preview: Option<Catalog>,
     pub(super) catalog_load: LoadState,
     pub(super) catalog_freshness: CatalogFreshness,
     pub(super) catalog_refreshing: bool,
@@ -246,9 +251,14 @@ pub struct SpinoramaApp {
     published_measurement: Option<MeasurementRef>,
     pub(super) published_picture: PublishedPicture,
     pub(super) picture_viewer: Option<PictureViewer>,
+    pub(super) expanded_eq_graph: Option<super::graph_eq::ExpandedGraph>,
     pub current_section: PlotSection,
     pub speaker_dropdown_open: bool,
     pub version_dropdown_open: bool,
+    pub(super) measurement_query: Option<String>,
+    pub(super) speaker_section: super::product_workspace::Section,
+    pub(super) headphone_section: super::product_workspace::Section,
+    pub(super) product_chart_expanded: bool,
     pub section_dropdown_open: bool,
     pub hidden_cea2034_curves: HashSet<String>,
     pub hidden_directivity_curves: HashSet<String>,
@@ -301,7 +311,7 @@ pub struct SpinoramaApp {
     // Layout: available content dimensions (updated each render)
     pub content_width: f32,
     pub content_height: f32,
-    pub(super) sidebar_visible: bool,
+    pub(super) desktop_menu_visible: bool,
 
     // Static image generation (headless capture): render only the chart
     // content, optionally with external title, trace colors and DI domain
@@ -315,10 +325,14 @@ pub struct SpinoramaApp {
     pub generic_load_state: LoadState,
     pub(super) generic_load_task: Option<Task<()>>,
     pub selected_graph_index: usize,
+    pub(super) subplot_choice: usize,
+    pub(super) subplot_expanded: bool,
     pub graph_dropdown_open: bool,
-    speaker_saved_images: Option<(MeasurementRef, Vec<usize>)>,
+    pub(super) graph_search: Option<String>,
+    pub(super) speaker_saved_images: Option<(MeasurementRef, Vec<usize>)>,
     speaker_saved_images_check: Option<Task<()>>,
     pub hidden_generic_traces: HashSet<String>,
+    show_delay_below: bool,
     /// Defaults shared across chart families.
     pub graph_options: crate::types::GraphDisplayOptions,
     pub(super) view_display: PlotOverrides,
@@ -329,6 +343,7 @@ pub struct SpinoramaApp {
     pub(super) display_curves_open: bool,
     pub(super) curves_focus: FocusHandle,
     pub(super) curves_scroll: ScrollHandle,
+    pub(super) curves_query: String,
     #[cfg(any(target_os = "android", target_os = "ios"))]
     mobile_startup: Option<MobileStartup>,
 
@@ -477,9 +492,13 @@ impl SpinoramaApp {
 
     pub(super) fn selected_published_plot(&self) -> Option<MeasurementRef> {
         self.selected_version.as_ref()?;
-        self.catalog
-            .as_ref()
+        self.browse_catalog()
             .and_then(|catalog| self.current_catalog_measurement(catalog))
+    }
+
+    pub(super) fn has_public_figure_source(&self, reference: &MeasurementRef) -> bool {
+        self.browse_catalog()
+            .is_some_and(|catalog| catalog.has_public_figure_source(reference))
     }
 
     /// Creates a viewer without starting network requests.
@@ -523,6 +542,8 @@ impl SpinoramaApp {
             room_fit_ui: super::room_fit::RoomFitUi::default(),
             speaker_picture: None,
             palette_open: false,
+            root_menu_open: false,
+            palette_return_focus: None,
             palette_query: String::new(),
             palette_selected: 0,
             palette_entries: Vec::new(),
@@ -530,8 +551,10 @@ impl SpinoramaApp {
             palette_focus: cx.focus_handle(),
             gallery_return: false,
             data_export_status: None,
-            local_measurement_index: None,
-            import_status: None,
+            data_export_open: false,
+            saved_category: Default::default(),
+            collection_ui: Default::default(),
+            local_measurement: Default::default(),
             language: local_state
                 .values()
                 .language
@@ -541,7 +564,10 @@ impl SpinoramaApp {
             links: Links::default(),
             safe_area: Edges::default,
             online_requests: false,
-            browse: SpeakerListState::default(),
+            browse: SpeakerListState {
+                grid: true,
+                ..Default::default()
+            },
             gallery: Gallery::default(),
             compare: Compare::new(cx),
             similar: Similar::default(),
@@ -549,12 +575,17 @@ impl SpinoramaApp {
             eq: {
                 let mut eq = Equalizer::default();
                 eq.generated = local_state.values().generated_eq.clone();
+                #[cfg(not(target_family = "wasm"))]
+                {
+                    eq.generation_status = Self::interrupted_eq_job(&local_state);
+                }
                 eq
             },
             headphones: Headphones::new(cx),
             local_state,
             settings: Settings::default(),
             catalog: None,
+            catalog_preview: None,
             catalog_load: LoadState::Idle,
             catalog_freshness: CatalogFreshness::Current,
             catalog_refreshing: false,
@@ -564,9 +595,14 @@ impl SpinoramaApp {
             published_measurement: None,
             published_picture: PublishedPicture::default(),
             picture_viewer: None,
+            expanded_eq_graph: None,
             current_section: crate::spinorama_section::initial_section(),
             speaker_dropdown_open: false,
             version_dropdown_open: false,
+            measurement_query: None,
+            speaker_section: Default::default(),
+            headphone_section: Default::default(),
+            product_chart_expanded: false,
             section_dropdown_open: false,
             hidden_cea2034_curves: HashSet::new(),
             hidden_directivity_curves: HashSet::new(),
@@ -612,7 +648,7 @@ impl SpinoramaApp {
             sphere_freq_idx: 0,
             polar_contour_freq_range: (20.0, 20000.0),
             content_width: 800.0,
-            sidebar_visible: false,
+            desktop_menu_visible: false,
             content_height: 600.0,
             picture_mode: false,
             speaker_revision: 0,
@@ -621,10 +657,14 @@ impl SpinoramaApp {
             generic_load_state: LoadState::Idle,
             generic_load_task: None,
             selected_graph_index: 0,
+            subplot_choice: 0,
+            subplot_expanded: false,
             graph_dropdown_open: false,
+            graph_search: None,
             speaker_saved_images: None,
             speaker_saved_images_check: None,
             hidden_generic_traces: HashSet::new(),
+            show_delay_below: false,
             graph_options,
             view_display: PlotOverrides::default(),
             options_menu_open: None,
@@ -633,6 +673,7 @@ impl SpinoramaApp {
             display_curves_open: false,
             curves_focus: cx.focus_handle(),
             curves_scroll: ScrollHandle::new(),
+            curves_query: String::new(),
             #[cfg(any(target_os = "android", target_os = "ios"))]
             mobile_startup: None,
             chart_only: false,
@@ -688,6 +729,7 @@ impl SpinoramaApp {
                 Ok(speakers) => {
                     let _ = this.update(cx, |app, cx| {
                         app.speakers = speakers;
+                        app.browse.invalidate_rows();
                         app.speakers_load_state = LoadState::Loaded;
                         // The embedded viewer still opens a default speaker.
                         if app.page == Page::Speaker
@@ -717,7 +759,7 @@ impl SpinoramaApp {
 
     /// Loads the website product picture for the Data & EQ section.
     pub(super) fn ensure_speaker_picture(&mut self, name: &str, cx: &mut Context<Self>) {
-        use super::navigation::{ProductPicture, speaker_picture_url};
+        use super::navigation::speaker_picture_url;
         if self
             .speaker_picture
             .as_ref()
@@ -726,7 +768,7 @@ impl SpinoramaApp {
             return;
         }
         let name = name.to_owned();
-        self.speaker_picture = Some((name.clone(), ProductPicture::Loading));
+        self.speaker_picture = Some((name.clone(), None));
         let assets = self.public_assets();
         let url = speaker_picture_url(&name);
         let task = self.data_task(
@@ -734,10 +776,7 @@ impl SpinoramaApp {
             cx,
         );
         cx.spawn(async move |app: WeakEntity<Self>, cx| {
-            let picture = match task.await {
-                Ok(image) => ProductPicture::Ready(image),
-                Err(_) => ProductPicture::Unavailable,
-            };
+            let picture = task.await.ok();
             let _ = app.update(cx, |app, cx| {
                 if app
                     .speaker_picture
@@ -754,8 +793,7 @@ impl SpinoramaApp {
 
     pub(super) fn select_speaker(&mut self, speaker: String, cx: &mut Context<Self>) {
         let published = self
-            .catalog
-            .as_ref()
+            .browse_catalog()
             .and_then(|catalog| catalog.default_measurement(&speaker));
         self.selected_speaker = Some(speaker);
         self.speaker_dropdown_open = false;
@@ -770,13 +808,17 @@ impl SpinoramaApp {
 
     pub(super) fn open_catalog_speaker(&mut self, name: &str, cx: &mut Context<Self>) {
         let Some(measurement) = self
-            .catalog
-            .as_ref()
+            .browse_catalog()
             .and_then(|catalog| catalog.default_measurement(name))
         else {
             return;
         };
-        self.speaker_back = self.page;
+        if !matches!(
+            self.page,
+            Page::Speaker | Page::SpeakerInfo | Page::GraphGallery
+        ) {
+            self.speaker_back = self.page;
+        }
         self.show_catalog_variant(measurement, None, cx);
     }
 
@@ -786,7 +828,18 @@ impl SpinoramaApp {
         graph: Option<usize>,
         cx: &mut Context<Self>,
     ) {
-        self.page = Page::Speaker;
+        self.page = if graph.is_none() && !self.chart_only && !cfg!(target_family = "wasm") {
+            Page::GraphGallery
+        } else {
+            Page::Speaker
+        };
+        self.gallery_return = false;
+        self.speaker_section = if measurement.version.ends_with("_eq") {
+            super::product_workspace::Section::Eq
+        } else {
+            super::product_workspace::Section::Graphs
+        };
+        self.product_chart_expanded = false;
         self.reset_measurements();
         self.select_catalog_measurement(measurement, graph, cx);
         cx.notify();
@@ -798,12 +851,32 @@ impl SpinoramaApp {
         graph: Option<usize>,
         cx: &mut Context<Self>,
     ) {
+        let measurement = if self.speaker_section == super::product_workspace::Section::Eq
+            && matches!(self.page, Page::GraphGallery | Page::Speaker)
+            && !measurement.version.ends_with("_eq")
+        {
+            self.speaker_gallery_pair(&measurement.speaker, &measurement.version)
+                .map_or(measurement, |[_, corrected]| corrected)
+        } else {
+            measurement
+        };
+        if matches!(self.page, Page::GraphGallery | Page::Speaker)
+            && self.speaker_section.is_single_graph()
+        {
+            if measurement.version.ends_with("_eq") {
+                self.speaker_section = super::product_workspace::Section::Eq;
+            } else if self.speaker_section == super::product_workspace::Section::Eq {
+                self.page = Page::GraphGallery;
+            }
+        }
         if let Some(index) = graph {
             self.select_speaker_graph(index);
         }
-        if self.online_requests && measurement.supports_interactive() {
+        if self.online_requests {
             self.install_catalog_selection(&measurement);
-            self.load_speaker_data(cx);
+            if self.page != Page::GraphGallery {
+                self.load_speaker_data(cx);
+            }
         } else {
             self.show_published_measurement(measurement);
             if graph.is_none() {
@@ -815,8 +888,7 @@ impl SpinoramaApp {
     fn install_catalog_selection(&mut self, measurement: &MeasurementRef) {
         self.selected_speaker = Some(measurement.speaker.clone());
         self.versions = self
-            .catalog
-            .as_ref()
+            .browse_catalog()
             .into_iter()
             .flat_map(|catalog| catalog.measurements(&measurement.speaker))
             .map(|m| m.version)
@@ -844,12 +916,14 @@ impl SpinoramaApp {
             ) && !self.base_plot_ready()
         };
         failed
-            && self.selected_version.is_some()
-            && self
-                .catalog
-                .as_ref()
-                .and_then(|catalog| self.current_catalog_measurement(catalog))
-                .is_some()
+            && self.selected_published_plot().is_some_and(|measurement| {
+                self.browse_catalog().is_some_and(|catalog| {
+                    catalog.measurement_is_restricted(&measurement.speaker, &measurement.version)
+                        || catalog.plot_images(&measurement).is_some_and(|images| {
+                            images.iter().any(|name| name == self.picture_measurement())
+                        })
+                })
+            })
     }
 
     fn base_plot_load_state(&self) -> &LoadState {
@@ -898,6 +972,8 @@ impl SpinoramaApp {
     }
 
     fn reset_measurements(&mut self) {
+        self.data_export_open = false;
+        self.data_export_status = None;
         self.speaker_revision = self.speaker_revision.wrapping_add(1);
         self.speaker_plot_tasks.clear();
         self.generic_load_task = None;
@@ -962,6 +1038,9 @@ impl SpinoramaApp {
         let online = self.online_requests;
 
         let speaker_revision = self.speaker_revision;
+        let public_source = self
+            .selected_published_plot()
+            .filter(|m| self.has_public_figure_source(m));
         enum Loaded {
             Plot(Box<PlotData>),
             Contour(ContourPlotData),
@@ -974,6 +1053,7 @@ impl SpinoramaApp {
                     let request = SpeakerPlots {
                         speaker: &speaker,
                         version: &version,
+                        public_source: public_source.as_ref(),
                         online,
                     };
                     match def.renderer {
@@ -1130,6 +1210,9 @@ impl SpinoramaApp {
         *self.speaker_plot_state_mut(kind) = LoadState::Loading;
 
         let speaker_revision = self.speaker_revision;
+        let public_source = self
+            .selected_published_plot()
+            .filter(|m| self.has_public_figure_source(m));
         let measurement = self.selected_measurement.clone();
         let task = self.data_task(
             {
@@ -1139,6 +1222,7 @@ impl SpinoramaApp {
                     let request = SpeakerPlots {
                         speaker: &speaker,
                         version: &version,
+                        public_source: public_source.as_ref(),
                         online: true,
                     };
                     kind.load(request, &measurement).await
@@ -1214,7 +1298,7 @@ impl SpinoramaApp {
         cx.notify();
     }
 
-    pub fn render_header(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub fn render_header(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let speaker_options: Vec<SelectOption> = if self.speaker_dropdown_open {
             self.browse_matches("")
                 .into_iter()
@@ -1368,6 +1452,7 @@ impl SpinoramaApp {
                         ),
                 )
             })
+            .into_any_element()
     }
 
     pub(super) fn render_speaker_dropdown(
@@ -1456,7 +1541,7 @@ impl SpinoramaApp {
             .on_change(move |value, _, cx| {
                 let value = value.to_string();
                 let _ = entity.update(cx, |app, cx| {
-                    app.select_measurement_version(&value, cx);
+                    app.select_explicit_version(&value, cx);
                 });
             });
         if let Some(current) = current {
@@ -1465,11 +1550,17 @@ impl SpinoramaApp {
         div().id("version-dropdown-container").child(select)
     }
 
-    fn select_measurement_version(&mut self, version: &str, cx: &mut Context<Self>) {
+    pub(super) fn select_explicit_version(&mut self, version: &str, cx: &mut Context<Self>) {
+        if self.speaker_section.is_single_graph() && !version.ends_with("_eq") {
+            self.speaker_section = super::product_workspace::Section::Graphs;
+        }
+        self.select_measurement_version(version, cx);
+    }
+
+    pub(super) fn select_measurement_version(&mut self, version: &str, cx: &mut Context<Self>) {
         self.version_dropdown_open = false;
         let measurement = self.selected_speaker.as_deref().and_then(|speaker| {
-            self.catalog
-                .as_ref()?
+            self.browse_catalog()?
                 .measurements(speaker)
                 .find(|measurement| measurement.version == version)
         });
@@ -1562,8 +1653,32 @@ impl SpinoramaApp {
         if let LoadState::Error(ref error) = self.versions_load_state {
             return self.render_error(error, cx).into_any_element();
         }
+        let plot_state = if self.is_generic_section() {
+            &self.generic_load_state
+        } else {
+            self.base_plot_load_state()
+        };
         let content: Div = if self.pictures_only() && !self.chart_only {
             self.render_picture(cx)
+        } else if self.online_requests
+            && !self.chart_only
+            && let LoadState::Error(error) = plot_state
+        {
+            self.render_error(error, cx).flex_col().gap_2().child(
+                gpui_ui_kit::Button::new("retry-speaker-plot", "Retry").on_click_event(
+                    cx.listener(|app, _, _, cx| {
+                        for state in [&mut app.data_load_state, &mut app.contour_load_state]
+                            .into_iter()
+                            .chain(app.directivity_load_state.iter_mut())
+                        {
+                            if matches!(state, LoadState::Error(_)) {
+                                *state = LoadState::Idle;
+                            }
+                        }
+                        app.load_speaker_data(cx);
+                    }),
+                ),
+            )
         } else if self.contour_view().is_some() {
             self.render_contour_views(cx)
         } else if self.is_generic_section() && !self.chart_only {
@@ -1619,50 +1734,19 @@ impl SpinoramaApp {
         // In short windows and contour workspaces the plot owns the
         // viewport (the old full-plot behaviour); the header and
         // speaker actions return when there is room for them.
-        let compact_chrome = self.content_height < 360.0 || self.contour_view().is_some();
+        let compact_chrome = self.content_height < 360.0
+            || self.contour_view().is_some()
+            || self.product_chart_expanded;
+        let workspace_visible = !compact_chrome && self.is_native_speaker_detail() && !values_open;
         container
-            .when(!self.chart_only && !compact_chrome, |el| {
-                el.child(self.render_header(cx))
+            .when(
+                !self.chart_only && !compact_chrome && !self.is_native_speaker_detail(),
+                |el| el.child(self.render_header(cx)),
+            )
+            .when(workspace_visible, |el| {
+                el.child(self.render_speaker_graphs(cx))
             })
-            .when(
-                !compact_chrome
-                    && self.is_native_speaker_detail()
-                    && !self.frequency_values_open()
-                    && !self.contour_values_open(),
-                |el| {
-                    el.child(self.render_speaker_actions(cx))
-                        .child(self.render_speaker_graphs(cx))
-                },
-            )
             .child(content)
-            // Data & EQ lives on the main speaker page, below the
-            // plot (the website's first tab); the dedicated info page
-            // remains for deep links.
-            .when(
-                !self.chart_only && !fill && !values_open && self.is_native_speaker_detail(),
-                |el| {
-                    el.child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(ds.spacing.section_gap))
-                            .pt(px(ds.spacing.section_gap))
-                            .child(
-                                div()
-                                    .id("speaker-data-eq")
-                                    .debug_selector(|| "speaker-data-eq".into())
-                                    .role(Role::Heading)
-                                    .aria_level(2)
-                                    .aria_label("Data & EQ")
-                                    .text_size(px(ds.typography.large_size))
-                                    .font_weight(FontWeight::BOLD)
-                                    .text_color(theme.text_primary)
-                                    .child("Data & EQ"),
-                            )
-                            .child(self.render_measurement_info(cx)),
-                    )
-                },
-            )
             // Close dropdowns when clicking on content area
             .on_click(cx.listener(|this, _, _window, cx| {
                 if this.speaker_dropdown_open
@@ -1707,21 +1791,34 @@ impl SpinoramaApp {
             || title.clone(),
             |measurement| format!("{title} · {}", measurement.label()),
         );
-        let url = published
-            .map(|measurement| {
-                crate::comparison::image_url(&measurement, self.picture_measurement())
-            })
-            .ok_or("This graph has no published picture.");
-        let image = match url {
-            Ok(url) => {
-                self.ensure_public_picture(&url, published_image, cx);
+        let image = match published {
+            Some(measurement) => {
+                let graph = self.picture_measurement();
+                let url = crate::comparison::image_url(&measurement, graph);
+                let rendition = (matches!(graph, "SPL Horizontal Radar" | "SPL Vertical Radar")
+                    && self.content_width < 600.0)
+                    .then(|| {
+                        crate::comparison::single_url(
+                            &measurement,
+                            graph,
+                            "900",
+                            crate::comparison::PictureOptions {
+                                dark: theme.variant == gpui_ui_kit::theme::ThemeVariant::Dark,
+                                display: self.speaker_display(),
+                                ..Default::default()
+                            },
+                        )
+                    });
+                self.ensure_picture_rendition(&url, published_image, rendition, cx);
                 self.render_public_picture(
                     &url,
                     (self.page == Page::Speaker).then_some(&zoom_title),
                     cx,
                 )
             }
-            Err(error) => div().text_color(theme.text_secondary).child(error),
+            None => div()
+                .text_color(theme.text_secondary)
+                .child("This graph has no published picture."),
         };
         let picture_help = "Published graph image";
         div()
@@ -1783,6 +1880,13 @@ impl SpinoramaApp {
             self.selected_speaker.as_deref().unwrap_or("Unknown")
         );
         let options = self.speaker_display();
+        let can_show_delay_below = !self.chart_only
+            && !compact
+            && self.content_width >= 720.0
+            && !options.group_delay
+            && self.generic_plot.as_ref().is_some_and(|plot| {
+                crate::types::trace::PhaseControls::for_plots([plot]).group_delay
+            });
         let has_notes = self.supports_frequency_inspection()
             && options.annotations
             && self.generic_plot.as_ref().is_some_and(|plot| {
@@ -1796,7 +1900,7 @@ impl SpinoramaApp {
             .flatten();
         let notes =
             has_notes.then(|| Self::chart_notes_button("generic-notes-toggle", showing_notes, cx));
-        let actions = (inspect.is_some() || notes.is_some()).then(|| {
+        let actions = (inspect.is_some() || notes.is_some() || can_show_delay_below).then(|| {
             div()
                 .flex()
                 .flex_wrap()
@@ -1804,6 +1908,15 @@ impl SpinoramaApp {
                 .gap_1()
                 .children(inspect)
                 .children(notes)
+                .when(can_show_delay_below, |el| {
+                    el.child(Self::plot_toggle(
+                        "delay-below-spl",
+                        "Delay below SPL",
+                        self.show_delay_below,
+                        cx,
+                        |app, checked, _| app.show_delay_below = checked,
+                    ))
+                })
         });
         let header = if compact {
             div()
@@ -1844,11 +1957,20 @@ impl SpinoramaApp {
                 // Display options transform a copy; the stored
                 // payload stays pristine for option changes back.
                 let plot_view = self.generic_plot.as_ref().map(|plot| {
-                    if self.chart_only && options == crate::types::GraphDisplayOptions::default() {
+                    let mut plot = if self.chart_only
+                        && options == crate::types::GraphDisplayOptions::default()
+                    {
                         plot.clone()
                     } else {
-                        crate::types::apply_display_options(plot, &options)
+                        let mut plot = crate::types::apply_display_options(plot, &options);
+                        crate::render::adapt_plot_colors(&mut plot, options.palette, &theme);
+                        plot
+                    };
+                    if def.measurement.contains("_hist_") {
+                        plot.layout.x_axis.title = "Deviation (dB)".into();
+                        plot.layout.y_axis.title = "Count".into();
                     }
+                    plot
                 });
                 let legend_plot = plot_view.as_ref().filter(|plot| {
                     options.legend
@@ -1861,13 +1983,19 @@ impl SpinoramaApp {
                 } else {
                     ds.spacing.section_gap
                 };
-                let layout = LegendLayout::new(
+                let layout = LegendLayout::for_names(
                     self.content_width,
                     gap,
-                    legend_plot.map(|_| options.legend_position),
+                    options,
+                    legend_plot
+                        .into_iter()
+                        .flat_map(|plot| &plot.traces)
+                        .filter(|trace| trace.visible && trace.show_legend)
+                        .map(|trace| trace.name.as_str()),
+                    cx,
                 );
                 let w = layout.plot_width;
-                let preferred_height = (w * 0.5).min(self.content_height * 0.62);
+                let preferred_height = (w / 1.8).min(self.content_height * 0.62);
                 let legend_row =
                     (compact && legend_plot.is_some() && !layout.is_side()).then(|| {
                         (12.0 * s * 1.25).ceil().max(18.0) + ds.spacing.control_padding_y * 2.0
@@ -1901,12 +2029,12 @@ impl SpinoramaApp {
                         - band_key;
                     preferred_height
                         .min(available)
-                        .max(super::frequency_panel::MIN_FIELD_HEIGHT)
+                        .max(super::frequency_panel::MIN_FIELD_HEIGHT - 24.0)
                 } else {
-                    preferred_height.max(240.0)
+                    preferred_height.max(super::frequency_panel::MIN_FIELD_HEIGHT)
                 };
                 let legend = legend_plot.map(|plot| {
-                    let legend = self.render_generic_legend(plot, layout.is_side(), cx);
+                    let legend = self.render_generic_legend(plot, &layout, cx);
                     if let Some(row) = legend_row {
                         div().child(
                             div()
@@ -1923,16 +2051,15 @@ impl SpinoramaApp {
                                         .whitespace_nowrap(),
                                 ),
                         )
-                    } else if compact && layout.is_side() {
-                        div().child(
-                            div()
-                                .id("generic-frequency-legend-side")
-                                .max_h(px(h))
-                                .overflow_y_scroll()
-                                .child(legend.flex_col().items_start()),
-                        )
                     } else {
-                        legend
+                        super::frequency_panel::legend_scroll(
+                            "generic-frequency-legend-scroll",
+                            legend,
+                            layout.is_side(),
+                            h,
+                            s,
+                            &ds,
+                        )
                     }
                 });
                 let subplot_view = plot_view
@@ -1944,7 +2071,33 @@ impl SpinoramaApp {
                         } else {
                             h
                         };
-                        (
+                        let cell_names: Vec<_> = plot
+                            .layout
+                            .subplots
+                            .iter()
+                            .enumerate()
+                            .map(|(index, cell)| {
+                                (
+                                    index,
+                                    cell.title
+                                        .clone()
+                                        .unwrap_or_else(|| format!("Panel {}", index + 1)),
+                                )
+                            })
+                            .collect();
+                        let selected = self.subplot_choice.min(cell_names.len() - 1);
+                        let expanding = self.subplot_expanded && !self.chart_only;
+                        let chart = if expanding {
+                            crate::render::generic::render_generic_subplot(
+                                plot,
+                                selected,
+                                def,
+                                &self.hidden_generic_traces,
+                                (w, sheet_h.max(180.0)),
+                                &theme,
+                                &options,
+                            )
+                        } else {
                             render_generic_subplots(
                                 plot,
                                 def,
@@ -1953,12 +2106,54 @@ impl SpinoramaApp {
                                 sheet_h,
                                 &theme,
                                 &options,
-                            ),
-                            plot.layout.title.clone(),
-                        )
+                            )
+                        };
+                        let tools = (!self.chart_only
+                            && (super::use_phone_display(self.content_width) || expanding))
+                            .then(|| {
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        self.choose(
+                                            "subplot-picker",
+                                            None,
+                                            selected,
+                                            cell_names,
+                                            cx,
+                                            |app, index, _| app.subplot_choice = index,
+                                        )
+                                        .aria_label("Panel"),
+                                    )
+                                    .child(Self::plot_control(
+                                        "expand-subplot",
+                                        gpui_ui_kit::Button::new(
+                                            "expand-subplot",
+                                            if expanding {
+                                                "Show overview"
+                                            } else {
+                                                "Expand panel"
+                                            },
+                                        ),
+                                        if expanding {
+                                            "Show all chart panels"
+                                        } else {
+                                            "Expand selected chart panel"
+                                        },
+                                        cx,
+                                        |app| app.subplot_expanded = !app.subplot_expanded,
+                                    ))
+                            });
+                        (chart, plot.layout.title.clone(), tools, expanding)
                     });
-                if let Some((chart, plot_title)) = subplot_view {
-                    let sheet = layout.arrange(div().flex().flex_col().gap(px(gap)), chart, legend);
+                if let Some((chart, plot_title, tools, expanding)) = subplot_view {
+                    let sheet = layout.arrange(
+                        div().flex().flex_col().gap(px(gap)),
+                        chart,
+                        (!expanding).then_some(legend).flatten(),
+                    );
                     if self.chart_only {
                         div()
                             .flex()
@@ -1977,7 +2172,7 @@ impl SpinoramaApp {
                             )
                             .child(sheet)
                     } else {
-                        sheet
+                        div().flex().flex_col().gap_2().children(tools).child(sheet)
                     }
                 } else {
                     match def.renderer {
@@ -2036,7 +2231,11 @@ impl SpinoramaApp {
                                     plot,
                                     &self.hidden_generic_traces,
                                     w,
-                                    h,
+                                    if def.measurement.contains("_hist_") {
+                                        (w / 2.4).clamp(100.0, 260.0)
+                                    } else {
+                                        h
+                                    },
                                     &theme,
                                     options.grid,
                                 ),
@@ -2135,6 +2334,12 @@ impl SpinoramaApp {
         if self.chart_only {
             return body;
         }
+        let delay = (can_show_delay_below
+            && self.show_delay_below
+            && !showing_notes
+            && !self.frequency_values_open())
+        .then(|| self.render_delay_below(&options, cx))
+        .flatten();
         div()
             .flex()
             .flex_col()
@@ -2146,6 +2351,71 @@ impl SpinoramaApp {
             .when(self.frequency_values_open(), |el| el.flex_1().min_h_0())
             .child(header.flex_shrink_0())
             .child(body)
+            .children(delay)
+    }
+
+    fn render_delay_below(
+        &self,
+        options: &crate::types::GraphDisplayOptions,
+        cx: &App,
+    ) -> Option<Div> {
+        const DEF: GraphDef = GraphDef {
+            measurement: "Group Delay",
+            label: "Group delay",
+            renderer: GraphRenderer::FrequencyChart,
+            y_title: crate::types::trace::GROUP_DELAY_TITLE,
+            y_step: 0.0,
+        };
+        let mut plot = self
+            .generic_plot
+            .as_ref()?
+            .group_delay_plot(options.phase_remove_delay)?;
+        let range = self
+            .visible_frequency_range()
+            .unwrap_or_else(|| plot.frequency_x_domain());
+        plot.layout.x_axis.range = Some(if plot.logarithmic_x() {
+            (range.0.log10(), range.1.log10())
+        } else {
+            range
+        });
+        let (low, high) = plot
+            .traces
+            .iter()
+            .filter(|trace| trace.group_delay_reference().is_none())
+            .flat_map(|trace| trace.x.iter().zip(&trace.y))
+            .filter(|(frequency, level)| {
+                range.0 <= **frequency && **frequency <= range.1 && level.is_finite()
+            })
+            .fold(
+                (f64::INFINITY, f64::NEG_INFINITY),
+                |(low, high), (_, &level)| (low.min(level), high.max(level)),
+            );
+        if !low.is_finite() {
+            return None;
+        }
+        let theme = cx.theme();
+        crate::render::adapt_plot_colors(&mut plot, options.palette, &theme);
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(theme.text_secondary)
+                        .child(format!("Group delay · {low:.2} to {high:.2} ms")),
+                )
+                .child(render_generic_freq_chart(
+                    &plot,
+                    &DEF,
+                    &HashSet::new(),
+                    self.content_width,
+                    148.0,
+                    &theme,
+                    options,
+                )),
+        )
     }
 
     /// Legend swatch: a plain line, or a line with the trace marker
@@ -2224,7 +2494,7 @@ impl SpinoramaApp {
     fn render_generic_legend(
         &self,
         plot: &crate::types::PlotData,
-        sidebar: bool,
+        layout: &LegendLayout,
         cx: &mut Context<Self>,
     ) -> Div {
         let theme = cx.theme();
@@ -2232,8 +2502,16 @@ impl SpinoramaApp {
         // Same look and feel as the CEA2034 legend (render_legend):
         // entries centred on a muted rounded band.
         let font_size = (12.0 * self.font_scale()).round();
-        let row_height = (font_size * 1.25).ceil().max(18.0);
-        let labels = self.speaker_display().legend_labels;
+        let minimum = if super::use_phone_display(self.content_width)
+            && !self.compact_generic_frequency_plot()
+        {
+            32.0
+        } else {
+            18.0
+        };
+        let row_height = (font_size * 1.25).ceil().max(minimum);
+        let sidebar = layout.is_side();
+        let labels = layout.labels;
         div()
             .flex()
             .flex_wrap()
@@ -2251,6 +2529,13 @@ impl SpinoramaApp {
                 let key = trace.name.clone();
                 let name = crate::types::LegendLabels::Full.format(&trace.name);
                 let color = trace.fill_color.unwrap_or(trace.color);
+                let label = if self.current_graph().measurement == "filters_eq"
+                    && layout.plot_width < 680.0
+                {
+                    compact_filter_label(labels.format(&trace.name))
+                } else {
+                    labels.format(&trace.name).to_owned()
+                };
                 Some(
                     Self::legend_toggle(("generic-legend", i), name, !hidden, cx, move |app| {
                         let hidden = &mut app.hidden_generic_traces;
@@ -2284,7 +2569,7 @@ impl SpinoramaApp {
                             .line_height(px(row_height))
                             .text_size(px(font_size))
                             .text_color(theme.text_primary)
-                            .child(labels.format(&trace.name).to_owned()),
+                            .child(label),
                     ),
                 )
             }))
@@ -2365,11 +2650,15 @@ impl SpinoramaApp {
         div()
             .id("graph-dropdown-container")
             .debug_selector(|| "speaker-graph-select".into())
-            .max_w(px(320.0))
-            .child(picker)
+            .max_w(px(352.0))
+            .flex()
+            .items_center()
+            .gap_1()
+            .child(div().flex_1().min_w_0().child(picker))
+            .when(native, |el| el.child(self.graph_search_button(cx)))
     }
 
-    fn check_saved_speaker_images(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn check_saved_speaker_images(&mut self, cx: &mut Context<Self>) {
         self.speaker_saved_images = None;
         self.speaker_saved_images_check = None;
         let Some(measurement) = self.selected_published_plot() else {
@@ -2382,7 +2671,7 @@ impl SpinoramaApp {
         self.speaker_saved_images_check = Some(cx.spawn(async move |app, cx| {
             let saved = scan.await;
             let _ = app.update(cx, |app, cx| {
-                if app.graph_dropdown_open
+                if (app.graph_dropdown_open || app.graph_search.is_some())
                     && app.selected_published_plot().as_ref() == Some(&measurement)
                 {
                     app.speaker_saved_images = Some((measurement, saved));
@@ -2393,29 +2682,19 @@ impl SpinoramaApp {
     }
 
     pub(super) fn render_welcome(&self, cx: &mut Context<Self>) -> Div {
-        let theme = cx.theme();
-        let ds = cx.design();
         div()
+            .h_full()
             .flex()
-            .flex_col()
             .items_center()
             .justify_center()
-            .h_full()
-            .gap(px(ds.spacing.section_gap))
+            .p_3()
             .child(
-                div()
-                    .text_size(px(ds.typography.large_size))
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(theme.text_primary)
-                    .child("Spinorama Viewer"),
-            )
-            .child(
-                div()
-                    .text_size(px(ds.typography.base_size))
-                    .text_color(theme.text_secondary)
-                    .max_w(px(400.0))
-                    .text_center()
-                    .child("Select a speaker from the dropdown above to view its frequency response measurements from spinorama.org."),
+                gpui_ui_kit::EmptyState::new("Select a speaker")
+                    .description(
+                        "Choose a speaker above to view its frequency response measurements.",
+                    )
+                    .build_with_theme(&cx.theme())
+                    .text_center(),
             )
     }
 
@@ -2488,31 +2767,42 @@ impl SpinoramaApp {
     }
 
     pub(super) fn render_error(&self, error: &str, cx: &mut Context<Self>) -> Div {
-        let theme = cx.theme();
-        let ds = cx.design();
         div()
+            .h_full()
             .flex()
-            .flex_col()
             .items_center()
             .justify_center()
-            .h_full()
-            .gap(px(ds.spacing.section_gap))
+            .p(px(cx.design().spacing.card_padding))
             .child(
-                div()
-                    .text_size(px(ds.typography.large_size))
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(theme.error)
-                    .child("Error Loading Data"),
-            )
-            .child(
-                div()
-                    .text_size(px(ds.typography.base_size))
-                    .text_color(theme.text_secondary)
-                    .max_w(px(400.0))
-                    .text_center()
-                    .child(error.to_string()),
+                gpui_ui_kit::Alert::new("speaker-data-error", error.to_owned())
+                    .title("Couldn’t load speaker data")
+                    .variant(gpui_ui_kit::AlertVariant::Error),
             )
     }
+}
+
+fn compact_filter_label(label: &str) -> String {
+    let Some((filter, frequency)) = label.split_once(':') else {
+        return label.to_owned();
+    };
+    let Some(index) = filter.find(|character: char| character.is_ascii_digit()) else {
+        return label.to_owned();
+    };
+    let (kind, index) = filter.split_at(index);
+    let frequency = frequency.trim().replace(' ', "");
+    if !index
+        .trim()
+        .chars()
+        .all(|character| character.is_ascii_digit())
+        || !frequency.ends_with("Hz")
+        || !matches!(
+            kind.trim(),
+            "PK" | "LS" | "HS" | "LP" | "HP" | "NO" | "BP" | "AP"
+        )
+    {
+        return label.to_owned();
+    }
+    format!("{} {} · {frequency}", kind.trim(), index.trim())
 }
 
 #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -2580,14 +2870,17 @@ impl SpinoramaApp {
 impl SpinoramaApp {
     /// Whether a licence-restricted (`public_api = false`)
     /// measurement is on screen in colour right now.
-    fn displays_restricted_measurement(&self) -> bool {
+    pub(super) fn displays_restricted_measurement(&self) -> bool {
         let on_headphone_page = self.page == Page::HeadphoneDetail;
         if on_headphone_page && self.headphones.displayed_is_restricted() {
             return true;
         }
-        let Some(catalog) = &self.catalog else {
+        let Some(catalog) = self.browse_catalog() else {
             return false;
         };
+        if self.page == Page::LocalMeasurement {
+            return self.local_reference_is_restricted();
+        }
         if self.page == Page::Compare && self.compare.displays_restricted(catalog) {
             return true;
         }
@@ -2637,16 +2930,23 @@ impl SpinoramaApp {
         language: gpui_ui_kit::i18n::Language,
         cx: &mut Context<Self>,
     ) {
-        self.language = language;
-        if cx.try_global::<gpui_ui_kit::i18n::I18nState>().is_some() {
-            cx.global_mut::<gpui_ui_kit::i18n::I18nState>()
-                .set_language(language);
-        }
         let code = language.code().to_owned();
-        let _ = self.local_state.update(|preferences| {
-            preferences.language = Some(code);
-            Ok(())
-        });
+        self.settings.notice = Some(
+            match self.local_state.update(|preferences| {
+                preferences.language = Some(code);
+                Ok(())
+            }) {
+                Ok(()) => {
+                    self.language = language;
+                    if cx.try_global::<gpui_ui_kit::i18n::I18nState>().is_some() {
+                        cx.global_mut::<gpui_ui_kit::i18n::I18nState>()
+                            .set_language(language);
+                    }
+                    "Language saved.".into()
+                }
+                Err(error) => format!("Could not change the language. {error}"),
+            },
+        );
         cx.notify();
     }
 }
@@ -2689,7 +2989,18 @@ impl Render for SpinoramaApp {
             bottom: native.bottom.max(viewport.height - visible.bottom()),
             right: native.right.max(viewport.width - visible.right()),
         };
-        if let Some(viewer) = &self.picture_viewer {
+        let win_w: f32 = (viewport.width - insets.left - insets.right).into();
+        let win_h: f32 = (viewport.height - insets.top - insets.bottom).into();
+        let viewer = self
+            .picture_viewer
+            .as_ref()
+            .map(|viewer| viewer.render(cx).into_any_element())
+            .or_else(|| {
+                self.expanded_eq_graph
+                    .as_ref()
+                    .map(|graph| graph.render(win_w, win_h, cx).into_any_element())
+            });
+        if let Some(viewer) = viewer {
             let theme = cx.theme();
             return div()
                 .size_full()
@@ -2699,27 +3010,53 @@ impl Render for SpinoramaApp {
                 .pb(insets.bottom)
                 .pl(insets.left)
                 .pr(insets.right)
-                .child(viewer.render(cx))
+                .child(viewer)
                 .into_any_element();
         }
-        let win_w: f32 = (viewport.width - insets.left - insets.right).into();
-        let win_h: f32 = (viewport.height - insets.top - insets.bottom).into();
+        if self.graph_search.is_some() {
+            self.desktop_menu_visible = false;
+            let picker = self.render_graph_search(cx);
+            return self
+                .render_window_frame(picker, insets, cx)
+                .into_any_element();
+        }
+        if self.measurement_query.is_some() {
+            self.desktop_menu_visible = false;
+            let picker = self.render_measurement_picker(cx);
+            return self
+                .render_window_frame(picker, insets, cx)
+                .into_any_element();
+        }
         if let Some(curves) = self.render_compact_curve_screen(win_w, win_h, window, cx) {
-            self.sidebar_visible = false;
+            self.desktop_menu_visible = false;
             return self
                 .render_window_frame(curves, insets, cx)
                 .into_any_element();
         }
-        self.sidebar_visible = !self.chart_only
-            && win_w >= super::navigation::SIDEBAR_MIN_WIDTH
-            && win_h >= super::navigation::SIDEBAR_MIN_HEIGHT
+        self.desktop_menu_visible = !self.chart_only
+            && win_w >= super::navigation::DESKTOP_NAV_MIN_WIDTH
+            && !(self.product_chart_expanded
+                && matches!(self.page, Page::Speaker | Page::HeadphoneDetail))
+            && (win_h >= 480.0
+                || !matches!(
+                    self.page,
+                    Page::Speaker | Page::HeadphoneDetail | Page::Compare | Page::Statistics
+                ))
             && !(self.page == Page::Statistics && self.analysis.statistics_expanded)
             && !(self.page == Page::Compare && self.compare.expanded);
-        let win_w = if self.sidebar_visible {
-            win_w - super::navigation::SIDEBAR_WIDTH
-        } else {
-            win_w
-        };
+        let win_h = win_h - self.global_navigation_height();
+        if !self.chart_only
+            && self.page == Page::Speaker
+            && self.speaker_section == super::product_workspace::Section::GraphEq
+        {
+            self.content_width = (win_w - ds.spacing.card_padding * 2.0).max(200.0);
+            self.content_height =
+                (win_h - super::navigation::TOOLBAR_HEIGHT - self.breadcrumb_height()).max(0.0);
+            let content = self.render_speaker_workspace(cx);
+            return self
+                .render_window_frame(content, insets, cx)
+                .into_any_element();
+        }
         if matches!(
             self.page,
             Page::Browse
@@ -2729,6 +3066,7 @@ impl Render for SpinoramaApp {
                 | Page::Compare
                 | Page::Similar
                 | Page::Explore
+                | Page::Saved
                 | Page::Ranking
                 | Page::RankingMeasurements
                 | Page::Statistics
@@ -2746,7 +3084,8 @@ impl Render for SpinoramaApp {
         ) && !self.chart_only
         {
             self.content_width = (win_w - ds.spacing.card_padding * 2.0).max(200.0);
-            self.content_height = (win_h - super::navigation::TOOLBAR_HEIGHT).max(200.0);
+            let navigation_h = super::navigation::TOOLBAR_HEIGHT + self.breadcrumb_height();
+            self.content_height = (win_h - navigation_h).max(200.0);
             let content = match self.page {
                 Page::Browse => self.render_browse(window, cx),
                 Page::SpeakerFilters(list) => self.render_speaker_filters(list, cx),
@@ -2755,6 +3094,7 @@ impl Render for SpinoramaApp {
                 Page::LocalMeasurement => self.render_local_measurement(cx),
                 Page::RoomFit => self.render_room_fit(cx),
                 Page::Explore => self.render_explore_menu(cx),
+                Page::Saved => self.render_saved(cx),
                 Page::Settings => self.render_settings(cx),
                 Page::Help => self.render_help(cx),
                 Page::OpenLink => self.render_link_status(cx),
@@ -2770,10 +3110,11 @@ impl Render for SpinoramaApp {
                 .into_any_element();
         }
 
+        self.content_width = (win_w - ds.spacing.card_padding * 2.0).max(200.0);
         let navigation_h = if self.chart_only || cfg!(target_family = "wasm") {
             0.0
         } else {
-            super::navigation::TOOLBAR_HEIGHT
+            super::navigation::TOOLBAR_HEIGHT + self.breadcrumb_height()
         };
         // The speaker/version/plot header scrolls with the content
         // (render_content), so the fixed shell slot is navigation only.
@@ -2917,8 +3258,13 @@ mod frequency_layout_tests {
             .unwrap();
         cx.simulate_keystrokes("right up");
         cx.run_until_parked();
-        let estimate = cx.debug_bounds("globe-show-estimate").unwrap().center();
-        cx.simulate_click(estimate, Modifiers::default());
+        let view = cx
+            .debug_bounds("directivity-view-trigger")
+            .unwrap()
+            .center();
+        cx.simulate_click(view, Modifiers::default());
+        cx.run_until_parked();
+        cx.simulate_keystrokes("down enter");
         cx.run_until_parked();
         let selected_frequency = window
             .update(&mut cx, |app, _, _| {
@@ -2926,6 +3272,19 @@ mod frequency_layout_tests {
             })
             .unwrap();
         assert!((selected_frequency - 1000.0 * 2.0_f64.powf(1.0 / 6.0)).abs() < 1e-6);
+        if let Some(fallback) = cx.debug_bounds("open-3d-fallback") {
+            assert!(cx.debug_bounds("3d-unavailable").is_some());
+            cx.simulate_click(fallback.center(), Modifiers::default());
+            cx.run_until_parked();
+            assert!(cx.debug_bounds("measured-globe-field").is_some());
+            window
+                .update(&mut cx, |app, _, _| {
+                    app.change_contour_view(super::super::contour_views::ContourView::Radiation);
+                    assert_eq!(app.globe_inspection_frequency(), Some(selected_frequency));
+                })
+                .unwrap();
+            return;
+        }
         let standard = cx.debug_bounds("globe-frequency-reading").unwrap();
         window
             .update(&mut cx, |app, _, cx| {
@@ -3058,8 +3417,14 @@ mod frequency_layout_tests {
         cx.simulate_click(measured, Modifiers::default());
         cx.run_until_parked();
         assert!(cx.debug_bounds("measured-globe-field").is_some());
-        let estimate = cx.debug_bounds("globe-show-estimate").unwrap().center();
-        cx.simulate_click(estimate, Modifiers::default());
+        if let Some(picker) = cx.debug_bounds("directivity-view-trigger") {
+            cx.simulate_click(picker.center(), Modifiers::default());
+            cx.run_until_parked();
+            cx.simulate_keystrokes("down enter");
+        } else {
+            let estimate = cx.debug_bounds("globe-show-estimate").unwrap().center();
+            cx.simulate_click(estimate, Modifiers::default());
+        }
         cx.run_until_parked();
         assert_eq!(read_frequency(&mut cx), 4000.0);
         let retry = cx.debug_bounds("retry-3d").unwrap().center();
@@ -3132,6 +3497,12 @@ mod frequency_layout_tests {
             })
             .unwrap();
         cx.run_until_parked();
+        let menu = |cx: &mut VisualTestContext| {
+            let at = cx.debug_bounds("open-root-menu").unwrap().center();
+            cx.simulate_click(at, Modifiers::default());
+            cx.run_until_parked();
+        };
+        menu(&mut cx);
         let reset = cx.debug_bounds("reset-plot-view").unwrap();
         assert!(
             reset.right() <= px(390.0),
@@ -3165,6 +3536,7 @@ mod frequency_layout_tests {
         cx.run_until_parked();
         let zoomed = range(&mut cx);
         assert!(zoomed.0 > whole.0 && zoomed.1 < whole.1);
+        menu(&mut cx);
         let reset = cx.debug_bounds("reset-plot-view").unwrap().center();
         cx.simulate_click(reset, Modifiers::default());
         cx.run_until_parked();
@@ -3177,7 +3549,7 @@ mod frequency_layout_tests {
         assert_eq!(shade.origin, data.origin);
         assert_eq!(shade.size.height, data.size.height);
         let fraction = (125.0_f64 / 20.0).ln() / 1000.0_f64.ln();
-        assert!((f32::from(shade.size.width / data.size.width) - fraction as f32).abs() < 0.01);
+        assert!(((shade.size.width / data.size.width) - fraction as f32).abs() < 0.01);
         let mut at = data.center();
         at.x = data.left() + data.size.width * 0.7;
         cx.simulate_click(at, Modifiers::default());
@@ -3270,7 +3642,9 @@ mod display_tests {
     use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext};
 
     #[gpui::test]
-    async fn speaker_page_embeds_data_and_eq_below_the_plot(cx: &mut TestAppContext) {
+    async fn speaker_details_show_the_selected_measurement_without_duplicate_eq_tables(
+        cx: &mut TestAppContext,
+    ) {
         cx.set_global(gpui_ui_kit::theme::ThemeState::new());
         cx.set_global(gpui_design::DesignSystemState::new());
         let window = cx.add_window(|_, cx| {
@@ -3319,10 +3693,14 @@ mod display_tests {
         cx.run_until_parked();
         window
             .update(&mut cx, |app, _, _| {
-                assert_eq!(app.page, super::super::navigation::Page::Speaker)
+                assert_eq!(app.page, super::super::navigation::Page::GraphGallery)
             })
             .unwrap();
-        assert!(cx.debug_bounds("speaker-data-eq").is_some());
+        assert!(cx.debug_bounds("speaker-info-model").is_none());
+        assert!(cx.debug_bounds("product-summary").is_none());
+        let at = cx.debug_bounds("open-speaker-info").unwrap().center();
+        cx.simulate_click(at, gpui::Modifiers::default());
+        cx.run_until_parked();
         assert!(cx.debug_bounds("speaker-info-model").is_some());
         assert!(cx.debug_bounds("speaker-sensitivity").is_some());
         assert!(cx.debug_bounds("speaker-estimates").is_some());
@@ -3335,21 +3713,25 @@ mod display_tests {
         assert!(cx.debug_bounds("speaker-equed-warning").is_some());
         assert!(cx.debug_bounds("speaker-score-shape-note").is_some());
         assert!(cx.debug_bounds("speaker-default-warning").is_none());
+        let click = |cx: &mut VisualTestContext, id: &'static str| {
+            let at = cx.debug_bounds(id).expect(id).center();
+            cx.simulate_click(at, gpui::Modifiers::default());
+            cx.run_until_parked();
+        };
+        click(&mut cx, "open-root-menu");
+        click(&mut cx, "search-measurements");
+        cx.run_until_parked();
+        click(&mut cx, "measurement-search");
+        cx.simulate_input("ASR");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("speaker-version-alt").is_none());
+        click(&mut cx, "speaker-version-asr");
         window
-            .update(&mut cx, |app, _, cx| {
-                let other = app
-                    .catalog
-                    .as_ref()
-                    .unwrap()
-                    .measurements("A Pair")
-                    .find(|measurement| measurement.version == "asr")
-                    .unwrap();
-                app.select_catalog_measurement(other, None, cx);
-                app.page = super::super::navigation::Page::SpeakerInfo;
-                cx.notify();
+            .update(&mut cx, |app, _, _| {
+                assert_eq!(app.page, super::super::navigation::Page::SpeakerInfo);
+                assert_eq!(app.selected_version.as_deref(), Some("asr"));
             })
             .unwrap();
-        cx.run_until_parked();
         assert!(cx.debug_bounds("speaker-default-warning").is_some());
         let at = cx.debug_bounds("speaker-show-default").unwrap().center();
         cx.simulate_mouse_down(at, gpui::MouseButton::Left, gpui::Modifiers::default());
@@ -3651,14 +4033,17 @@ mod display_tests {
         cx.set_global(gpui_design::DesignSystemState::new());
         let window = cx.add_window(|_, cx| {
             let mut app = SpinoramaApp::new_offline(cx);
-            app.catalog = Some(serde_json::from_str::<Catalog>(crate::catalog::FIXTURE).unwrap());
+            let mut catalog: serde_json::Value =
+                serde_json::from_str(crate::catalog::FIXTURE).unwrap();
+            catalog["Other One"]["measurements"]["asr"]["origin"] = "ErinsAudioCorner".into();
+            app.catalog = Some(serde_json::from_value::<Catalog>(catalog).unwrap());
             app
         });
         window
             .update(cx, |app, _, cx| {
                 app.online_requests = true;
                 app.open_website_link(
-                    "spinorama://open/speakers/Other%20One/ASR/asr/On%20Axis.html",
+                    "spinorama://open/speakers/Other%20One/ErinsAudioCorner/asr/On%20Axis.html",
                     cx,
                 );
                 assert_eq!(app.page, Page::Speaker);

@@ -35,6 +35,29 @@ impl CatalogFreshness {
 }
 
 impl SpinoramaApp {
+    pub(super) fn browse_catalog(&self) -> Option<&crate::catalog::Catalog> {
+        self.catalog.as_ref().or(self.catalog_preview.as_ref())
+    }
+
+    fn load_catalog_preview(&self, cx: &mut Context<Self>) {
+        if self.browse_catalog().is_some() {
+            return;
+        }
+        let task = self.data_task(crate::published_catalog::fetch_catalog_preview(), cx);
+        cx.spawn(async move |app: WeakEntity<Self>, cx| {
+            if let Ok(catalog) = task.await {
+                let _ = app.update(cx, |app, cx| {
+                    if app.catalog.is_none() {
+                        app.catalog_preview = Some(catalog);
+                        app.browse.invalidate_rows();
+                        cx.notify();
+                    }
+                });
+            }
+        })
+        .detach();
+    }
+
     pub(super) fn load_catalog(&mut self, cx: &mut Context<Self>) {
         if self.catalog.is_none() {
             self.refresh_catalog(cx);
@@ -71,9 +94,14 @@ impl SpinoramaApp {
                 let _ = app.update(cx, |app, cx| {
                     app.catalog_refreshing = online;
                     app.install_catalog_batch(data, true, !online, cx);
+                    if online {
+                        app.load_catalog_preview(cx);
+                    }
                     app.advance_website_link(cx);
                     cx.notify();
                 });
+            } else if online {
+                let _ = app.update(cx, |app, cx| app.load_catalog_preview(cx));
             }
             if !online {
                 return;
@@ -127,7 +155,10 @@ impl SpinoramaApp {
             .install_library(EqKind::Headphone, data.headphone_eq, saved, report_missing);
         self.install_headphone_catalog(data.headphones, saved, report_missing, cx);
         match data.speakers {
-            Ok(catalog) => self.install_speaker_catalog(catalog, saved, cx),
+            Ok(catalog) => {
+                self.catalog_preview = None;
+                self.install_speaker_catalog(catalog, saved, cx);
+            }
             Err(error) if report_missing && self.catalog.is_none() => {
                 self.catalog_load = LoadState::Error(error);
             }

@@ -7,25 +7,41 @@
 /// commas, or semicolons. Comment (`*`, `#`, `;`) and header lines
 /// are skipped, as REW writes them.
 pub(crate) fn parse_curve_text(text: &str) -> Result<Vec<(f64, f64)>, String> {
-    let mut points: Vec<(f64, f64)> = text
-        .lines()
-        .filter_map(|line| {
-            let line = line.trim();
-            if line.is_empty() || line.starts_with(['*', '#', ';']) {
-                return None;
-            }
-            let mut fields = line
-                .split([' ', '\t', ',', ';'])
-                .filter(|field| !field.is_empty());
-            let freq: f64 = fields.next()?.parse().ok()?;
-            let spl: f64 = fields.next()?.parse().ok()?;
-            (freq > 0.0 && spl.is_finite()).then_some((freq, spl))
-        })
-        .collect();
-    points.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+    let mut points = Vec::new();
+    for (index, line) in text.lines().enumerate() {
+        let line = line.trim().trim_start_matches('\u{feff}');
+        if line.is_empty() || line.starts_with(['*', '#', ';']) {
+            continue;
+        }
+        let delimiter = [',', ';']
+            .into_iter()
+            .find(|delimiter| line.contains(*delimiter));
+        let mut fields = line
+            .split(|character: char| {
+                delimiter.map_or(character.is_whitespace(), |value| character == value)
+            })
+            .filter(|field| delimiter.is_some() || !field.is_empty())
+            .map(|field| field.trim().trim_matches('"'));
+        let Some(frequency) = fields.next().and_then(|field| field.parse::<f64>().ok()) else {
+            continue;
+        };
+        if !frequency.is_finite() || frequency <= 0.0 {
+            return Err(format!(
+                "Line {} needs a positive, finite frequency in Hz.",
+                index + 1
+            ));
+        }
+        let level = fields
+            .next()
+            .and_then(|field| field.parse::<f64>().ok())
+            .filter(|level| level.is_finite())
+            .ok_or_else(|| format!("Line {} needs a numeric sound level in dB SPL.", index + 1))?;
+        points.push((frequency, level));
+    }
+    points.sort_by(|a, b| a.0.total_cmp(&b.0));
     points.dedup_by(|next, kept| next.0 == kept.0);
     if points.len() < 8 {
-        return Err("No frequency response found in this file.".into());
+        return Err("Expected at least eight distinct frequency and sound level pairs in a TXT or CSV file.".into());
     }
     Ok(points)
 }
@@ -39,13 +55,22 @@ pub(crate) fn downsample(points: &[(f64, f64)], count: usize) -> Vec<(f64, f64)>
     let (first, last) = (points[0].0, points[points.len() - 1].0);
     (0..count)
         .filter_map(|i| {
-            let at = first * (last / first).powf(i as f64 / (count - 1) as f64);
+            let at = match i {
+                0 => first,
+                i if i == count - 1 => last,
+                _ => {
+                    let position = i as f64 / (count - 1) as f64;
+                    (first.ln() + position * (last.ln() - first.ln()))
+                        .exp()
+                        .clamp(first, last)
+                }
+            };
             sample_log(points, at).map(|spl| (at, spl))
         })
         .collect()
 }
 
-fn sample_log(points: &[(f64, f64)], at: f64) -> Option<f64> {
+pub(crate) fn sample_log(points: &[(f64, f64)], at: f64) -> Option<f64> {
     if points.len() < 2 || at < points[0].0 || at > points[points.len() - 1].0 {
         return None;
     }
@@ -125,6 +150,16 @@ mod tests {
         let csv = "frequency,spl\n20,80\n40,84\n80,88\n160,90\n320,90\n640,89\n1280,88\n2560,87\n";
         assert_eq!(parse_curve_text(csv).unwrap().len(), 8);
         assert!(parse_curve_text("no numbers here").is_err());
+        assert!(
+            parse_curve_text("20,broken")
+                .unwrap_err()
+                .contains("Line 1")
+        );
+        assert!(
+            parse_curve_text("inf,80")
+                .unwrap_err()
+                .contains("positive, finite frequency")
+        );
     }
 
     #[test]

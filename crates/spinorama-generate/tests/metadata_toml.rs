@@ -171,41 +171,26 @@ fn unknown_key_is_a_hard_error() {
 
 #[test]
 fn public_api_defaults_true_and_restricted_entries_are_flagged() {
-    let Some(root) = repo_measurements() else {
-        return;
-    };
-    let speakers = load_metadata_dir(&root).expect("catalogue parses");
-    let restricted: Vec<_> = speakers
-        .values()
-        .flat_map(|speaker| speaker.measurements.values())
-        .filter(|measurement| !measurement.is_public_api())
-        .collect();
-    // ErinsAudioCorner measurements migrated from the old hard-coded
-    // API block (scripts/set_public_api.py); everything else defaults
-    // to public.
-    assert!(
-        restricted.len() >= 300,
-        "expected the migrated restricted set, got {}",
-        restricted.len()
+    let (root, path) = metadata_fixture("public-api");
+    let mut metadata = std::fs::read_to_string(&path).unwrap();
+    metadata.push_str(
+        "\n[measurements.private]\norigin = \"ASR\"\nformat = \"rew_text_dump\"\npublic_api = false\n",
     );
-    assert!(
-        restricted
-            .iter()
-            .all(|measurement| measurement.public_api == Some(false)),
-        "restriction must be explicit in meta.toml"
-    );
-    // Catalogue entries skip `skip = true` speakers, so compare
-    // against the restricted measurements of the remaining ones.
-    let live_restricted = speakers
-        .values()
-        .filter(|speaker| !speaker.skip)
-        .flat_map(|speaker| speaker.measurements.values())
-        .filter(|measurement| !measurement.is_public_api())
-        .count();
+    std::fs::write(path, metadata).unwrap();
     let entries = catalogue_from_dir(&root).expect("entries build");
-    assert_eq!(
-        entries.iter().filter(|entry| !entry.public_api).count(),
-        live_restricted,
-        "catalogue entries must carry the flag for WebP gating"
+    assert!(
+        entries
+            .iter()
+            .find(|entry| entry.version == "asr")
+            .unwrap()
+            .public_api
     );
+    assert!(
+        !entries
+            .iter()
+            .find(|entry| entry.version == "private")
+            .unwrap()
+            .public_api
+    );
+    std::fs::remove_dir_all(root.parent().unwrap()).unwrap();
 }

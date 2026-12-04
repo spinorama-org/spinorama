@@ -303,6 +303,7 @@ impl PlotLineWidth {
 #[derive(Debug, Default, Clone, Copy, Eq, PartialEq, Serialize, Deserialize)]
 pub enum LegendPosition {
     #[default]
+    Auto,
     Bottom,
     Top,
     Left,
@@ -310,10 +311,12 @@ pub enum LegendPosition {
 }
 
 impl LegendPosition {
-    pub(crate) const ALL: [Self; 4] = [Self::Bottom, Self::Top, Self::Left, Self::Right];
+    pub(crate) const ALL: [Self; 5] =
+        [Self::Bottom, Self::Top, Self::Left, Self::Right, Self::Auto];
 
     pub(crate) fn label(self) -> &'static str {
         match self {
+            Self::Auto => "Auto",
             Self::Bottom => "Below plot",
             Self::Top => "Above plot",
             Self::Left => "Left (wide screens)",
@@ -323,6 +326,7 @@ impl LegendPosition {
 
     pub(crate) fn query_value(self) -> &'static str {
         match self {
+            Self::Auto => "auto",
             Self::Bottom => "bottom",
             Self::Top => "top",
             Self::Left => "left",
@@ -334,6 +338,8 @@ impl LegendPosition {
 /// Names displayed in a plot legend.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum LegendLabels {
+    /// Shorten known labels when full labels crowd the chart.
+    Auto,
     /// Use the trace label supplied by the measurement.
     #[default]
     Published,
@@ -344,10 +350,11 @@ pub enum LegendLabels {
 }
 
 impl LegendLabels {
-    pub(crate) const ALL: [Self; 3] = [Self::Published, Self::Short, Self::Full];
+    pub(crate) const ALL: [Self; 4] = [Self::Published, Self::Short, Self::Full, Self::Auto];
 
     pub(crate) fn label(self) -> &'static str {
         match self {
+            Self::Auto => "Auto",
             Self::Published => "As published",
             Self::Short => "Short",
             Self::Full => "Full",
@@ -356,6 +363,7 @@ impl LegendLabels {
 
     pub(crate) fn query_value(self) -> &'static str {
         match self {
+            Self::Auto => "default",
             Self::Published => "default",
             Self::Short => "short",
             Self::Full => "long",
@@ -364,7 +372,7 @@ impl LegendLabels {
 
     pub(crate) fn format(self, name: &str) -> &str {
         let side = match self {
-            Self::Published => return name,
+            Self::Auto | Self::Published => return name,
             Self::Short => 0,
             Self::Full => 1,
         };
@@ -610,8 +618,8 @@ impl Default for GraphDisplayOptions {
             annotations: true,
             grid: true,
             legend: true,
-            legend_position: LegendPosition::Bottom,
-            legend_labels: LegendLabels::Published,
+            legend_position: LegendPosition::Auto,
+            legend_labels: LegendLabels::Auto,
             paired_arrangement: PairedArrangement::Auto,
             colorbar: true,
             contour_scale_length: ContourScaleLength::Auto,
@@ -723,10 +731,12 @@ fn is_freq_axis(x: &[f64]) -> bool {
 /// and handled by the renderers.
 #[must_use]
 pub fn apply_display_options(plot: &PlotData, options: &GraphDisplayOptions) -> PlotData {
+    let defaults = GraphDisplayOptions::default();
     let customized = GraphDisplayOptions {
-        legend_labels: LegendLabels::Published,
+        legend_labels: defaults.legend_labels,
+        legend_position: defaults.legend_position,
         ..*options
-    } != GraphDisplayOptions::default();
+    } != defaults;
     if !customized && !plot.traces.iter().any(|trace| trace.phase.is_some()) {
         return plot.clone();
     }

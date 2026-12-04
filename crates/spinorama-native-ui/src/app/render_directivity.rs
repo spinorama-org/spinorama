@@ -54,7 +54,8 @@ impl SpinoramaApp {
         {
             curves.push((0.0, &on_axis.freq, &on_axis.spl));
         }
-        curves.sort_by(|(a, _, _), (b, _, _)| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        curves
+            .sort_by(|(a, _, _), (b, _, _)| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
         Some(curves)
     }
 
@@ -76,7 +77,11 @@ impl SpinoramaApp {
                 } else {
                     format_directivity_angle(angle)
                 };
-                (directivity_curve_key(plane, angle), label)
+                (
+                    directivity_curve_key(plane, angle),
+                    label,
+                    D3Color::rgb(90, 104, 120),
+                )
             });
         Some(self.render_curve_list(
             curves,
@@ -114,7 +119,11 @@ impl SpinoramaApp {
         } else {
             &self.directivity_unmeasured[usize::from(plane != "horizontal")]
         };
-        let panel = self.frequency_panel(0.5, 0.6, &ds);
+        let angle_names: Vec<_> = display_curves
+            .iter()
+            .map(|(angle, _, _)| format_directivity_angle(*angle))
+            .collect();
+        let panel = self.frequency_panel(0.6, angle_names.iter().map(String::as_str), cx);
         let chart_width = panel.legend.plot_width;
         let chart_height = panel.height;
 
@@ -128,6 +137,7 @@ impl SpinoramaApp {
         let mut legend_items = Vec::with_capacity(display_curves.len());
         for (angle, freq, spl) in display_curves {
             let style = directivity_line_style(angle, max_abs_angle);
+            let color = crate::render::curve_color(style.color, display.palette, &theme);
 
             let smoothed = crate::types::smooth_octaves_xy(
                 freq.as_slice().unwrap_or(&[]),
@@ -149,13 +159,12 @@ impl SpinoramaApp {
             legend_items.push(DirectivityLegendItem {
                 angle,
                 key: key.clone(),
-                color: style.color,
+                color,
                 dashed: style.dashed,
             });
             if !self.hidden_directivity_curves.contains(&key) {
-                let mut plot_curve =
-                    PlotCurve::new(points, style.color)
-                        .stroke_width(style.stroke_width * display.line_width.scale());
+                let mut plot_curve = PlotCurve::new(points, color)
+                    .stroke_width(style.stroke_width * display.line_width.scale());
                 if style.dashed {
                     plot_curve = plot_curve.dash_array(StrokeDashArray::Dashed);
                 }
@@ -167,14 +176,28 @@ impl SpinoramaApp {
             let b_group = i32::from(*b < -0.05);
             a_group
                 .cmp(&b_group)
-                .then_with(|| a.abs().partial_cmp(&b.abs()).unwrap_or(std::cmp::Ordering::Equal))
+                .then_with(|| {
+                    a.abs()
+                        .partial_cmp(&b.abs())
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                })
                 .then_with(|| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal))
         });
         let plot_curves: Vec<PlotCurve> = visible_curves
             .into_iter()
-            .map(|(angle, curve)| curve.name(if angle.abs() < 0.05 { "On Axis".into() } else { format!("{angle:.0}°") }))
+            .map(|(angle, curve)| {
+                curve.name(if angle.abs() < 0.05 {
+                    "On Axis".into()
+                } else {
+                    format!("{angle:.0}°")
+                })
+            })
             .collect();
-        let direction = if plane == "horizontal" { "Horizontal" } else { "Vertical" };
+        let direction = if plane == "horizontal" {
+            "Horizontal"
+        } else {
+            "Vertical"
+        };
         let speaker = self.selected_speaker.as_deref().unwrap_or("Unknown");
         let title = format!("{direction} SPL - {speaker}");
         let header = self.frequency_header(&panel, title, None, false, cx);
@@ -213,9 +236,9 @@ impl SpinoramaApp {
         // Wrap with interactive handlers
         let interactive_chart = self.wrap_frequency_chart(chart, cx);
 
-        let legend = display.legend.then(|| {
-            self.render_directivity_legend(&legend_items, &ds, &theme, cx)
-        });
+        let legend = display
+            .legend
+            .then(|| self.render_directivity_legend(&legend_items, &ds, &theme, cx));
         self.finish_frequency_panel(panel, header, interactive_chart, legend, &theme, &ds)
     }
 
@@ -227,7 +250,14 @@ impl SpinoramaApp {
         cx: &mut Context<Self>,
     ) -> Div {
         let font_size = (10.0 * self.font_scale()).round();
-        let row_height = (font_size * 1.25).ceil().max(16.0);
+        let minimum = if crate::app::use_phone_display(self.content_width)
+            && !self.compact_frequency_plot()
+        {
+            32.0
+        } else {
+            16.0
+        };
+        let row_height = (font_size * 1.25).ceil().max(minimum);
         let marker_width = 18.0;
         let marker_height = 3.0;
         let marker_top = ((row_height - marker_height) * 0.5).round();
@@ -251,7 +281,11 @@ impl SpinoramaApp {
                     channel(item.color.b),
                 );
                 let marker_color = rgb((r << 16) | (g << 8) | b);
-                let marker = div().relative().flex_none().w(px(marker_width)).h(px(row_height));
+                let marker = div()
+                    .relative()
+                    .flex_none()
+                    .w(px(marker_width))
+                    .h(px(row_height));
                 let marker = if item.dashed {
                     marker.children((0..3).map(|index| {
                         div()
@@ -291,12 +325,15 @@ impl SpinoramaApp {
                             .text_color(theme.text_primary)
                             .child(format_directivity_angle(item.angle)),
                     )
-                    .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, _window, cx| {
-                        if !this.hidden_directivity_curves.insert(key.clone()) {
-                            this.hidden_directivity_curves.remove(&key);
-                        }
-                        cx.notify();
-                    }))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _window, cx| {
+                            if !this.hidden_directivity_curves.insert(key.clone()) {
+                                this.hidden_directivity_curves.remove(&key);
+                            }
+                            cx.notify();
+                        }),
+                    )
             }))
     }
 }

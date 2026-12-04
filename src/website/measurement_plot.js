@@ -1,5 +1,7 @@
 // Browser plots for measurements that the public API can distribute.
 
+import { sanitizeFilename } from './misc.js';
+
 const PLOTLY_SRC = '/js3rd/plotly-VERSION.min.js';
 const figures = new Map();
 let plotlyReady;
@@ -20,8 +22,8 @@ function loadPlotly() {
     return plotlyReady;
 }
 
-export function measurementUrl({ speaker, version, measurement, kind }) {
-    if (kind === 'speaker-overview' || version === 'filters') return null;
+export function measurementUrl({ speaker, version, measurement, kind, publicApi }) {
+    if (publicApi === false || kind === 'speaker-overview' || version === 'filters') return null;
     const type = kind === 'headphone' ? 'headphone' : 'speaker';
     const eq = type === 'headphone' && /^(.*)_eq_(autoeq_flat|autoeq_score)$/.exec(version);
     const path = [type, speaker, 'version', eq ? eq[1] : version, 'measurements', measurement];
@@ -34,7 +36,10 @@ async function getFigure(url) {
         if (figures.size >= 40) figures.delete(figures.keys().next().value);
         figures.set(url, fetch(url)
             .then(response => response.ok ? response.json() : null)
-            .then(figure => Array.isArray(figure?.data) ? figure : null)
+            .then(value => {
+                const figure = typeof value === 'string' ? JSON.parse(value) : value;
+                return Array.isArray(figure?.data) ? figure : null;
+            })
             .catch(() => null)
             .then(figure => {
                 if (!figure) figures.delete(url);
@@ -42,6 +47,26 @@ async function getFigure(url) {
             }));
     }
     return figures.get(url);
+}
+
+async function loadMeasurement(graph) {
+    const url = measurementUrl(graph);
+    if (!url) return null;
+    const api = await getFigure(url);
+    if (api || !graph.origin || graph.kind === 'headphone') return api;
+    const path = [sanitizeFilename(graph.speaker), graph.origin.replace(/^Vendors-/, ''), graph.version]
+        .map(encodeURIComponent).join('/');
+    const published = name => getFigure(`/speakers/${path}/${encodeURIComponent(name)}.json`);
+    const figure = await published(graph.measurement);
+    if (figure || graph.measurement !== 'Early Reflections') return figure;
+    const spin = await getFigure(measurementUrl({ ...graph, measurement: 'CEA2034' })) || await published('CEA2034');
+    const trace = spin?.data.find(trace => trace.name === 'Early Reflections' && trace.x && trace.y);
+    if (!trace) return null;
+    return {
+        data: [{ ...trace, name: 'Total Early Reflection', yaxis: 'y' }],
+        layout: { title: { text: graph.measurement }, xaxis: spin.layout?.xaxis || {}, yaxis: spin.layout?.yaxis || {} },
+        metadata: spin.metadata,
+    };
 }
 
 function addCredit(element, metadata) {
@@ -70,12 +95,63 @@ export function purgeMeasurementPlots(container) {
     container.querySelectorAll('.js-plotly-plot').forEach(plot => window.Plotly?.purge(plot));
 }
 
+// Match spinorama-dsp's one-third-octave slope on each uninterrupted phase segment.
+function groupDelay(freq, phase) {
+    if (!Array.isArray(freq) || !Array.isArray(phase) || freq.length !== phase.length ||
+        !freq.every((f, i) => Number.isFinite(f) && f > 0 && (!i || f > freq[i - 1]))) return null;
+    const delay = Array(freq.length).fill(null);
+    const ratio = 2 ** (1 / 6);
+    for (let start = 0; start < freq.length;) {
+        if (!Number.isFinite(phase[start])) { start++; continue; }
+        let end = start;
+        while (Number.isFinite(phase[end + 1])) end++;
+        let left = start, right = start;
+        const interpolate = (i, f) => phase[i] +
+            (phase[i + 1] - phase[i]) * ((f - freq[i]) / (freq[i + 1] - freq[i]));
+        for (let i = start; end > start && i <= end; i++) {
+            const lo = Math.max(freq[start], freq[i] / ratio);
+            const hi = Math.min(freq[end], freq[i] * ratio);
+            while (freq[left + 1] < lo) left++;
+            while (freq[right + 1] < hi) right++;
+            delay[i] = -1000 * (interpolate(right, hi) - interpolate(left, lo)) / (360 * (hi - lo));
+        }
+        start = end + 1;
+    }
+    return delay.some(Number.isFinite) ? delay : null;
+}
+
+function addGroupDelay(traces, layout, options) {
+    const phase = traces.find(trace => trace.meta?.spinorama_phase)?.meta.spinorama_phase;
+    const values = phase && groupDelay(phase.freq, options.phase_remove_delay === false ? phase.measured : phase.corrected);
+    if (!values) return false;
+    const name = 'Group Delay (ms)';
+    const secondary = Boolean(layout.yaxis2);
+    const axis = secondary ? 'yaxis3' : 'yaxis2';
+    const color = options.dark ? '#ffba85' : '#9e401b';
+    layout[axis] = {
+        title: { text: name, font: { color } },
+        range: [-5, 20],
+        overlaying: 'y',
+        side: 'right',
+        anchor: 'free',
+        autoshift: true,
+        automargin: true,
+        tickfont: { color },
+        showgrid: false,
+        zeroline: false,
+    };
+    if (secondary) layout.yaxis2 = { ...layout.yaxis2, anchor: 'free', autoshift: true };
+    traces.push({ type: 'scatter', mode: 'lines', name, x: phase.freq, y: values,
+        yaxis: secondary ? 'y3' : 'y2', line: { color, dash: 'dot' } });
+    return true;
+}
+
 export async function renderMeasurementPlot(element, graphs, options) {
     try {
-        const entries = await Promise.all(graphs.map(graph => getFigure(measurementUrl(graph))));
+        const urls = graphs.map(measurementUrl);
+        if (urls.some(url => !url)) return false;
+        const entries = await Promise.all(graphs.map(loadMeasurement));
         if (entries.some(figure => !figure) || !element.isConnected) return false;
-        const plotly = await loadPlotly();
-        if (!element.isConnected) return false;
         const layout = structuredClone(entries[0].layout || {});
         delete layout.width;
         delete layout.height;
@@ -103,6 +179,7 @@ export async function renderMeasurementPlot(element, graphs, options) {
         let traces;
         if (entries.length === 1) {
             traces = structuredClone(entries[0].data.filter(visible));
+            if (options.onAxisGroupDelay && !addGroupDelay(traces, layout, { ...options, dark })) return false;
         } else {
             layout.title = { text: graphs[0].measurement };
             layout.legend = { ...layout.legend, groupclick: 'toggleitem' };
@@ -128,6 +205,8 @@ export async function renderMeasurementPlot(element, graphs, options) {
                     };
                 }));
         }
+        const plotly = await loadPlotly();
+        if (!element.isConnected) return false;
         purgeMeasurementPlots(element);
         element.replaceChildren();
         const plot = document.createElement('div');

@@ -223,7 +223,6 @@ fn render_one(
     plot: &Value,
     speaker: &str,
     version: &str,
-    _plot_dir: &Path,
 ) -> Result<image::RgbaImage, String> {
     let title = title_text(plot);
     match kind {
@@ -401,10 +400,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         let result = (|| -> Result<(), String> {
             let raw = std::fs::read_to_string(path).map_err(|e| format!("read: {e}"))?;
             let plot: Value = serde_json::from_str(&raw).map_err(|e| format!("parse: {e}"))?;
-            let plot_dir = path.parent().ok_or("plot has no parent directory")?;
-            let image = render_one(
-                &mut cx, &handle, any_handle, *kind, &plot, speaker, version, plot_dir,
-            )?;
+            let image = render_one(&mut cx, &handle, any_handle, *kind, &plot, speaker, version)?;
             let image = if is_directivity(*kind) {
                 crop_blank_bottom(&image)
             } else {

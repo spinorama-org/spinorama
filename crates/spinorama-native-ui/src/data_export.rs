@@ -19,7 +19,7 @@ pub(crate) fn log_grid(points: usize) -> Vec<f64> {
 }
 
 /// Linear interpolation in log-x; `None` outside the sampled range.
-fn sample_log(x: &[f64], y: &[f64], at: f64) -> Option<f64> {
+pub(crate) fn sample_log(x: &[f64], y: &[f64], at: f64) -> Option<f64> {
     if x.len() < 2 || x.len() != y.len() || at < x[0] || at > x[x.len() - 1] {
         return None;
     }

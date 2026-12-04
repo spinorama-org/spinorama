@@ -163,6 +163,8 @@ impl SpinoramaApp {
     }
 
     pub(super) fn reset_speaker_graph_view(&mut self) {
+        self.subplot_choice = 0;
+        self.subplot_expanded = false;
         self.view_display = PlotOverrides::default();
         self.graph_dropdown_open = false;
         self.contour_inspection = Default::default();
@@ -210,8 +212,7 @@ impl SpinoramaApp {
 
     pub(super) fn speaker_image_graphs(&self, measurement: &MeasurementRef) -> Vec<usize> {
         let images = self
-            .catalog
-            .as_ref()
+            .browse_catalog()
             .and_then(|catalog| catalog.plot_images(measurement));
         let mut order = self.ordered_speaker_graphs();
         if let Some(images) = images {
@@ -298,11 +299,29 @@ impl SpinoramaApp {
                     .flex()
                     .flex_wrap()
                     .gap_2()
+                    .child(self.speaker_compare_button(cx))
+                    .when(self.has_curve_data(), |el| {
+                        el.child(self.data_export_controls(cx))
+                    })
                     .when(!self.has_full_plot_picker(), |el| {
                         el.child(self.render_graph_dropdown(cx))
                     })
                     .when(self.selected_published_plot().is_some(), |el| {
                         el.child(Self::plot_control_action(
+                            "speaker-measurement-credit",
+                            Button::new("speaker-measurement-credit", "Measurement credit")
+                                .variant(ButtonVariant::Secondary),
+                            "Measurement credit and license",
+                            cx,
+                            |app, _, cx| {
+                                app.select_product_section(
+                                    false,
+                                    super::product_workspace::Section::Details,
+                                    cx,
+                                )
+                            },
+                        ))
+                        .child(Self::plot_control_action(
                             "open-graph-gallery",
                             Button::new("open-graph-gallery", "Graph gallery")
                                 .variant(ButtonVariant::Secondary),
@@ -383,6 +402,35 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn phone_graph_search_keeps_the_exact_measurement(cx: &mut TestAppContext) {
+        cx.set_global(ThemeState::new());
+        cx.set_global(gpui_design::DesignSystemState::new());
+        let window = cx.add_window(|_, cx| {
+            let mut app = SpinoramaApp::new_offline(cx);
+            app.page = Page::Speaker;
+            app.selected_speaker = Some("KEF R3".into());
+            app.selected_version = Some("asr".into());
+            app.current_section = PlotSection::CEA2034;
+            app
+        });
+        cx.simulate_window_resize(window.into(), size(px(390.0), px(844.0)));
+        let mut phone = VisualTestContext::from_window(window.into(), cx);
+        phone.run_until_parked();
+        click(&mut phone, "open-graph-search");
+        click(&mut phone, "graph-search-input");
+        phone.simulate_input("Group Delay");
+        phone.run_until_parked();
+        click(&mut phone, "graph-search-result-0");
+        window
+            .update(&mut phone, |app, _, _| {
+                assert!(app.graph_search.is_none());
+                assert_eq!(app.selected_version.as_deref(), Some("asr"));
+                assert_eq!(app.picture_measurement(), "Group Delay");
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
     async fn legend_placement_follows_the_view_width_and_saved_family(cx: &mut TestAppContext) {
         cx.set_global(ThemeState::new());
         cx.set_global(gpui_design::DesignSystemState::new());
@@ -400,6 +448,10 @@ mod tests {
             app.cea2034_curves =
                 crate::api::extract_cea2034_curves_original(&payload, "CEA2034").unwrap();
             app.cea_plot = Some(crate::api::parse_plot(&payload).unwrap());
+            let mut display = app.speaker_display();
+            display.legend_labels = crate::types::LegendLabels::Published;
+            display.legend_position = LegendPosition::Bottom;
+            app.set_view_display(display);
             app
         });
         cx.simulate_window_resize(window.into(), size(px(390.0), px(844.0)));
@@ -443,7 +495,7 @@ mod tests {
         assert!(legend.bottom() <= phone_plot.top());
         assert_eq!(plot.size.width, phone_plot.size.width);
 
-        cx.simulate_window_resize(window.into(), size(px(1100.0), px(850.0)));
+        cx.simulate_window_resize(window.into(), size(px(1284.0), px(850.0)));
         cx.run_until_parked();
         let (wide_plot, legend) = bounds(&mut cx);
         assert!(legend.right() <= wide_plot.left());
@@ -460,11 +512,7 @@ mod tests {
             });
             cx.run_until_parked();
             click(&mut cx, "opt-legend-trigger");
-            cx.simulate_keystrokes("down");
-            cx.run_until_parked();
-            cx.simulate_keystrokes("down");
-            cx.run_until_parked();
-            cx.simulate_keystrokes("enter");
+            cx.simulate_keystrokes("down down down enter");
             cx.run_until_parked();
         }
         assert!(cx.debug_bounds("cea-legend-On Axis").is_none());
@@ -783,6 +831,7 @@ mod tests {
         cx.simulate_keystrokes("down down enter");
         cx.run_until_parked();
         assert!(cx.debug_bounds("speaker-graph-picker-option-2").is_none());
+        click(&mut cx, "open-root-menu");
         click(&mut cx, "copy-speaker-link");
         window
             .update(&mut cx, |app, _, _| {
@@ -807,6 +856,7 @@ mod tests {
                 assert_eq!(app.current_section, PlotSection::CEA2034);
             })
             .unwrap();
+        click(&mut cx, "open-root-menu");
         click(&mut cx, "navigation-back");
         window
             .update(&mut cx, |app, _, _| {
@@ -838,6 +888,7 @@ mod tests {
             .iter()
             .position(|graph| graph.measurement == "On Axis")
             .unwrap();
+        click(&mut cx, "gallery-graph-0");
         click(&mut cx, "toggle-graph-pin");
         click(&mut cx, "speaker-graph-select");
         cx.simulate_keystrokes("down down enter");
@@ -853,12 +904,14 @@ mod tests {
             })
             .unwrap();
         cx.run_until_parked();
+        click(&mut cx, "settings-pins");
         click(&mut cx, "pin-Move up-On Axis");
 
         let reopened = cx.add_window(|_, cx| speaker(cx));
         cx.simulate_window_resize(reopened.into(), size(px(390.0), px(844.0)));
         cx.run_until_parked();
-        let mut cx = VisualTestContext::from_window(reopened.into(), &mut cx);
+        let mut cx = VisualTestContext::from_window(reopened.into(), &cx);
+        click(&mut cx, "gallery-graph-0");
         let axis_pin = "pinned-graph-On Axis";
         assert!(
             cx.debug_bounds(axis_pin).unwrap().origin.x

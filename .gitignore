@@ -49,6 +49,7 @@ cache.*.h5
 *.pyc
 *.log
 *.csv
+!/crates/spinorama-native-ui/assets/targets/*.csv
 *.out
 .vscode
 .cache

@@ -72,6 +72,8 @@ it('opens a paired link with two individual images and restores it on Back', asy
     expect(fetch.mock.calls.map(([url]) => url)).toEqual([
         '/v1/speaker/Alpha%20One/version/asr/measurements/On%20Axis',
         '/v1/speaker/Beta%20Two/version/asr_eq/measurements/On%20Axis',
+        '/speakers/Alpha%20One/ASR/asr/On%20Axis.json',
+        '/speakers/Beta%20Two/ASR/asr_eq/On%20Axis.json',
     ]);
 
     layout.value = 'overlay';

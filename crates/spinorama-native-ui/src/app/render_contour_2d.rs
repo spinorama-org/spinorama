@@ -200,11 +200,21 @@ impl SpinoramaApp {
             .with_label_font_size(label_sz)
             .with_title_font_size(title_sz);
 
+        let side_colorbar = interactive
+            && display.colorbar
+            && available_width >= 680.0
+            && available_width > self.content_height;
+        let colorbar_column = (label_sz * 6.0).max(60.0);
         let chart_width = if self.chart_only {
             available_width
         } else {
             (available_width
-                - contour_angle_axis_config(label_sz, title_sz, Vec::new()).total_size())
+                - contour_angle_axis_config(label_sz, title_sz, Vec::new()).total_size()
+                - if side_colorbar {
+                    colorbar_column + gap
+                } else {
+                    0.0
+                })
             .max(1.0)
         };
         let colorbar_layout = ColorbarLayout::new(
@@ -216,7 +226,7 @@ impl SpinoramaApp {
             compact.then_some(gap),
         );
         let chart_height = if compact {
-            let colorbar = if display.colorbar {
+            let colorbar = if display.colorbar && !side_colorbar {
                 gap + colorbar_layout.height()
             } else {
                 0.0
@@ -227,10 +237,11 @@ impl SpinoramaApp {
                 - frequency_axis.total_size()
                 - colorbar;
             desired_height
+                .min(chart_width / 1.6)
                 .min(available)
                 .max(frequency_panel::MIN_FIELD_HEIGHT)
         } else {
-            desired_height
+            desired_height.min(chart_width / 1.6)
         };
 
         let angle_ticks: Vec<f64> = (-180..=180)
@@ -264,9 +275,9 @@ impl SpinoramaApp {
             .range(0.0, f64::from(chart_height));
         // Heatmap coordinates run down the screen; the angle axis runs up.
         let field_angle_scale = if self.chart_only {
-            angle_scale.clone()
+            angle_scale
         } else {
-            angle_scale.clone().range(f64::from(chart_height), 0.0)
+            angle_scale.range(f64::from(chart_height), 0.0)
         };
 
         let color_scale = colormap.color_scale();
@@ -352,35 +363,49 @@ impl SpinoramaApp {
                 .child(
                     div()
                         .flex()
-                        .flex_col()
+                        .gap(px(gap))
                         .child(
                             div()
                                 .flex()
-                                .child(render_axis(
-                                    &angle_scale,
-                                    &angle_axis_config,
-                                    chart_height,
-                                    &axis_theme,
-                                ))
-                                .child(field),
-                        )
-                        .child(
-                            div()
-                                .flex()
+                                .flex_col()
                                 .child(
                                     div()
-                                        .when(!self.chart_only, |el| el.flex_none())
-                                        .w(px(angle_axis_config.total_size())),
+                                        .flex()
+                                        .child(render_axis(
+                                            &angle_scale,
+                                            &angle_axis_config,
+                                            chart_height,
+                                            &axis_theme,
+                                        ))
+                                        .child(field),
                                 )
-                                .child(render_axis(
-                                    &freq_scale,
-                                    &frequency_axis,
-                                    chart_width,
-                                    &axis_theme,
-                                )),
-                        ),
+                                .child(
+                                    div()
+                                        .flex()
+                                        .child(
+                                            div()
+                                                .when(!self.chart_only, |el| el.flex_none())
+                                                .w(px(angle_axis_config.total_size())),
+                                        )
+                                        .child(render_axis(
+                                            &freq_scale,
+                                            &frequency_axis,
+                                            chart_width,
+                                            &axis_theme,
+                                        )),
+                                ),
+                        )
+                        .when(side_colorbar, |el| {
+                            el.child(render_vertical_colorbar(
+                                colorbar_layout,
+                                colors,
+                                chart_height,
+                                colorbar_column,
+                                theme,
+                            ))
+                        }),
                 )
-                .when(display.colorbar, |el| {
+                .when(display.colorbar && !side_colorbar, |el| {
                     el.child(render_contour_colorbar(
                         colorbar_layout,
                         interactive,
@@ -390,6 +415,73 @@ impl SpinoramaApp {
                 }),
         )
     }
+}
+
+fn render_vertical_colorbar(
+    layout: ColorbarLayout,
+    colors: contour_views::ContourColors,
+    height: f32,
+    column: f32,
+    theme: &Theme,
+) -> Stateful<Div> {
+    let font = layout.font;
+    let length = layout.width.min(height);
+    let palette = colors.palette.color_scale();
+    let fractions: Vec<_> = colors.colorbar_fractions().collect();
+    let labels = if length < font * 12.0 {
+        &[3, -12, -30][..]
+    } else {
+        &[3, -3, -9, -15, -21, -27, -30][..]
+    };
+    div()
+        .id("contour-colorbar")
+        .debug_selector(|| "contour-colorbar".into())
+        .flex()
+        .flex_col()
+        .gap_1()
+        .flex_none()
+        .w(px(column))
+        .child(
+            div()
+                .flex()
+                .gap_1()
+                .child(
+                    div()
+                        .id("contour-colorbar-gradient")
+                        .debug_selector(|| "contour-colorbar-gradient".into())
+                        .w(px(layout.thickness))
+                        .h(px(length))
+                        .flex()
+                        .flex_col()
+                        .children(fractions.into_iter().rev().map(|fraction| {
+                            div().w_full().flex_1().bg(palette(fraction).to_rgba())
+                        })),
+                )
+                .child(
+                    div()
+                        .relative()
+                        .w_full()
+                        .h(px(length))
+                        .children(labels.iter().map(|value| {
+                            let fraction = (3 - value) as f32 / 33.0;
+                            let top = (length * fraction - font / 2.0)
+                                .clamp(0.0, (length - font).max(0.0));
+                            div()
+                                .absolute()
+                                .top(px(top))
+                                .text_size(px(font))
+                                .line_height(px(font))
+                                .text_color(theme.text_primary)
+                                .child(value.to_string())
+                        })),
+                ),
+        )
+        .child(
+            div()
+                .text_size(px(font))
+                .text_color(theme.text_secondary)
+                .child("dB (SPL)"),
+        )
 }
 
 #[derive(Clone, Copy)]
