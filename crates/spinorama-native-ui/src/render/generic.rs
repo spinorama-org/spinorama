@@ -319,9 +319,30 @@ pub(crate) fn render_frequency_chart(
     options: &GraphDisplayOptions,
     cursor: Option<FrequencyCursor>,
 ) -> Div {
+    frequency_chart_with_overlay(
+        plot,
+        def,
+        hidden,
+        (chart_width, chart_height),
+        ui_theme,
+        options,
+        (cursor, None),
+    )
+}
+
+pub(crate) fn frequency_chart_with_overlay(
+    plot: &PlotData,
+    def: &GraphDef,
+    hidden: &HashSet<String>,
+    (chart_width, chart_height): (f32, f32),
+    ui_theme: &Theme,
+    options: &GraphDisplayOptions,
+    (cursor, overlay): (Option<FrequencyCursor>, Option<gpui::AnyElement>),
+) -> Div {
     let theme = ChartTheme::from_theme(ui_theme);
     let scale = (chart_width / 800.0).clamp(0.7, 1.2);
     let interactive = cursor.is_some();
+    let compact_axes = interactive || chart_width < 420.;
     let text_scale = options.text_size.scale();
     let (label_size, title_size) = if interactive {
         (11.0 * text_scale, 12.0 * text_scale)
@@ -345,7 +366,7 @@ pub(crate) fn render_frequency_chart(
     let y_step = frequency_y_step(y_domain.1 - y_domain.0, def.y_step);
     let fmt = formatter_for(y_domain);
     let vertical_axis = |axis: AxisConfig, domain: (f64, f64), step: f64| {
-        let step = if interactive {
+        let step = if compact_axes {
             // Keep the original tick interval as a base so labels align with the grid.
             let label_spacing = f64::from(label_size) * 1.35;
             let min_interval =
@@ -356,7 +377,7 @@ pub(crate) fn render_frequency_chart(
         };
         axis.with_ticks_inside(true)
             .with_tick_values(ticks(domain, step))
-            .with_formatter(if interactive {
+            .with_formatter(if compact_axes {
                 level_formatter(step)
             } else {
                 fmt
@@ -366,13 +387,13 @@ pub(crate) fn render_frequency_chart(
             .with_tick_size(tick_size)
             .with_title_padding(super::AXIS_TITLE_PADDING)
     };
-    let compact_spl = interactive && chart_width < 420.0 && y_title == "SPL (dB)";
+    let compact_spl = compact_axes && chart_width < 420.0 && y_title == "SPL (dB)";
     let left_axis = vertical_axis(AxisConfig::left(), y_domain, y_step)
         .with_title(if compact_spl { "" } else { y_title });
     let right_axis = has_secondary.then(|| {
         let title = match secondary_title {
             title @ ("DI (dB)" | "Phase (deg)") => title,
-            title if interactive => title,
+            title if compact_axes => title,
             _ => "Secondary",
         };
         let step = match title {
@@ -388,12 +409,12 @@ pub(crate) fn render_frequency_chart(
         }
     });
     // Curves, annotations, grid, and the cursor share the width between the axes.
-    let left_axis_width = if interactive {
+    let left_axis_width = if compact_axes {
         compact_axis_width(&left_axis)
     } else {
         left_axis.total_size()
     };
-    let right_axis_width = if interactive || phase_axis {
+    let right_axis_width = if compact_axes || phase_axis {
         right_axis
             .as_ref()
             .map_or(super::SINGLE_AXIS_PADDING, compact_axis_width)
@@ -824,6 +845,7 @@ pub(crate) fn render_frequency_chart(
             }));
     let chart_area = chart_area
         .child(annotation_layer)
+        .children(overlay)
         .when_some(cursor, |el, cursor| {
             let x = cursor
                 .frequency
@@ -849,13 +871,13 @@ pub(crate) fn render_frequency_chart(
     } else {
         ticks(x_domain, nice_step(x_domain.1 - x_domain.0))
     };
-    if interactive {
+    if compact_axes {
         bottom_ticks.retain(|f| (x_domain.0..=x_domain.1).contains(f));
     }
     if bottom_ticks.is_empty() {
         bottom_ticks = ticks(x_domain, nice_step(x_domain.1 - x_domain.0));
     }
-    if interactive {
+    if compact_axes {
         let mut previous = f32::NEG_INFINITY;
         bottom_ticks.retain(|&frequency| {
             let at = x_to_px(frequency);
@@ -870,7 +892,7 @@ pub(crate) fn render_frequency_chart(
     let mut top = div()
         .flex()
         .items_start()
-        .child(if interactive {
+        .child(if compact_axes {
             render_compact_axis(
                 &y_scale_axis,
                 &left_axis,
@@ -886,7 +908,7 @@ pub(crate) fn render_frequency_chart(
         let y2_scale = LinearScale::new()
             .domain(y2_domain.0, y2_domain.1)
             .range(f64::from(chart_height), 0.0);
-        top = top.child(if interactive || phase_axis {
+        top = top.child(if compact_axes || phase_axis {
             render_compact_axis(&y2_scale, &axis, chart_height, right_axis_width, &theme)
         } else {
             render_axis(&y2_scale, &axis, chart_height, &theme)

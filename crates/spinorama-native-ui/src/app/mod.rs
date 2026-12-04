@@ -79,6 +79,7 @@ mod contour_views;
 mod coverage;
 mod data_export;
 mod directivity_controls;
+mod drag_surface;
 mod equalizer;
 mod frequency_interaction;
 mod frequency_panel;

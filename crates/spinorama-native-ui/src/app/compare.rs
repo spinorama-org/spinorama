@@ -482,7 +482,11 @@ impl SpinoramaApp {
     pub(super) fn speaker_compare_button(&self, cx: &mut Context<Self>) -> Button {
         Button::new(
             "compare-current-speaker",
-            self.tr(crate::strings::Text::CompareThisMeasurement),
+            self.tr(if super::use_phone_display(self.content_width) {
+                crate::strings::Text::Compare
+            } else {
+                crate::strings::Text::CompareThisMeasurement
+            }),
         )
         .on_click_event(cx.listener(|app, _, _, cx| app.compare_current_speaker(cx)))
     }
@@ -551,6 +555,7 @@ impl SpinoramaApp {
         if self.page == Page::Similar {
             self.similar.seed_reference(&catalog);
         }
+        self.catalog_source_count = Some(catalog.names().count());
         self.catalog = Some(catalog);
         self.browse.invalidate_rows();
         self.catalog_load = LoadState::Loaded;

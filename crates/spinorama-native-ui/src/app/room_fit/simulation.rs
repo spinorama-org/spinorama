@@ -1,7 +1,9 @@
 use super::*;
+use crate::app::drag_surface::{Phase, interactive};
 use crate::app::response_preview::trace;
 use crate::room_fit::bass::{BassResponse, GRID, Scene, frequencies};
 use crate::types::GenericTrace;
+use gpui::{Bounds, Pixels, Point};
 use gpui::{PathBuilder, Task, canvas, point, rgb};
 use gpui_ui_kit::Slider;
 use std::rc::Rc;
@@ -10,6 +12,8 @@ pub(super) struct BassUi {
     source: [f64; 3],
     seat: [f64; 3],
     frequency: f64,
+    show_response: bool,
+    dragging: Option<(Marker, Option<u64>, Point<Pixels>)>,
     dual: bool,
     preview: Option<(Scene, Rc<BassResponse>)>,
     #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
@@ -27,6 +31,8 @@ impl Default for BassUi {
             source: [0.2, 0.12, 0.1],
             seat: [0.5, 0.62, 0.45],
             frequency: 50.,
+            show_response: false,
+            dragging: None,
             dual: false,
             preview: None,
             #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
@@ -51,34 +57,73 @@ fn color(db: f64) -> gpui::Rgba {
     rgb((r << 16) | (g << 8) | b)
 }
 
-fn room_view(scene: Scene, result: Rc<BassResponse>, edge: gpui::Rgba) -> Stateful<Div> {
-    div()
+#[derive(Clone, Copy)]
+enum Marker {
+    Sub,
+    Mirror,
+    Listener,
+}
+
+#[derive(Clone, Copy)]
+struct Projection {
+    origin: Point<Pixels>,
+    scale: f64,
+}
+
+impl Projection {
+    fn new(bounds: Bounds<Pixels>, [x, y, z]: [f64; 3]) -> Self {
+        let w = f32::from(bounds.size.width) as f64;
+        let h = f32::from(bounds.size.height) as f64;
+        let extent_x = x + 0.62 * y;
+        let extent_y = z + 0.4 * y;
+        let scale = ((w - 20.) / extent_x)
+            .min((h - 16.) / extent_y)
+            .max(f64::EPSILON);
+        Self {
+            origin: point(
+                bounds.left() + px(((w - extent_x * scale) * 0.5) as f32),
+                bounds.top() + px(((h + extent_y * scale) * 0.5) as f32),
+            ),
+            scale,
+        }
+    }
+
+    fn screen(self, [x, y, z]: [f64; 3]) -> Point<Pixels> {
+        point(
+            self.origin.x + px((self.scale * (x + 0.62 * y)) as f32),
+            self.origin.y - px((self.scale * (z + 0.4 * y)) as f32),
+        )
+    }
+
+    fn floor(self, point: Point<Pixels>, z: f64) -> [f64; 2] {
+        let y = (f32::from(self.origin.y - point.y) as f64 / self.scale - z) / 0.4;
+        [
+            f32::from(point.x - self.origin.x) as f64 / self.scale - 0.62 * y,
+            y,
+        ]
+    }
+}
+
+fn room_view(
+    scene: Scene,
+    result: Rc<BassResponse>,
+    edge: gpui::Rgba,
+    cx: &Context<SpinoramaApp>,
+) -> Stateful<Div> {
+    let map = div()
         .id("bass-room-view")
         .debug_selector(|| "bass-room-view".into())
+        .relative()
         .w_full()
-        .max_w(px(820.))
         .h(px(240.))
         .flex_none()
         .child(
             canvas(
                 |_, _, _| (),
                 move |bounds, _, window, _| {
-                    let w = f32::from(bounds.size.width) as f64;
-                    let h = f32::from(bounds.size.height) as f64;
                     let [x, y, z] = scene.dims;
-                    let extent_x = x + 0.62 * y;
-                    let extent_y = z + 0.4 * y;
-                    let scale = ((w - 20.) / extent_x).min((h - 16.) / extent_y).max(0.);
-                    let project = |p: [f64; 3]| {
-                        point(
-                            bounds.origin.x
-                                + px(((w - extent_x * scale) / 2. + scale * (p[0] + 0.62 * p[1]))
-                                    as f32),
-                            bounds.origin.y
-                                + px(((h + extent_y * scale) / 2. - scale * (p[2] + 0.4 * p[1]))
-                                    as f32),
-                        )
-                    };
+                    let projection = Projection::new(bounds, scene.dims);
+                    let project = |p| projection.screen(p);
                     let paint = |window: &mut gpui::Window,
                                  p: &[[f64; 3]],
                                  fill: bool,
@@ -160,7 +205,58 @@ fn room_view(scene: Scene, result: Rc<BassResponse>, edge: gpui::Rgba) -> Statef
                 },
             )
             .size_full(),
-        )
+        );
+    interactive(map, cx, move |app, phase, contact, area, position| {
+        let ui = &mut app.room_fit_ui.bass;
+        let projection = Projection::new(area, scene.dims);
+        match phase {
+            Phase::Start if ui.dragging.is_none() && area.contains(&position) => {
+                let hit = scene
+                    .sources()
+                    .into_iter()
+                    .zip([Marker::Sub, Marker::Mirror])
+                    .chain([(scene.seat, Marker::Listener)])
+                    .map(|(p, m)| {
+                        let offset = projection.screen(p) - position;
+                        (m, offset, f32::from(offset.x).hypot(f32::from(offset.y)))
+                    })
+                    .filter(|(_, _, distance)| *distance <= 16.)
+                    .min_by(|a, b| a.2.total_cmp(&b.2));
+                let Some((marker, offset, _)) = hit else {
+                    return false;
+                };
+                ui.dragging = Some((marker, contact, offset));
+            }
+            Phase::Move | Phase::End => {
+                let Some((marker, active, offset)) = ui.dragging else {
+                    return false;
+                };
+                if active != contact {
+                    return false;
+                }
+                if matches!(phase, Phase::End) {
+                    ui.dragging = None;
+                } else {
+                    let p = if matches!(marker, Marker::Listener) {
+                        &mut ui.seat
+                    } else {
+                        &mut ui.source
+                    };
+                    let [x, y] = projection.floor(position + offset, p[2] * scene.dims[2]);
+                    let across = x / scene.dims[0];
+                    p[0] = (if matches!(marker, Marker::Mirror) {
+                        1. - across
+                    } else {
+                        across
+                    })
+                    .clamp(0.02, 0.98);
+                    p[1] = (y / scene.dims[1]).clamp(0.02, 0.98);
+                }
+            }
+            _ => return false,
+        }
+        true
+    })
 }
 
 fn level_curve(curve: &GenericTrace, gains: &[f64]) -> (Vec<f64>, Vec<f64>, Vec<f64>) {
@@ -361,19 +457,22 @@ impl SpinoramaApp {
                 Err(error) => info = format!("{} · {error}", speaker.speaker),
             }
         }
-        div()
-            .when(plot.len() == 2, |view| {
-                view.debug_selector(|| "room-speaker-response".into())
-            })
+        let narrow = self.content_width < 780.;
+        let width = self.content_width;
+        let pane_width = if narrow { width } else { (width - 8.) / 2. };
+        let show_response = ui.show_response;
+        let measured = plot.len() == 2;
+        let map = div()
             .flex()
             .flex_col()
-            .gap_2()
-            .child(div().text_lg().child("Subwoofer placement"))
+            .gap_1()
+            .min_w_0()
+            .flex_1()
             .child(format!(
                 "Ear-height slice · {:.0} Hz · {:.2} m above floor",
                 scene.hz, scene.seat[2]
             ))
-            .child(room_view(scene, result, cx.theme().text_secondary))
+            .child(room_view(scene, result, cx.theme().text_secondary, cx))
             .child(
                 div()
                     .flex()
@@ -395,7 +494,7 @@ impl SpinoramaApp {
             .child(
                 Slider::new("bass-frequency")
                     .aria_label("Map frequency (Hz)")
-                    .width((self.content_width - 50.).clamp(120., 510.))
+                    .width(pane_width.min(510.))
                     .range(20., 200.)
                     .logarithmic(true)
                     .step(1.)
@@ -404,6 +503,41 @@ impl SpinoramaApp {
                         app.room_fit_ui.bass.frequency = *hz as f64;
                         cx.notify();
                     })),
+            );
+        let response = div()
+            .debug_selector(|| "bass-response-plot".into())
+            .min_w_0()
+            .flex_1()
+            .child("Seat response")
+            .when(!info.is_empty(), |el| el.child(info))
+            .child(self.response_preview(plot, axis, pane_width, None, cx));
+        div()
+            .when(measured, |view| {
+                view.debug_selector(|| "room-speaker-response".into())
+            })
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(div().text_lg().child("Subwoofer placement"))
+            .when(narrow, |el| {
+                el.child(div().flex().child(self.section_switcher(
+                    "bass-view",
+                    "Room simulation view",
+                    [
+                        (false, "bass-view-Map", "Map"),
+                        (true, "bass-view-Response", "Response"),
+                    ],
+                    show_response,
+                    cx,
+                    |app, response, _, _| app.room_fit_ui.bass.show_response = response,
+                )))
+            })
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .when(!narrow || !show_response, |el| el.child(map))
+                    .when(!narrow || show_response, |el| el.child(response)),
             )
             .child(controls)
             .child(
@@ -435,8 +569,6 @@ impl SpinoramaApp {
                         "{engine} · omni sources, equal drive · gain relative to one source at 1 m"
                     )),
             )
-            .when(!info.is_empty(), |el| el.child(info))
-            .child(self.response_preview(plot, axis, cx))
     }
 }
 

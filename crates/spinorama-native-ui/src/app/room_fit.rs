@@ -6,6 +6,7 @@ mod simulation;
 
 use gpui::prelude::*;
 use gpui::{Context, Div, Stateful, div, px};
+use gpui_design::DesignExt;
 use gpui_ui_kit::theme::ThemeExt;
 use gpui_ui_kit::{Button, ButtonSize, ButtonVariant, Input, SearchBar};
 
@@ -225,7 +226,7 @@ impl SpinoramaApp {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
-            .p_4()
+            .p(px(cx.design().spacing.card_padding))
             .flex()
             .flex_col()
             .gap_3()

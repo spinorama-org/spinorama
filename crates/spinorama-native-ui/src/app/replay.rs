@@ -3,7 +3,7 @@ use super::{SpinoramaApp, navigation::Page};
 use crate::{catalog::Catalog, headless, preferences::LocalState, types::PlotData};
 use gpui::{
     AppContext as _, HeadlessAppContext, InputEvent, Modifiers, MouseButton, MouseDownEvent,
-    MouseUpEvent, WindowHandle, px, size,
+    MouseUpEvent, PointerPhase, WindowHandle, px, size,
 };
 use std::{
     path::Path,
@@ -100,6 +100,97 @@ impl Journey {
                 Ok(())
             })
             .map_err(|e| e.to_string())?
+    }
+
+    fn pointer(
+        &mut self,
+        position: gpui::Point<gpui::Pixels>,
+        phase: PointerPhase,
+    ) -> Result<(), String> {
+        self.context
+            .update_window(self.window.into(), |_, window, cx| {
+                let modifiers = Modifiers::default();
+                let button = MouseButton::Left;
+                let event = if window.viewport_size().width < px(500.) {
+                    gpui::PointerEvent {
+                        phase,
+                        device: gpui::PointerDevice::Touch,
+                        pointer_id: 1,
+                        timestamp_ns: 0,
+                        position,
+                        pressure: None,
+                        buttons: vec![],
+                        modifiers,
+                    }
+                    .to_platform_input()
+                } else {
+                    match phase {
+                        PointerPhase::Down => MouseDownEvent {
+                            position,
+                            button,
+                            modifiers,
+                            click_count: 1,
+                            first_mouse: false,
+                        }
+                        .to_platform_input(),
+                        PointerPhase::Move => gpui::MouseMoveEvent {
+                            position,
+                            pressed_button: Some(button),
+                            modifiers,
+                        }
+                        .to_platform_input(),
+                        PointerPhase::Up => MouseUpEvent {
+                            position,
+                            button,
+                            modifiers,
+                            click_count: 1,
+                        }
+                        .to_platform_input(),
+                        PointerPhase::Cancel => return,
+                    }
+                };
+                window.dispatch_event(event, cx);
+            })
+            .map_err(|err| err.to_string())?;
+        self.draw()
+    }
+
+    fn drag_by(&mut self, from: gpui::Point<gpui::Pixels>, x: f32, y: f32) -> Result<(), String> {
+        let to = from + gpui::point(px(x), px(y));
+        self.pointer(from, PointerPhase::Down)?;
+        self.pointer(to, PointerPhase::Move)?;
+        self.pointer(to, PointerPhase::Up)
+    }
+
+    fn room_marker(&mut self, color: [u8; 3]) -> Result<gpui::Point<gpui::Pixels>, String> {
+        let bounds = self.bounds("bass-room-view")?;
+        let image = headless::draw_capture(&mut self.context, self.window.into())?;
+        let scale = self
+            .context
+            .update_window(self.window.into(), |_, window, _| window.scale_factor())
+            .map_err(|e| e.to_string())?;
+        let pixel = |p| (f32::from(p) * scale).max(0.) as u32;
+        // Pick the widest scanline of the filled marker, above its thin floor projection.
+        let (mut width, mut center) = (0, None);
+        for y in pixel(bounds.top())..pixel(bounds.bottom()).min(image.height()) {
+            let mut run = 0;
+            for x in pixel(bounds.left())..pixel(bounds.right()).min(image.width()) {
+                let rgb = image.get_pixel(x, y).0;
+                if rgb[..3] == color {
+                    run += 1;
+                    if run > width {
+                        width = run;
+                        center = Some(gpui::point(
+                            px((x as f32 - run as f32 / 2.) / scale),
+                            px(y as f32 / scale),
+                        ));
+                    }
+                } else {
+                    run = 0;
+                }
+            }
+        }
+        center.ok_or_else(|| format!("Room marker {color:?} is missing from the map"))
     }
 
     fn scroll_down(&mut self) -> Result<(), String> {
@@ -256,6 +347,11 @@ pub(crate) fn run(directory: &Path, scenario: &str, viewport: &str) -> Result<()
                 .as_ref()
                 .is_some_and(|catalog| catalog.default_measurement("Fixture New Monitor").is_some())
         })?;
+        ui.click("catalog-source")?;
+        ui.bounds("catalog-source-details")?;
+        ui.wait("source count and last successful refresh", |app| {
+            app.catalog_source_count == Some(1) && app.catalog_checked_at.is_some()
+        })?;
         ui.click("browse-speaker-0")?;
         return ui.wait("opened local speaker", |app| {
             app.selected_speaker.as_deref() == Some("Fixture New Monitor")
@@ -284,13 +380,33 @@ pub(crate) fn run(directory: &Path, scenario: &str, viewport: &str) -> Result<()
                 }
             })
             .map_err(|e| e.to_string())?;
+        let bypass = ui.bounds("eq-hold-bypass")?.center();
+        ui.pointer(bypass, PointerPhase::Down)?;
+        ui.bounds("eq-bypassed")?;
+        ui.pointer(bypass + gpui::point(px(0.), px(50.)), PointerPhase::Up)?;
+        if ui
+            .context
+            .debug_bounds(ui.window.into(), "eq-bypassed")
+            .map_err(|e| e.to_string())?
+            .is_some()
+        {
+            return Err("Bypass remained active after release".into());
+        }
+        let band = ui.bounds("eq-handle-0")?.center();
+        ui.drag_by(band, 22., -8.)?;
+        let moved = ui.bounds("eq-handle-0")?.center();
+        if moved.x < band.x + px(18.) {
+            return Err(format!("EQ band did not move: {band:?} to {moved:?}"));
+        }
         ui.save(directory, "speaker-eq")?;
         ui.click("eq-save-draft")?;
-        ui.wait("saved +6 dB peaking filter", |app| {
-            app.eq
-                .generated
-                .iter()
-                .any(|e| e.preset.peq.first().is_some_and(|f| f.gain == 6.))
+        ui.wait("saved dragged peaking filter", |app| {
+            app.eq.generated.iter().any(|e| {
+                e.preset
+                    .peq
+                    .first()
+                    .is_some_and(|f| f.freq > 1000. && f.gain != 6.)
+            })
         })?;
         ui.click("navigation-back")?;
         ui.wait("speaker gallery", |app| app.page == Page::GraphGallery)?;
@@ -301,9 +417,21 @@ pub(crate) fn run(directory: &Path, scenario: &str, viewport: &str) -> Result<()
         ui.click("room-fit-next")?;
         ui.bounds("bass-room-view")?;
         ui.bounds("room-speaker-response")?;
+        for color in [[0x93, 0x3a, 0xa1], [0x08, 0x75, 0x4f]] {
+            let start = ui.room_marker(color)?;
+            ui.drag_by(start, 22., -4.)?;
+            let end = ui.room_marker(color)?;
+            if end.x < start.x + px(16.) {
+                return Err(format!("Room marker stayed at {start:?}: {end:?}"));
+            }
+        }
         ui.save(directory, "room")?;
-        ui.scroll_down()?;
+        if viewport == "phone" {
+            ui.click("bass-view-Response")?;
+        }
+        ui.bounds("bass-response-plot")?;
         if viewport == "desktop" && std::env::var_os("SPINORAMA_SONIUM_PYTHON").is_some() {
+            ui.scroll_down()?;
             ui.click("run-sonium")?;
             ui.bounds("sonium-complete")?;
         }

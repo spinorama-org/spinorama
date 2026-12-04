@@ -9,6 +9,14 @@ use gpui::{Context, Div, div};
 use gpui_ui_kit::theme::ThemeExt;
 use gpui_ui_kit::{Button, ButtonVariant};
 
+#[derive(Clone, Copy, PartialEq)]
+enum GraphAction {
+    Export,
+    Credit,
+    Gallery,
+    Pin,
+}
+
 impl SpinoramaApp {
     pub(super) fn plot_defaults(&self, family: PlotFamily) -> GraphDisplayOptions {
         self.local_state
@@ -286,6 +294,22 @@ impl SpinoramaApp {
                 .aria_selected(selected)
             })
             .collect();
+        let phone = super::use_phone_display(self.content_width);
+        let mut actions = Vec::new();
+        if self.has_curve_data() {
+            actions.push((GraphAction::Export, "Export".into()));
+        }
+        if self.selected_published_plot().is_some() {
+            actions.push((GraphAction::Credit, "Measurement credit".into()));
+            actions.push((GraphAction::Gallery, "Graph gallery".into()));
+        }
+        if pin.is_some() {
+            actions.push((
+                GraphAction::Pin,
+                if pinned { "Unpin graph" } else { "Pin graph" }.into(),
+            ));
+        }
+        let mobile_pin = pin.clone();
         div()
             .flex()
             .flex_col()
@@ -300,13 +324,48 @@ impl SpinoramaApp {
                     .flex_wrap()
                     .gap_2()
                     .child(self.speaker_compare_button(cx))
-                    .when(self.has_curve_data(), |el| {
-                        el.child(self.data_export_controls(cx))
+                    .when(phone && !actions.is_empty(), |el| {
+                        el.child(
+                            self.choice_picker(
+                                "speaker-graph-actions",
+                                None,
+                                None,
+                                actions,
+                                cx,
+                                move |app, action, _, cx| match action {
+                                    GraphAction::Export => {
+                                        app.data_export_open = !app.data_export_open
+                                    }
+                                    GraphAction::Credit => app.select_product_section(
+                                        false,
+                                        super::product_workspace::Section::Details,
+                                        cx,
+                                    ),
+                                    GraphAction::Gallery => app.open_gallery(cx),
+                                    GraphAction::Pin => {
+                                        if let Some(pin) = &mobile_pin {
+                                            app.change_graph_pins(
+                                                |p| toggle_pin(&mut p.pinned_graphs, pin.clone()),
+                                                cx,
+                                            );
+                                        }
+                                    }
+                                },
+                            )
+                            .placeholder("Actions")
+                            .aria_label("Graph actions")
+                            .width(104.)
+                            .size(gpui_ui_kit::SelectSize::Sm),
+                        )
                     })
+                    .when(
+                        self.has_curve_data() && (!phone || self.data_export_open),
+                        |el| el.child(self.data_export_controls(cx)),
+                    )
                     .when(!self.has_full_plot_picker(), |el| {
                         el.child(self.render_graph_dropdown(cx))
                     })
-                    .when(self.selected_published_plot().is_some(), |el| {
+                    .when(!phone && self.selected_published_plot().is_some(), |el| {
                         el.child(Self::plot_control_action(
                             "speaker-measurement-credit",
                             Button::new("speaker-measurement-credit", "Measurement credit")
@@ -330,7 +389,7 @@ impl SpinoramaApp {
                             |app, _, cx| app.open_gallery(cx),
                         ))
                     })
-                    .when_some(pin, |el, pin| {
+                    .when_some(pin.filter(|_| !phone), |el, pin| {
                         let label = if pinned { "Unpin graph" } else { "Pin graph" };
                         el.child(Self::plot_control_action(
                             "toggle-graph-pin",
@@ -889,11 +948,15 @@ mod tests {
             .position(|graph| graph.measurement == "On Axis")
             .unwrap();
         click(&mut cx, "gallery-graph-0");
-        click(&mut cx, "toggle-graph-pin");
+        click(&mut cx, "speaker-graph-actions-trigger");
+        cx.simulate_keystrokes("up enter");
+        cx.run_until_parked();
         click(&mut cx, "speaker-graph-select");
         cx.simulate_keystrokes("down down enter");
         cx.run_until_parked();
-        click(&mut cx, "toggle-graph-pin");
+        click(&mut cx, "speaker-graph-actions-trigger");
+        cx.simulate_keystrokes("up enter");
+        cx.run_until_parked();
         window
             .update(&mut cx, |app, _, cx| {
                 assert_eq!(app.picture_measurement(), "On Axis");

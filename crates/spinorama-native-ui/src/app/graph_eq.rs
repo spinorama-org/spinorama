@@ -634,8 +634,8 @@ mod tests {
         assert!(original.bottom() < equalized.top());
         assert_eq!(original.left(), equalized.left());
         assert!(equalized.right() <= px(320.));
-        click(&mut cx, "product-origin-trigger");
-        cx.simulate_keystrokes("down enter");
+        click(&mut cx, "product-measurement-trigger");
+        cx.simulate_keystrokes("down down enter");
         cx.run_until_parked();
         assert!(cx.debug_bounds("graph-eq-CEA2034-Original").is_none());
         window

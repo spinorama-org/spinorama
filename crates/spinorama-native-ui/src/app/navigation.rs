@@ -1909,7 +1909,9 @@ impl SpinoramaApp {
                             ));
                     }
                 }
-                if (self.page == Page::Speaker && self.speaker_section.is_single_graph()) || (self.page == Page::GraphGallery && self.speaker_section == Section::Eq) {
+                if (self.page == Page::Speaker && self.speaker_section.is_single_graph())
+                    || (self.page == Page::GraphGallery && self.speaker_section == Section::Eq)
+                {
                     content = content.child(self.product_eq_actions(
                         EqKind::Speaker,
                         self.selected_speaker.clone(),
@@ -2008,18 +2010,13 @@ impl SpinoramaApp {
 
     // The shell reserves one toolbar row. Each wrapped group adds a compact row.
     const PATH_ROW: f32 = 40.0;
-    const STACK_MEASUREMENT: f32 = 590.0;
+    pub(super) const STACK_MEASUREMENT: f32 = 590.0;
     const STACK_SECTIONS: f32 = 820.0;
 
     pub(super) fn breadcrumb_height(&self) -> f32 {
         if self.uses_context_header() {
             return match self.page {
                 Page::Compare => 2.0 * Self::PATH_ROW,
-                Page::Speaker | Page::GraphGallery | Page::SpeakerInfo
-                    if self.content_width < Self::STACK_MEASUREMENT =>
-                {
-                    2.0 * Self::PATH_ROW
-                }
                 Page::Speaker | Page::GraphGallery | Page::SpeakerInfo
                     if self.content_width < Self::STACK_SECTIONS =>
                 {
@@ -2765,12 +2762,22 @@ impl SpinoramaApp {
                         )),
                     )
                 })
-                .when(count > 0, |el| {
+                .when(count > 0 || crate::api::dev_site().is_some(), |el| {
                     el.child(
                         div()
-                            .text_sm()
-                            .text_color(theme.text_secondary)
-                            .child(status.clone()),
+                            .flex()
+                            .flex_wrap()
+                            .gap_2()
+                            .items_center()
+                            .children(self.catalog_source(cx))
+                            .when(count > 0, |row| {
+                                row.child(
+                                    div()
+                                        .text_sm()
+                                        .text_color(theme.text_secondary)
+                                        .child(status.clone()),
+                                )
+                            }),
                     )
                 })
                 .children(errors.into_iter().map(|error| {
@@ -3567,15 +3574,21 @@ impl SpinoramaApp {
             .justify_center()
             .gap(px(4.0))
             .px_2();
+        let compact_product = matches!(
+            self.page,
+            Page::Speaker | Page::GraphGallery | Page::SpeakerInfo
+        ) && self.content_width < Self::STACK_MEASUREMENT;
         let mut first = row()
             .child(self.menu_button(cx))
-            .child(
-                div()
-                    .h(px(18.0))
-                    .border_l_1()
-                    .border_color(theme.border)
-                    .mx_1(),
-            )
+            .when(!compact_product, |first| {
+                first.child(
+                    div()
+                        .h(px(18.0))
+                        .border_l_1()
+                        .border_color(theme.border)
+                        .mx_1(),
+                )
+            })
             .child(Self::plot_control_action(
                 "breadcrumb-home",
                 Button::new("breadcrumb-home-button", "")
@@ -3593,14 +3606,15 @@ impl SpinoramaApp {
                     app.open_crumb(CrumbTarget::Home, window, cx);
                 },
             ))
-            .child(Self::path_separator(cx))
-            .child(
-                div()
-                    .flex_none()
-                    .text_sm()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(heading),
-            );
+            .when(!compact_product, |first| {
+                first.child(Self::path_separator(cx)).child(
+                    div()
+                        .flex_none()
+                        .text_sm()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(heading),
+                )
+            });
         match self.page {
             Page::Compare => {
                 bar = bar
@@ -3626,19 +3640,18 @@ impl SpinoramaApp {
                 );
             }
             _ => {
-                first = first.child(Self::path_separator(cx)).child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .max_w(px(300.))
-                        .child(self.speaker_picker(
-                            Picker::Product,
-                            "product-model",
-                            "Model",
-                            self.selected_speaker.as_deref(),
-                            cx,
-                        )),
-                );
+                first =
+                    first
+                        .when(!compact_product, |el| el.child(Self::path_separator(cx)))
+                        .child(div().flex_1().min_w_0().max_w(px(300.)).child(
+                            self.speaker_picker(
+                                Picker::Product,
+                                "product-model",
+                                "Model",
+                                self.selected_speaker.as_deref(),
+                                cx,
+                            ),
+                        ));
                 let narrow = self.content_width < Self::STACK_MEASUREMENT;
                 // Reserve the fixed Home trail and section buttons before dividing
                 // the remaining line between the model and its dependent selectors.
@@ -3649,13 +3662,20 @@ impl SpinoramaApp {
                 } else {
                     ((self.content_width - 465.0) * 0.62).min(400.0)
                 };
-                let measurement =
-                    self.measurement_selects(MeasurementTarget::Product, measurement_width, cx);
                 if narrow {
-                    bar = bar.child(first);
-                    first = row().child(measurement);
+                    first = first.child(self.product_measurement_picker(
+                        false,
+                        (self.content_width * 0.36).min(180.),
+                        cx,
+                    ));
                 } else {
-                    first = first.child(Self::path_separator(cx)).child(measurement);
+                    first = first
+                        .child(Self::path_separator(cx))
+                        .child(self.measurement_selects(
+                            MeasurementTarget::Product,
+                            measurement_width,
+                            cx,
+                        ));
                 }
                 let section = if self.page == Page::SpeakerInfo {
                     Section::Details

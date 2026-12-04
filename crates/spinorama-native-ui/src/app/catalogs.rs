@@ -48,6 +48,7 @@ impl SpinoramaApp {
             if let Ok(catalog) = task.await {
                 let _ = app.update(cx, |app, cx| {
                     if app.catalog.is_none() {
+                        app.catalog_source_count = Some(catalog.names().count());
                         app.catalog_preview = Some(catalog);
                         app.browse.invalidate_rows();
                         cx.notify();
@@ -80,8 +81,15 @@ impl SpinoramaApp {
         let directory = self.local_state.catalog_directory();
         let cached = (!self.catalog_cache_checked).then(|| {
             let directory = directory.clone();
-            cx.background_executor()
-                .spawn(async move { CatalogBatch::cached(directory.as_deref()) })
+            cx.background_executor().spawn(async move {
+                let checked_at = directory.as_ref().and_then(|d| {
+                    std::fs::metadata(d.join("speaker-refresh"))
+                        .ok()?
+                        .modified()
+                        .ok()
+                });
+                (CatalogBatch::cached(directory.as_deref()), checked_at)
+            })
         });
         self.catalog_cache_checked = true;
         let mut current = self.catalog_revision.clone();
@@ -89,9 +97,10 @@ impl SpinoramaApp {
         let online = self.online_requests;
         cx.spawn(async move |app: WeakEntity<Self>, cx| {
             if let Some(cached) = cached {
-                let data = cached.await;
+                let (data, checked_at) = cached.await;
                 current = data.revision.clone();
                 let _ = app.update(cx, |app, cx| {
+                    app.catalog_checked_at = checked_at;
                     app.catalog_refreshing = online;
                     app.install_catalog_batch(data, true, !online, cx);
                     if online {
@@ -108,7 +117,17 @@ impl SpinoramaApp {
             }
             let result = runtime
                 .spawn(async move {
-                    CatalogBatch::refresh(directory.as_deref(), current.as_ref()).await
+                    let result =
+                        CatalogBatch::refresh(directory.as_deref(), current.as_ref()).await;
+                    if let Some(dir) = directory
+                        && crate::api::dev_site().is_some()
+                        && result.as_ref().is_ok_and(|data| {
+                            data.as_ref().is_none_or(|batch| batch.speakers.is_ok())
+                        })
+                    {
+                        let _ = std::fs::write(dir.join("speaker-refresh"), []);
+                    }
+                    result
                 })
                 .await
                 .and_then(|result| result);
@@ -126,6 +145,13 @@ impl SpinoramaApp {
         cx: &mut Context<Self>,
     ) {
         self.catalog_refreshing = false;
+        if crate::api::dev_site().is_some()
+            && result
+                .as_ref()
+                .is_ok_and(|data| data.as_ref().is_none_or(|batch| batch.speakers.is_ok()))
+        {
+            self.catalog_checked_at = Some(std::time::SystemTime::now());
+        }
         match result {
             Ok(Some(data)) => self.install_catalog_batch(data, false, true, cx),
             Ok(None) => {
@@ -180,6 +206,91 @@ impl SpinoramaApp {
             label,
             cx,
             |app, _, cx| app.refresh_catalog(cx),
+        )
+    }
+
+    pub(super) fn catalog_source(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let site = reqwest::Url::parse(crate::api::dev_site()?).ok()?;
+        let host = site.host_str()?;
+        let label = if host == "localhost"
+            || host
+                .trim_matches(['[', ']'])
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(|ip| ip.is_loopback())
+        {
+            "Local"
+        } else {
+            host
+        };
+        let caption = match self.catalog_source_count {
+            Some(1) => format!("{label} · 1 speaker"),
+            Some(count) => format!("{label} · {count} speakers"),
+            None => label.to_owned(),
+        };
+        let open = self.catalog_source_open;
+        Some(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .child(
+                    Self::plot_control_action(
+                        "catalog-source",
+                        Button::new("catalog-source-button", caption)
+                            .size(ButtonSize::Sm)
+                            .variant(ButtonVariant::Secondary)
+                            .expanded(open),
+                        "Catalogue source",
+                        cx,
+                        |app, _, _| app.catalog_source_open = !app.catalog_source_open,
+                    )
+                    .aria_expanded(open),
+                )
+                .when(open, |el| {
+                    let state = match (
+                        self.online_requests,
+                        self.catalog_refreshing,
+                        self.catalog_freshness,
+                    ) {
+                        (false, _, _) => "Offline",
+                        (_, true, _) => "Refreshing",
+                        (
+                            _,
+                            _,
+                            CatalogFreshness::SavedAfterFailure | CatalogFreshness::Previous,
+                        ) => "Refresh failed",
+                        _ if matches!(self.catalog_load, LoadState::Error(_)) => {
+                            "Could not load catalogue"
+                        }
+                        _ if self.catalog.is_none() => "Waiting for catalogue",
+                        (_, _, CatalogFreshness::Saved) => "Cached",
+                        _ => "Online",
+                    };
+                    let checked = self
+                        .catalog_checked_at
+                        .and_then(|t| t.elapsed().ok())
+                        .map(|age| match age.as_secs() {
+                            0..60 => "just now".into(),
+                            s @ 60..3600 => format!("{} min ago", s / 60),
+                            s @ 3600..86400 => format!("{} h ago", s / 3600),
+                            s => format!("{} days ago", s / 86400),
+                        })
+                        .unwrap_or_else(|| "unknown".into());
+                    let cached = if self.catalog_freshness.is_saved() {
+                        " · saved copy"
+                    } else {
+                        ""
+                    };
+                    el.child(
+                        div()
+                            .debug_selector(|| "catalog-source-details".into())
+                            .child(format!(
+                                "{} · {state}{cached} · Last successful refresh {checked}",
+                                crate::api::api_base().unwrap_or_default()
+                            )),
+                    )
+                }),
         )
     }
 

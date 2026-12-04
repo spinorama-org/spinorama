@@ -24,6 +24,8 @@ impl SpinoramaApp {
         &self,
         traces: Vec<GenericTrace>,
         y_title: &'static str,
+        width: f32,
+        editor: Option<((f64, f64), gpui::AnyElement)>,
         cx: &Context<Self>,
     ) -> Div {
         let plot = PlotData {
@@ -32,10 +34,12 @@ impl SpinoramaApp {
                 x_axis: AxisLayout {
                     title: "Frequency (Hz)".into(),
                     log: true,
+                    range: editor.as_ref().map(|_| (10., 22_000.)),
                     ..Default::default()
                 },
                 y_axis: AxisLayout {
                     title: y_title.into(),
+                    range: editor.as_ref().map(|(range, _)| *range),
                     ..Default::default()
                 },
                 ..Default::default()
@@ -50,14 +54,17 @@ impl SpinoramaApp {
         };
         let options = crate::types::GraphDisplayOptions::default();
         let legend = super::settings_preview::preview_legend(&plot, options, &cx.theme());
-        let chart = crate::render::generic::render_generic_freq_chart(
+        let chart = crate::render::generic::frequency_chart_with_overlay(
             &plot,
             &def,
             &Default::default(),
-            self.content_width.min(1000.),
-            (self.content_height * 0.34).clamp(190., 320.),
+            (
+                width.min(1000.),
+                (self.content_height * 0.34).clamp(190., 320.),
+            ),
             &cx.theme(),
             &options,
+            (None, editor.map(|(_, layer)| layer)),
         );
         div()
             .flex()

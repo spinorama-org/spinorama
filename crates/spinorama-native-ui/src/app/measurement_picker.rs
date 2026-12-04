@@ -108,9 +108,23 @@ impl SpinoramaApp {
             .find(|version| version.selected)
             .map(|version| MeasurementChoice::Version(version.key.clone()));
         let empty = versions.is_empty();
+        let compact = !headphones && self.content_width < Self::STACK_MEASUREMENT;
         let mut choices: Vec<_> = versions
             .into_iter()
-            .map(|version| (MeasurementChoice::Version(version.key), version.title))
+            .map(|version| {
+                let title = if let Some(origin) = version.origin.as_ref().filter(|_| compact) {
+                    let source = crate::catalog::origin_label(origin, &version.key, true);
+                    let label = crate::catalog::version_label(&version.key);
+                    if source.eq_ignore_ascii_case(&label) || origin.eq_ignore_ascii_case("misc") {
+                        label
+                    } else {
+                        format!("{source} · {label}")
+                    }
+                } else {
+                    version.title
+                };
+                (MeasurementChoice::Version(version.key), title)
+            })
             .collect();
         choices.push((MeasurementChoice::Search, "Search measurements…".into()));
         self.choice_picker(
