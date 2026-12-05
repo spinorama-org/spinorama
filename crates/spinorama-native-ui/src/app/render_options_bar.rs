@@ -619,6 +619,12 @@ impl SpinoramaApp {
             OptionMenu::Frequency => "Frequency",
             _ => menu.label(),
         };
+        let short_label = match menu {
+            OptionMenu::LegendLabels => "Labels",
+            OptionMenu::ContourScaleLength => "Length",
+            OptionMenu::ContourScaleThickness => "Width",
+            _ => menu.label(),
+        };
         let current = self.option_current_index(menu);
         let mut select = Select::new(format!("opt-{}", menu.id()))
             .aria_label(label)
@@ -639,7 +645,7 @@ impl SpinoramaApp {
             .is_open(self.options_menu_open == Some(menu))
             .highlighted_index(self.menu_highlight.or(Some(current)))
             .size(SelectSize::Sm)
-            .width(96.0)
+            .width(84.0)
             .on_highlight(move |index, _, cx| {
                 let _ = highlight.update(cx, |app, _| app.menu_highlight = index);
             })
@@ -691,7 +697,7 @@ impl SpinoramaApp {
                     .flex_none()
                     .text_sm()
                     .font_weight(FontWeight::MEDIUM)
-                    .child(format!("{}:", menu.label())),
+                    .child(format!("{short_label}:")),
             )
             .child(select)
     }
@@ -735,10 +741,10 @@ impl SpinoramaApp {
     pub(super) fn display_panel_button(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let (prefix, label) = self.display_target().panel()?;
         let id = format!("{prefix}-display");
-        let mut button = Button::new(id.clone(), "Display").selected(self.display_open);
-        if self.compact_statistics_toolbar() {
-            button = button.size(ButtonSize::Sm);
-        }
+        let button = Button::new(id.clone(), "Display")
+            .size(ButtonSize::Sm)
+            .variant(ButtonVariant::Secondary)
+            .selected(self.display_open);
         Some(
             Self::plot_control_action(id, button, label, cx, |app, _, _| {
                 app.toggle_display_panel()
@@ -1169,7 +1175,7 @@ impl SpinoramaApp {
                 .when(display_panel, |el| el.flex_1().max_w(px(320.0)))
                 .when(!display_panel, |el| {
                     el.flex_none()
-                        .w(px((self.content_width * 0.25).clamp(180.0, 300.0)))
+                        .w(px((self.content_width * 0.20).clamp(160.0, 220.0)))
                 })
                 .child(self.render_graph_dropdown(cx))
         });
@@ -1286,7 +1292,10 @@ impl SpinoramaApp {
                 .child(
                     Self::plot_control(
                         "phone-display",
-                        Button::new("phone-display", "Display").selected(self.display_open),
+                        Button::new("phone-display", "Display")
+                            .size(ButtonSize::Sm)
+                            .variant(ButtonVariant::Secondary)
+                            .selected(self.display_open),
                         "Display",
                         cx,
                         Self::toggle_display_panel,

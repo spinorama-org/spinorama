@@ -208,6 +208,112 @@ impl PlotOverrides {
         }
     }
 
+    pub(crate) fn is_empty(self) -> bool {
+        self == Self::default()
+    }
+
+    pub(crate) fn union(self, other: Self) -> Self {
+        Self {
+            trend: self.trend.or(other.trend),
+            zones: self.zones.or(other.zones),
+            annotations: self.annotations.or(other.annotations),
+            grid: self.grid.or(other.grid),
+            legend: self.legend.or(other.legend),
+            legend_position: self.legend_position.or(other.legend_position),
+            legend_labels: self.legend_labels.or(other.legend_labels),
+            paired_arrangement: self.paired_arrangement.or(other.paired_arrangement),
+            colorbar: self.colorbar.or(other.colorbar),
+            contour_scale_length: self.contour_scale_length.or(other.contour_scale_length),
+            contour_scale_thickness: self
+                .contour_scale_thickness
+                .or(other.contour_scale_thickness),
+            phase: self.phase.or(other.phase),
+            phase_wrap: self.phase_wrap.or(other.phase_wrap),
+            phase_remove_delay: self.phase_remove_delay.or(other.phase_remove_delay),
+            group_delay: self.group_delay.or(other.group_delay),
+            markers: self.markers.or(other.markers),
+            smooth: self.smooth.or(other.smooth),
+            spl_range: self.spl_range.or(other.spl_range),
+            palette: self.palette.or(other.palette),
+            text_size: self.text_size.or(other.text_size),
+            line_width: self.line_width.or(other.line_width),
+            contour_palette: self.contour_palette.or(other.contour_palette),
+            contour_bands: self.contour_bands.or(other.contour_bands),
+        }
+    }
+
+    pub(crate) fn clear_matching(&mut self, changed: Self) {
+        if changed.trend.is_some() {
+            self.trend = None;
+        }
+        if changed.zones.is_some() {
+            self.zones = None;
+        }
+        if changed.annotations.is_some() {
+            self.annotations = None;
+        }
+        if changed.grid.is_some() {
+            self.grid = None;
+        }
+        if changed.legend.is_some() {
+            self.legend = None;
+        }
+        if changed.legend_position.is_some() {
+            self.legend_position = None;
+        }
+        if changed.legend_labels.is_some() {
+            self.legend_labels = None;
+        }
+        if changed.paired_arrangement.is_some() {
+            self.paired_arrangement = None;
+        }
+        if changed.colorbar.is_some() {
+            self.colorbar = None;
+        }
+        if changed.contour_scale_length.is_some() {
+            self.contour_scale_length = None;
+        }
+        if changed.contour_scale_thickness.is_some() {
+            self.contour_scale_thickness = None;
+        }
+        if changed.phase.is_some() {
+            self.phase = None;
+        }
+        if changed.phase_wrap.is_some() {
+            self.phase_wrap = None;
+        }
+        if changed.phase_remove_delay.is_some() {
+            self.phase_remove_delay = None;
+        }
+        if changed.group_delay.is_some() {
+            self.group_delay = None;
+        }
+        if changed.markers.is_some() {
+            self.markers = None;
+        }
+        if changed.smooth.is_some() {
+            self.smooth = None;
+        }
+        if changed.spl_range.is_some() {
+            self.spl_range = None;
+        }
+        if changed.palette.is_some() {
+            self.palette = None;
+        }
+        if changed.text_size.is_some() {
+            self.text_size = None;
+        }
+        if changed.line_width.is_some() {
+            self.line_width = None;
+        }
+        if changed.contour_palette.is_some() {
+            self.contour_palette = None;
+        }
+        if changed.contour_bands.is_some() {
+            self.contour_bands = None;
+        }
+    }
+
     pub(crate) fn apply(self, base: GraphDisplayOptions) -> GraphDisplayOptions {
         GraphDisplayOptions {
             trend: self.trend.unwrap_or(base.trend),

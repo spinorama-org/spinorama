@@ -881,6 +881,38 @@ impl SpinoramaApp {
             )
     }
 
+    pub(super) fn icon_control_action(
+        id: impl Into<String>,
+        button: gpui_ui_kit::IconButton,
+        label: impl Into<SharedString>,
+        cx: &mut Context<Self>,
+        activate: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) -> Stateful<Div> {
+        let id = id.into();
+        let label = label.into();
+        let activate = Rc::new(activate);
+        let accessible = activate.clone();
+        let accessible_activate = cx.listener(move |app, _: &(), window, cx| {
+            accessible(app, window, cx);
+            cx.notify();
+        });
+        let entity = cx.entity().downgrade();
+        div()
+            .id(format!("{id}-area"))
+            .debug_selector(move || id.clone())
+            .role(Role::Button)
+            .aria_label(label.clone())
+            .on_a11y_action(AccessibleAction::Click, move |_, window, cx| {
+                accessible_activate(&(), window, cx)
+            })
+            .child(button.aria_label(label).on_click(move |window, cx| {
+                let _ = entity.update(cx, |app, cx| {
+                    activate(app, window, cx);
+                    cx.notify();
+                });
+            }))
+    }
+
     pub(super) fn plot_control_action(
         id: impl Into<String>,
         button: Button,

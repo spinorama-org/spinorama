@@ -225,7 +225,7 @@ impl SpinoramaApp {
             .map_or(self.graph_options, |family| self.plot_defaults(family))
     }
 
-    fn edit_settings_display(&mut self, edit: impl FnOnce(&mut GraphDisplayOptions)) {
+    fn edit_settings_display(&mut self, edit: impl FnMut(&mut GraphDisplayOptions)) {
         self.edit_plot_defaults(self.settings.family, edit);
     }
 
@@ -851,6 +851,13 @@ impl SpinoramaApp {
                 },
             ),
         ];
+        let overridden_families: Vec<PlotFamily> = self
+            .local_state
+            .values()
+            .plot_families
+            .keys()
+            .copied()
+            .collect();
         div()
             .flex()
             .flex_col()
@@ -883,7 +890,14 @@ impl SpinoramaApp {
                     "Plot defaults for",
                     self.settings.family,
                     std::iter::once((None, "All charts".into()))
-                        .chain(PlotFamily::ALL.map(|family| (Some(family), family.label().into())))
+                        .chain(PlotFamily::ALL.map(|family| {
+                            let label = if overridden_families.contains(&family) {
+                                format!("{} (customized)", family.label())
+                            } else {
+                                family.label().into()
+                            };
+                            (Some(family), label)
+                        }))
                         .collect(),
                     cx,
                     |app, family, _cx| {
@@ -891,6 +905,44 @@ impl SpinoramaApp {
                         app.settings.notice = None;
                     },
                 ),
+            )
+            .when(
+                self.settings.family.is_none() && !overridden_families.is_empty(),
+                |el| {
+                    let names = overridden_families
+                        .iter()
+                        .map(|f| f.label())
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    el.child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_2()
+                            .text_sm()
+                            .text_color(cx.theme().text_secondary)
+                            .child(format!("Per-family overrides active for: {names}. Editing a setting below updates all charts for that option."))
+                            .child(Self::plot_control_action(
+                                "settings-clear-family-overrides",
+                                Button::new("settings-clear-family-overrides", "Clear overrides")
+                                    .size(gpui_ui_kit::ButtonSize::Sm)
+                                    .variant(ButtonVariant::Secondary),
+                                "Clear per-family overrides",
+                                cx,
+                                |app, _, _| {
+                                    app.update_plot_preferences(|preferences| {
+                                        preferences.plot_families.clear();
+                                        Ok(())
+                                    });
+                                    if app.settings.notice.is_none() {
+                                        app.settings.notice =
+                                            Some("Cleared per-family chart overrides.".into());
+                                    }
+                                },
+                            )),
+                    )
+                },
             )
             .when(self.settings.family.is_none(), |el| {
                 el.child(
@@ -909,7 +961,8 @@ impl SpinoramaApp {
                                     .into_iter()
                                     .enumerate()
                                     .map(|(index, (name, preset))| {
-                                        let selected = options == preset;
+                                        let selected =
+                                            options == preset && overridden_families.is_empty();
                                         Self::plot_control_action(
                                             format!("settings-preset-{index}"),
                                             Button::new(name, name)
@@ -918,8 +971,10 @@ impl SpinoramaApp {
                                             name,
                                             cx,
                                             move |app, _, _| {
-                                                app.edit_plot_defaults(None, |options| {
-                                                    *options = preset
+                                                app.update_plot_preferences(|preferences| {
+                                                    preferences.graph_options = Some(preset);
+                                                    preferences.plot_families.clear();
+                                                    Ok(())
                                                 });
                                             },
                                         )
@@ -1176,7 +1231,7 @@ impl SpinoramaApp {
     fn render_plot_settings(&self, cx: &mut Context<Self>) -> Div {
         let family = self.settings.family;
         let width = self.form_width(cx);
-        let beside = width >= 900.0;
+        let beside = width >= 740.0;
         let preview_width = if beside { width - 456.0 } else { width };
         let preview = family
             .or(self.settings.preview_family)
@@ -1287,12 +1342,17 @@ impl SpinoramaApp {
             .flex_col()
             .gap_2()
             .min_w_0()
+            .p_2()
+            .rounded_md()
+            .border_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().surface)
             .when(beside, |panel| panel.flex_1())
             .when(family.is_none(), |el| {
                 el.child(
                     self.form_select(
                         "settings-preview-graph",
-                        "Preview graph",
+                        "Previewing",
                         preview,
                         PlotFamily::ALL
                             .map(|family| (family, family.label().into()))
@@ -1305,7 +1365,7 @@ impl SpinoramaApp {
             .child(super::settings_preview::render(
                 preview,
                 options,
-                preview_width.min(720.0),
+                (preview_width - 18.0).clamp(160.0, 720.0),
                 cx,
             ));
         let fields = div()
@@ -1313,7 +1373,7 @@ impl SpinoramaApp {
             .flex_col()
             .gap_2()
             .when(beside, |panel| panel.w(px(440.0)).flex_none())
-            .when(preview == PlotFamily::Frequency, |el| {
+            .when(matches!(family, None | Some(PlotFamily::Frequency)), |el| {
                 el.child(controls(&phase_controls, cx))
             })
             .child(self.form_select(

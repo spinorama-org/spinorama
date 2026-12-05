@@ -1288,6 +1288,7 @@ impl SpinoramaApp {
             y_title: "Level (dB)",
             y_step: 0.0,
         };
+        let options = self.plot_defaults(crate::preferences::PlotFamily::Frequency);
         div()
             .id("eq-generated-response")
             .debug_selector(|| "eq-generated-response".into())
@@ -1298,7 +1299,7 @@ impl SpinoramaApp {
                 self.content_width,
                 260.0,
                 &cx.theme(),
-                &crate::types::GraphDisplayOptions::default(),
+                &options,
             ))
     }
 
@@ -1424,6 +1425,7 @@ impl SpinoramaApp {
             y_step: 0.0,
         };
         let theme = cx.theme();
+        let options = self.plot_defaults(crate::preferences::PlotFamily::Frequency);
         let chart = crate::render::generic::render_generic_freq_chart(
             &plot,
             &def,
@@ -1431,7 +1433,7 @@ impl SpinoramaApp {
             self.content_width,
             260.0,
             &theme,
-            &crate::types::GraphDisplayOptions::default(),
+            &options,
         );
         div()
             .id("eq-comparison-chart")

@@ -44,6 +44,189 @@ pub(crate) const GRAPHS: &[&str] = &[
     "SPL Vertical Radar",
 ];
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum GraphGroup {
+    Response,
+    Directivity,
+    ContourPolar,
+}
+
+impl GraphGroup {
+    pub(crate) const ALL: [Self; 3] = [Self::Response, Self::Directivity, Self::ContourPolar];
+
+    pub(crate) const fn label(self) -> &'static str {
+        match self {
+            Self::Response => "Response",
+            Self::Directivity => "Directivity",
+            Self::ContourPolar => "Contour & Polar",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct GraphEntry {
+    pub(crate) group: GraphGroup,
+    pub(crate) label: &'static str,
+    pub(crate) short_label: &'static str,
+    pub(crate) base: &'static str,
+    pub(crate) normalized: Option<&'static str>,
+}
+
+impl GraphEntry {
+    pub(crate) fn matches(self, graph: &str) -> bool {
+        self.base == graph || self.normalized == Some(graph)
+    }
+
+    pub(crate) fn resolve(self, normalized: bool) -> &'static str {
+        if normalized {
+            self.normalized.unwrap_or(self.base)
+        } else {
+            self.base
+        }
+    }
+}
+
+pub(crate) const GRAPH_ENTRIES: &[GraphEntry] = &[
+    GraphEntry {
+        group: GraphGroup::Response,
+        label: "CEA2034",
+        short_label: "CEA2034",
+        base: "CEA2034",
+        normalized: Some("CEA2034 Normalized"),
+    },
+    GraphEntry {
+        group: GraphGroup::Response,
+        label: "On Axis",
+        short_label: "On Axis",
+        base: "On Axis",
+        normalized: None,
+    },
+    GraphEntry {
+        group: GraphGroup::Response,
+        label: "Est. In-Room",
+        short_label: "EIR",
+        base: "Estimated In-Room Response",
+        normalized: Some("Estimated In-Room Response Normalized"),
+    },
+    GraphEntry {
+        group: GraphGroup::Response,
+        label: "Early Reflections",
+        short_label: "Early Refl.",
+        base: "Early Reflections",
+        normalized: None,
+    },
+    GraphEntry {
+        group: GraphGroup::Response,
+        label: "Horiz. Reflections",
+        short_label: "H. Refl.",
+        base: "Horizontal Reflections",
+        normalized: None,
+    },
+    GraphEntry {
+        group: GraphGroup::Response,
+        label: "Vert. Reflections",
+        short_label: "V. Refl.",
+        base: "Vertical Reflections",
+        normalized: None,
+    },
+    GraphEntry {
+        group: GraphGroup::Directivity,
+        label: "Horiz. Directivity",
+        short_label: "H. Dir.",
+        base: "Horizontal Directivity",
+        normalized: None,
+    },
+    GraphEntry {
+        group: GraphGroup::Directivity,
+        label: "Vert. Directivity",
+        short_label: "V. Dir.",
+        base: "Vertical Directivity",
+        normalized: None,
+    },
+    GraphEntry {
+        group: GraphGroup::Directivity,
+        label: "SPL Horizontal",
+        short_label: "SPL H",
+        base: "SPL Horizontal",
+        normalized: Some("SPL Horizontal Normalized"),
+    },
+    GraphEntry {
+        group: GraphGroup::Directivity,
+        label: "SPL Vertical",
+        short_label: "SPL V",
+        base: "SPL Vertical",
+        normalized: Some("SPL Vertical Normalized"),
+    },
+    GraphEntry {
+        group: GraphGroup::ContourPolar,
+        label: "Horiz. Contour",
+        short_label: "H. Contour",
+        base: "SPL Horizontal Contour",
+        normalized: Some("SPL Horizontal Contour Normalized"),
+    },
+    GraphEntry {
+        group: GraphGroup::ContourPolar,
+        label: "Vert. Contour",
+        short_label: "V. Contour",
+        base: "SPL Vertical Contour",
+        normalized: Some("SPL Vertical Contour Normalized"),
+    },
+    GraphEntry {
+        group: GraphGroup::ContourPolar,
+        label: "Horiz. Contour 3D",
+        short_label: "H. 3D",
+        base: "SPL Horizontal Contour 3D",
+        normalized: Some("SPL Horizontal Contour Normalized 3D"),
+    },
+    GraphEntry {
+        group: GraphGroup::ContourPolar,
+        label: "Vert. Contour 3D",
+        short_label: "V. 3D",
+        base: "SPL Vertical Contour 3D",
+        normalized: Some("SPL Vertical Contour Normalized 3D"),
+    },
+    GraphEntry {
+        group: GraphGroup::ContourPolar,
+        label: "Horiz. Globe",
+        short_label: "H. Globe",
+        base: "SPL Horizontal Globe",
+        normalized: Some("SPL Horizontal Globe Normalized"),
+    },
+    GraphEntry {
+        group: GraphGroup::ContourPolar,
+        label: "Vert. Globe",
+        short_label: "V. Globe",
+        base: "SPL Vertical Globe",
+        normalized: Some("SPL Vertical Globe Normalized"),
+    },
+    GraphEntry {
+        group: GraphGroup::ContourPolar,
+        label: "Horiz. Radar",
+        short_label: "H. Radar",
+        base: "SPL Horizontal Radar",
+        normalized: None,
+    },
+    GraphEntry {
+        group: GraphGroup::ContourPolar,
+        label: "Vert. Radar",
+        short_label: "V. Radar",
+        base: "SPL Vertical Radar",
+        normalized: None,
+    },
+];
+
+pub(crate) fn graph_entry(name: &str) -> Option<&'static GraphEntry> {
+    GRAPH_ENTRIES.iter().find(|entry| entry.matches(name))
+}
+
+pub(crate) fn is_normalized(name: &str) -> bool {
+    graph_entry(name).is_some_and(|entry| entry.normalized == Some(name))
+}
+
+pub(crate) fn with_normalized(name: &'static str, normalized: bool) -> &'static str {
+    graph_entry(name).map_or(name, |entry| entry.resolve(normalized))
+}
+
 pub(crate) fn comparison_graph(name: &str) -> Result<&'static str, &'static str> {
     if name.is_empty() {
         return Ok(GRAPHS[0]);

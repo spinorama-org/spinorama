@@ -34,10 +34,10 @@ use gpui_ui_kit::{Button, ButtonSize, ButtonVariant, Input, SelectOption, Spinne
 use std::cell::{RefCell, RefMut};
 use std::{collections::HashSet, rc::Rc};
 
-// Keep the graph picker usable and leave enough width for side-by-side plots.
-const COMPARE_CONTROLS_WIDTH: f32 = 264.0;
+// Keep the visible graph list & live options beside the comparison plot on desktop.
+const COMPARE_CONTROLS_WIDTH: f32 = 236.0;
 const COMPARE_PANE_GAP: f32 = 16.0;
-const MIN_SIDE_PLOT_WIDTH: f32 = 684.0;
+const MIN_SIDE_PLOT_WIDTH: f32 = 520.0;
 const COMPARE_CONTROL_ROW: f32 = 38.0;
 const COMPARE_LABEL_ROW: f32 = 20.0;
 
@@ -196,7 +196,6 @@ impl Compare {
 impl SpinoramaApp {
     fn compare_controls_beside_plot(&self) -> bool {
         !self.compare.expanded
-            && !self.compare.controls_open
             && self.compare.selections.iter().all(Option::is_some)
             && self.content_width >= COMPARE_CONTROLS_WIDTH + COMPARE_PANE_GAP + MIN_SIDE_PLOT_WIDTH
             && self.content_height >= 428.0
@@ -213,13 +212,12 @@ impl SpinoramaApp {
     pub(super) fn comparison_interactive(&self) -> bool {
         self.page == Page::Compare
             && !self.compare.saved_panel
-            && (self.compare.expanded || self.content_width > 680.0 || !self.compare.controls_open)
             && self.compare.picker.is_none()
             && matches!(self.compare.result, Some(Ok(Comparison::Curves(_))))
     }
 
     pub(super) fn comparison_display_available(&self) -> bool {
-        self.compare.expanded
+        !self.compare.saved_panel
             && (self.comparison_interactive() || self.comparison_has_paired_pictures())
     }
 
@@ -833,18 +831,16 @@ impl SpinoramaApp {
         let ranking = self.page == Page::Ranking;
         let header = if ranking {
             let state = &self.analysis.ranking;
-            div()
-                .px(px(design.spacing.card_padding))
-                .pt(px(design.spacing.card_padding))
-                .child(self.list_header(
-                    super::navigation::SpeakerList::Ranking,
-                    state.search.active_filters(),
-                    self.catalog.is_some(),
-                    state.panel,
-                    cx,
-                ))
+            self.list_header(
+                super::navigation::SpeakerList::Ranking,
+                state.search.active_filters(),
+                self.catalog.is_some(),
+                state.panel,
+                cx,
+            )
+            .into_any_element()
         } else {
-            self.render_navigation(cx)
+            self.render_navigation(cx).into_any_element()
         };
         let menu = self
             .analysis
@@ -880,6 +876,357 @@ impl SpinoramaApp {
             .children(self.render_display_panel(cx))
     }
 
+    fn set_comparison_graph(&mut self, graph: &'static str, cx: &mut Context<Self>) {
+        self.compare.picker = None;
+        if self.compare.graph != graph {
+            let prev_family = Self::graph_plot_family(self.compare.graph);
+            let next_family = Self::graph_plot_family(graph);
+            self.compare.graph = graph;
+            if prev_family != next_family {
+                self.compare.display = PlotOverrides::default();
+            }
+            self.load_comparison(cx);
+        } else {
+            cx.notify();
+        }
+    }
+
+    fn render_comparison_measurements_bar(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let theme = cx.theme();
+        let phone = super::use_phone_display(self.content_width);
+        let side_by_side = self.content_width >= 860.0;
+        let swap = Self::plot_control_action(
+            "compare-swap",
+            Button::new("compare-swap-button", "⇄ Swap")
+                .variant(ButtonVariant::Outline)
+                .size(if phone { ButtonSize::Xs } else { ButtonSize::Sm })
+                .disabled(self.compare.request().is_none()),
+            "Swap measurements A and B",
+            cx,
+            |app, _, cx| app.swap_comparison(cx),
+        );
+        div()
+            .id("compare-measurements-bar")
+            .w_full()
+            .when(phone, |el| el.p_1().gap_1())
+            .when(!phone, |el| el.p_2().gap_2())
+            .rounded_md()
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.surface)
+            .flex()
+            .when(side_by_side, |el| el.items_center())
+            .when(!side_by_side, |el| el.flex_col())
+            .child(div().flex_1().min_w_0().child(self.compare_path_row(0, cx)))
+            .when(side_by_side, |el| el.child(div().flex_none().child(swap)))
+            .child(div().flex_1().min_w_0().child(self.compare_path_row(1, cx)))
+    }
+
+    fn render_comparison_graph_list(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let theme = cx.theme();
+        let current = self.compare.graph;
+        let normalized = comparison::is_normalized(current);
+        let can_normalize = comparison::graph_entry(current)
+            .and_then(|entry| entry.normalized)
+            .is_some();
+        let mut list = div()
+            .id("compare-graph-list")
+            .debug_selector(|| "compare-graph-list".into())
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.text_secondary)
+                            .child("GRAPH"),
+                    )
+                    .when(can_normalize, |el| {
+                        el.child(Self::plot_toggle(
+                            "compare-normalized",
+                            "Normalized",
+                            normalized,
+                            cx,
+                            |app, checked, cx| {
+                                let target = comparison::with_normalized(app.compare.graph, checked);
+                                app.set_comparison_graph(target, cx);
+                            },
+                        ))
+                    }),
+            );
+        for group in comparison::GraphGroup::ALL {
+            let entries = comparison::GRAPH_ENTRIES
+                .iter()
+                .enumerate()
+                .filter(|(_, entry)| entry.group == group);
+            list = list.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.text_muted)
+                            .child(group.label()),
+                    )
+                    .children(entries.map(|(index, entry)| {
+                        let selected = entry.matches(current);
+                        let target = entry.resolve(normalized);
+                        let is_image_only = !comparison::supports_overlay(target);
+                        div()
+                            .id(("compare-graph-item", index))
+                            .debug_selector(move || format!("compare-graph-item-{index}"))
+                            .role(Role::Button)
+                            .aria_label(target)
+                            .aria_selected(selected)
+                            .tab_index(0)
+                            .w_full()
+                            .px_2()
+                            .py_1()
+                            .rounded_sm()
+                            .cursor_pointer()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_1()
+                            .text_sm()
+                            .when(selected, |el| {
+                                el.bg(theme.accent_muted)
+                                    .text_color(theme.accent)
+                                    .font_weight(FontWeight::SEMIBOLD)
+                            })
+                            .when(!selected, |el| {
+                                el.text_color(theme.text_primary)
+                                    .hover(|el| el.bg(theme.surface_hover))
+                            })
+                            .on_click(cx.listener(move |app, _, _, cx| {
+                                app.set_comparison_graph(target, cx);
+                            }))
+                            .child(div().min_w_0().truncate().child(entry.label))
+                            .when(is_image_only, |el| {
+                                el.child(
+                                    div()
+                                        .flex_none()
+                                        .text_xs()
+                                        .text_color(theme.text_muted)
+                                        .child("Img"),
+                                )
+                            })
+                    })),
+            );
+        }
+        list
+    }
+
+    fn render_comparison_graph_pills(&self, cx: &mut Context<Self>) -> Div {
+        let current = self.compare.graph;
+        let normalized = comparison::is_normalized(current);
+        let can_normalize = comparison::graph_entry(current)
+            .and_then(|entry| entry.normalized)
+            .is_some();
+        let side_by_side = self.content_width >= 860.0;
+        let phone = super::use_phone_display(self.content_width);
+        let swap = (!side_by_side).then(|| {
+            Self::plot_control_action(
+                "compare-swap",
+                Button::new("compare-swap-button", "⇄")
+                    .variant(ButtonVariant::Outline)
+                    .size(ButtonSize::Sm)
+                    .disabled(self.compare.request().is_none()),
+                "Swap measurements A and B",
+                cx,
+                |app, _, cx| app.swap_comparison(cx),
+            )
+        });
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                div()
+                    .id("compare-graph-pills")
+                    .debug_selector(|| "compare-graph-pills".into())
+                    .w_full()
+                    .overflow_x_scroll()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .children(
+                        comparison::GRAPH_ENTRIES
+                            .iter()
+                            .enumerate()
+                            .map(|(index, entry)| {
+                                let selected = entry.matches(current);
+                                let target = entry.resolve(normalized);
+                                Self::plot_control_action(
+                                    format!("compare-graph-pill-{index}"),
+                                    Button::new(
+                                        ("compare-graph-pill", index),
+                                        entry.short_label,
+                                    )
+                                    .size(ButtonSize::Xs)
+                                    .variant(if selected {
+                                        ButtonVariant::Primary
+                                    } else {
+                                        ButtonVariant::Secondary
+                                    })
+                                    .selected(selected),
+                                    target,
+                                    cx,
+                                    move |app, _, cx| app.set_comparison_graph(target, cx),
+                                )
+                                .aria_selected(selected)
+                                .flex_none()
+                            }),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_1()
+                    .when(!phone, |el| {
+                        el.child(
+                            div()
+                                .flex_1()
+                                .min_w(px(140.0))
+                                .max_w(px(240.0))
+                                .child(self.graph_select(cx)),
+                        )
+                    })
+                    .when(can_normalize, |el| {
+                        el.child(Self::plot_toggle(
+                            "compare-normalized",
+                            if phone { "Norm" } else { "Normalized" },
+                            normalized,
+                            cx,
+                            |app, checked, cx| {
+                                let target = comparison::with_normalized(app.compare.graph, checked);
+                                app.set_comparison_graph(target, cx);
+                            },
+                        ))
+                    })
+                    .children(swap)
+                    .child(self.compare_edit_button(self.compare.controls_open, cx))
+                    .child(self.compare_link_button(true, cx))
+                    .child(self.open_saved_comparisons_button(cx)),
+            )
+    }
+
+    fn render_comparison_options_panel(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let theme = cx.theme();
+        let options = self.comparison_options();
+        let phase = self.comparison_phase_controls();
+        let group_delay = phase.group_delay && options.group_delay;
+        div()
+            .id("compare-options-panel")
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .rounded(px(8.))
+            .bg(theme.muted)
+            .p_2()
+            .gap_2()
+            .children(
+                [
+                    ("compare-trend", "Trend lines", options.trend),
+                    ("compare-zones", "Recommended zones", options.zones),
+                    ("compare-annotations", "Annotations", options.annotations),
+                ]
+                .map(|(id, label, selected)| {
+                    Self::plot_toggle(id, label, selected, cx, move |app, checked, cx| {
+                        app.edit_comparison_display(cx, |options| match id {
+                            "compare-trend" => options.trend = checked,
+                            "compare-zones" => options.zones = checked,
+                            _ => options.annotations = checked,
+                        });
+                    })
+                }),
+            )
+            .when(phase.show, |el| {
+                let toggles = [
+                    (
+                        "compare-group-delay",
+                        "Group delay",
+                        options.group_delay,
+                        phase.group_delay,
+                    ),
+                    ("compare-phase", "Phase", options.phase, !group_delay),
+                    (
+                        "compare-phase-wrap",
+                        "Wrap phase",
+                        options.phase_wrap,
+                        !group_delay && options.phase && phase.wrap,
+                    ),
+                    (
+                        "compare-phase-delay",
+                        "Remove estimated delay",
+                        options.phase_remove_delay,
+                        (group_delay || options.phase) && phase.remove_delay,
+                    ),
+                ];
+                el.children(
+                    toggles
+                        .into_iter()
+                        .filter(|&(_, _, _, supported)| supported)
+                        .map(|(id, label, active, _)| {
+                            Self::plot_control_action(
+                                id,
+                                Button::new(id, label)
+                                    .size(ButtonSize::Xs)
+                                    .variant(if active {
+                                        ButtonVariant::Primary
+                                    } else {
+                                        ButtonVariant::Secondary
+                                    }),
+                                format!("{label}, {}", if active { "on" } else { "off" }),
+                                cx,
+                                move |app, _, cx| {
+                                    app.edit_comparison_display(cx, |options| match id {
+                                        "compare-group-delay" => options.group_delay = !active,
+                                        "compare-phase" => options.phase = !active,
+                                        "compare-phase-wrap" => options.phase_wrap = !active,
+                                        _ => options.phase_remove_delay = !active,
+                                    });
+                                },
+                            )
+                        }),
+                )
+            })
+            .when(comparison::supports_overlay(self.compare.graph), |el| {
+                el.child(
+                    div()
+                        .w(px(188.0))
+                        .child(self.compare_legend_select(options, cx)),
+                )
+            })
+            .when(self.compare.display != PlotOverrides::default(), |el| {
+                el.child(Self::plot_control_action(
+                    "compare-reset-display",
+                    Button::new(
+                        "compare-reset-display",
+                        self.tr(crate::strings::Text::ResetDisplay),
+                    )
+                    .size(ButtonSize::Xs),
+                    "Reset display",
+                    cx,
+                    |app, _, cx| {
+                        app.set_comparison_display(PlotOverrides::default(), cx);
+                    },
+                ))
+            })
+    }
+
     fn render_compare(&mut self, cx: &mut Context<Self>) -> Div {
         if self.compare.saved_panel {
             return div().child(self.render_saved_views(SavedKind::Comparison, cx));
@@ -900,173 +1247,98 @@ impl SpinoramaApp {
                 .render_comparison_result(cx)
                 .text_color(theme.text_secondary);
         }
-        let design = cx.design();
         let beside = self.compare_controls_beside_plot();
-        let wide = self.content_width > 680.0;
-        let request = self.compare.request();
-        let complete = request.is_some();
-        let editing = self.compare.controls_open;
-        let options = self.comparison_options();
-        let phase = self.comparison_phase_controls();
-        let group_delay = phase.group_delay && options.group_delay;
-        let result = |cx: &mut Context<Self>| {
-            div()
-                .text_color(theme.text_secondary)
-                .child(self.render_comparison_result(cx))
-        };
-        if complete && !editing {
-            let overview = self.comparison_overview(cx);
-            let chart = result(cx);
-            return if beside {
-                self.comparison_panes(overview, chart, cx)
-            } else {
-                div().flex().flex_col().gap_2().child(overview).child(chart)
-            };
-        }
-        let copy = self.compare_link_button(false, cx);
+        let complete = self.compare.request().is_some();
+        let measurements_bar = self.render_comparison_measurements_bar(cx);
+        let chart = div()
+            .text_color(theme.text_secondary)
+            .child(self.render_comparison_result(cx));
         let paste = Self::plot_control_action(
             "compare-paste-link",
             Button::new(
                 "compare-paste-link",
                 self.tr(crate::strings::Text::PasteLink),
-            ),
+            )
+            .size(ButtonSize::Sm)
+            .variant(ButtonVariant::Secondary),
             "Paste link",
             cx,
             |app, _, cx| app.paste_comparison(cx),
         );
-        let controls = div()
+        if beside {
+            let sidebar = div()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .child(self.render_comparison_graph_list(cx))
+                .child(
+                    div()
+                        .border_t_1()
+                        .border_color(theme.border)
+                        .pt_2()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme.text_secondary)
+                                .child("OPTIONS"),
+                        )
+                        .child(self.render_comparison_options_panel(cx)),
+                )
+                .child(
+                    div()
+                        .border_t_1()
+                        .border_color(theme.border)
+                        .pt_2()
+                        .flex()
+                        .flex_wrap()
+                        .gap_1()
+                        .child(self.compare_link_button(true, cx))
+                        .child(paste)
+                        .child(self.open_saved_comparisons_button(cx)),
+                )
+                .when_some(self.compare.link_error.clone(), |el, error| {
+                    el.child(div().text_sm().text_color(theme.text_secondary).child(error))
+                });
+            return div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(measurements_bar)
+                .child(div().flex_1().min_h_0().child(self.comparison_panes(
+                    sidebar, chart, cx,
+                )));
+        }
+        // Narrow / mobile / incomplete: keep A/B bar, visible graph pills, and live chart together.
+        // Toggling "Options" expands options inline WITHOUT hiding the comparison chart.
+        let phone = super::use_phone_display(self.content_width);
+        div()
             .flex()
             .flex_col()
-            .gap(px(design.spacing.section_gap))
-            .when(complete, |el| el.child(self.compare_edit_button(true, cx)))
-            .child(
-                div()
-                    .flex()
-                    .gap_2()
-                    .when(wide, |el| el.items_end())
-                    .when(!wide, |el| el.flex_col())
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .max_w(px(360.0))
-                            .child(self.graph_select(cx)),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .gap_2()
-                            .child(copy)
-                            .child(paste)
-                            .child(self.open_saved_comparisons_button(cx)),
-                    ),
-            )
-            .when_some(self.compare.link_error.clone(), |el, error| {
-                el.child(div().text_color(theme.text_secondary).child(error))
+            .gap_2()
+            .child(measurements_bar)
+            .child(self.render_comparison_graph_pills(cx))
+            .when(self.compare.controls_open || !complete, |el| {
+                el.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .when(phone, |col| {
+                            col.child(div().max_w(px(320.0)).child(self.graph_select(cx)))
+                        })
+                        .child(self.render_comparison_options_panel(cx))
+                        .child(div().flex().flex_wrap().gap_2().child(paste)),
+                )
             })
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .rounded(px(8.))
-                    .bg(theme.muted)
-                    .px_2()
-                    .py_1()
-                    .gap_2()
-                    .children(
-                        [
-                            ("compare-trend", "Trend lines", options.trend),
-                            ("compare-zones", "Recommended zones", options.zones),
-                            ("compare-annotations", "Annotations", options.annotations),
-                        ]
-                        .map(|(id, label, selected)| {
-                            Self::plot_toggle(id, label, selected, cx, move |app, checked, cx| {
-                                app.edit_comparison_display(cx, |options| match id {
-                                    "compare-trend" => options.trend = checked,
-                                    "compare-zones" => options.zones = checked,
-                                    _ => options.annotations = checked,
-                                });
-                            })
-                        }),
-                    )
-                    .when(phase.show, |el| {
-                        let toggles = [
-                            (
-                                "compare-group-delay",
-                                "Group delay",
-                                options.group_delay,
-                                phase.group_delay,
-                            ),
-                            ("compare-phase", "Phase", options.phase, !group_delay),
-                            (
-                                "compare-phase-wrap",
-                                "Wrap phase",
-                                options.phase_wrap,
-                                !group_delay && options.phase && phase.wrap,
-                            ),
-                            (
-                                "compare-phase-delay",
-                                "Remove estimated delay",
-                                options.phase_remove_delay,
-                                (group_delay || options.phase) && phase.remove_delay,
-                            ),
-                        ];
-                        el.children(
-                            toggles
-                                .into_iter()
-                                .filter(|&(_, _, _, supported)| supported)
-                                .map(|(id, label, active, _)| {
-                                    Self::plot_control_action(
-                                        id,
-                                        Button::new(id, label).variant(if active {
-                                            ButtonVariant::Primary
-                                        } else {
-                                            ButtonVariant::Secondary
-                                        }),
-                                        format!("{label}, {}", if active { "on" } else { "off" }),
-                                        cx,
-                                        move |app, _, cx| {
-                                            app.edit_comparison_display(cx, |options| match id {
-                                                "compare-group-delay" => {
-                                                    options.group_delay = !active
-                                                }
-                                                "compare-phase" => options.phase = !active,
-                                                "compare-phase-wrap" => {
-                                                    options.phase_wrap = !active
-                                                }
-                                                _ => options.phase_remove_delay = !active,
-                                            });
-                                        },
-                                    )
-                                }),
-                        )
-                    })
-                    .when(comparison::supports_overlay(self.compare.graph), |el| {
-                        el.child(
-                            div()
-                                .w(px(188.0))
-                                .child(self.compare_legend_select(options, cx)),
-                        )
-                    })
-                    .when(self.compare.display != PlotOverrides::default(), |el| {
-                        el.child(Self::plot_control_action(
-                            "compare-reset-display",
-                            Button::new(
-                                "compare-reset-display",
-                                self.tr(crate::strings::Text::ResetDisplay),
-                            ),
-                            "Reset display",
-                            cx,
-                            |app, _, cx| {
-                                app.set_comparison_display(PlotOverrides::default(), cx);
-                            },
-                        ))
-                    }),
-            );
-        controls.when(!complete, |el| el.child(result(cx)))
+            .when_some(self.compare.link_error.clone(), |el, error| {
+                el.child(div().text_sm().text_color(theme.text_secondary).child(error))
+            })
+            .child(chart)
     }
 
     fn comparison_panes(&self, controls: Div, chart: Div, cx: &mut Context<Self>) -> Div {
@@ -1098,43 +1370,6 @@ impl SpinoramaApp {
                     .overflow_y_scroll()
                     .track_scroll(&self.compare.scroll)
                     .child(chart),
-            )
-    }
-
-    fn comparison_overview(&self, cx: &mut Context<Self>) -> Div {
-        div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_1()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .max_w(px(360.0))
-                            .child(self.graph_select(cx)),
-                    )
-                    .child(Self::plot_control_action(
-                        "compare-swap",
-                        Button::new("compare-swap-button", "Swap A/B").size(ButtonSize::Sm),
-                        "Swap measurements A and B",
-                        cx,
-                        |app, _, cx| app.swap_comparison(cx),
-                    )),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap_1()
-                    .child(self.compare_edit_button(false, cx))
-                    .child(self.compare_link_button(true, cx))
-                    .child(self.open_saved_comparisons_button(cx)),
             )
     }
 
@@ -1184,20 +1419,22 @@ impl SpinoramaApp {
 
     fn compare_edit_button(&self, editing: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let label = if editing {
-            "Show comparison"
+            "Hide options"
         } else {
-            "Chart options"
+            "Options"
         };
         Self::plot_control(
             "compare-edit",
-            Button::new("compare-edit", label),
+            Button::new("compare-edit", label)
+                .size(ButtonSize::Sm)
+                .variant(ButtonVariant::Secondary)
+                .selected(editing),
             label,
             cx,
             |app| {
                 app.compare.controls_open = !app.compare.controls_open;
                 app.compare.picker = None;
                 app.compare.inspection.clear_plot_fields();
-                app.compare.scroll.set_offset(point(px(0.0), px(0.0)));
             },
         )
     }
@@ -1304,12 +1541,8 @@ impl SpinoramaApp {
                         app.compare.picker = None;
                         if similar {
                             app.set_similar_graph(graph, cx);
-                        } else if app.compare.graph != graph {
-                            app.compare.graph = graph;
-                            app.compare.display = PlotOverrides::default();
-                            app.load_comparison(cx);
                         } else {
-                            cx.notify();
+                            app.set_comparison_graph(graph, cx);
                         }
                     }
                 });
@@ -1749,7 +1982,12 @@ impl SpinoramaApp {
         let model = self.compare.selections[side]
             .as_ref()
             .map(|m| m.speaker.as_str());
-        let row_width = self.content_width.min(840.0);
+        let side_by_side = self.content_width >= 860.0;
+        let row_width = if side_by_side {
+            ((self.content_width - 110.0) * 0.5).clamp(240.0, 560.0)
+        } else {
+            (self.content_width - 24.0).clamp(220.0, 820.0)
+        };
         let swatch = comparison::side_color(self.comparison_options().palette, side).to_rgba();
         div()
             .id(("compare-measurement", side))
@@ -1759,12 +1997,13 @@ impl SpinoramaApp {
                 |measurement| comparison_label_text(side, measurement),
             ))
             .flex()
-            .w(px(row_width))
+            .w_full()
             .items_center()
             .gap_1()
             .child(
                 div()
                     .w(px(20.))
+                    .flex_none()
                     .text_center()
                     .border_l_2()
                     .border_color(swatch)
@@ -1775,14 +2014,14 @@ impl SpinoramaApp {
             )
             .child(
                 div()
-                    .w(gpui::relative(0.36))
+                    .w(gpui::relative(0.38))
                     .min_w_0()
                     .child(self.speaker_picker(Picker::Speaker(side), id, label, model, cx)),
             )
             .child(Self::path_separator(cx))
             .child(div().min_w_0().flex_1().child(self.measurement_selects(
                 MeasurementTarget::Compare(side),
-                row_width * 0.64 - 40.0,
+                (row_width * 0.60 - 32.0).max(120.0),
                 cx,
             )))
     }
@@ -2248,8 +2487,16 @@ impl SpinoramaApp {
         let values_open = self.frequency_values_open();
         let full_values = full && values_open && !showing_notes;
         let has_labels = !paired || values_open;
+        let workspace_overhead = if full {
+            0.0
+        } else if self.compare_controls_beside_plot() {
+            64.0
+        } else {
+            168.0
+        };
         let mut available = self.content_height
             - design.spacing.card_padding * 2.0
+            - workspace_overhead
             - toolbar_rows * (COMPARE_CONTROL_ROW + gap);
         if has_labels {
             available -= self.comparison_labels_height(request, gap, cx) + gap;
@@ -2433,6 +2680,9 @@ impl SpinoramaApp {
                             .whitespace_nowrap()
                     })
                     .when(!full, |el| el.flex_wrap())
+                    .when(full && plot_width >= 520.0, |el| {
+                        el.child(div().w(px(164.0)).flex_none().child(self.graph_select(cx)))
+                    })
                     .child(self.comparison_mode_control(plot_width, difference.is_some(), cx))
                     .when(has_notes, |el| {
                         el.child(Self::chart_notes_button(
@@ -3469,7 +3719,7 @@ mod tests {
         assert!(frequency.is_some_and(|frequency| (500.0..800.0).contains(&frequency)));
         click(&mut cx, "compare-edit");
         assert!(cx.debug_bounds("compare-version-0-trigger").is_some());
-        assert!(cx.debug_bounds("compare-native-overlay").is_none());
+        assert!(cx.debug_bounds("compare-native-overlay").is_some());
         click(&mut cx, "compare-edit");
         assert!(cx.debug_bounds("compare-native-overlay").is_some());
         assert_eq!(
@@ -3818,7 +4068,7 @@ mod tests {
         let controls = cx.debug_bounds("compare-controls-pane").unwrap();
         let plot = cx.debug_bounds("compare-plot-pane").unwrap();
         assert!(controls.right() < plot.left());
-        assert!(cx.debug_bounds("compare-graph-trigger").unwrap().right() < plot.left());
+        assert!(cx.debug_bounds("compare-graph-list").unwrap().right() < plot.left());
         let a = cx
             .debug_bounds("compare-paired-a")
             .expect("desktop chart A");
@@ -3851,5 +4101,65 @@ mod tests {
         );
         click(&mut cx, "breadcrumb-home");
         assert!(cx.debug_bounds("browse-search").is_some());
+    }
+
+    #[gpui::test]
+    async fn desktop_compare_shows_categorized_graphs_normalized_toggle_and_live_options(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::analytics::FIXTURE;
+        use crate::api::parse_plot;
+        use crate::catalog::Catalog;
+        use crate::comparison::Comparison;
+
+        cx.set_global(gpui_ui_kit::theme::ThemeState::new());
+        cx.set_global(gpui_design::DesignSystemState::new());
+        let raw =
+            serde_json::from_str(include_str!("../../tests/fixtures/kef-r3-asr-cea2034.json"))
+                .unwrap();
+        let fixture = parse_plot(&raw).unwrap();
+        let window = cx.add_window(|_, cx| {
+            let mut app = SpinoramaApp::new_offline(cx);
+            let catalog: Catalog = serde_json::from_str(FIXTURE).unwrap();
+            app.compare.selections = [
+                catalog.default_measurement("A Pair"),
+                catalog.default_measurement("B Single"),
+            ];
+            app.catalog = Some(catalog);
+            app.catalog_load = LoadState::Loaded;
+            app.page = Page::Compare;
+            app.compare.graph = "CEA2034";
+            app.compare.result = Some(Ok(Comparison::Curves(Box::new([
+                fixture.clone(),
+                fixture.clone(),
+            ]))));
+            app
+        });
+        cx.simulate_window_resize(window.into(), size(px(1200.0), px(900.0)));
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        cx.run_until_parked();
+
+        // Visible categorized graph list and live options sit beside the live chart.
+        let list = cx.debug_bounds("compare-graph-list").expect("graph list");
+        let plot = cx.debug_bounds("compare-plot-pane").expect("plot pane");
+        assert!(list.right() < plot.left());
+        assert!(cx.debug_bounds("compare-native-overlay").is_some());
+        assert!(cx.debug_bounds("compare-trend").is_some());
+
+        // Toggling Normalized switches CEA2034 -> CEA2034 Normalized while keeping the chart visible.
+        click(&mut cx, "compare-normalized");
+        window
+            .update(&mut cx, |app, _, _| {
+                assert_eq!(app.compare.graph, "CEA2034 Normalized");
+            })
+            .unwrap();
+
+        // Clicking a graph item directly switches graphs without a dropdown.
+        click(&mut cx, "compare-graph-item-1");
+        window
+            .update(&mut cx, |app, _, _| {
+                assert_eq!(app.compare.graph, "On Axis");
+            })
+            .unwrap();
     }
 }

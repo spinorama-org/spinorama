@@ -37,11 +37,7 @@ impl SpinoramaApp {
             } else {
                 (Section::Details, "open-speaker-info", details)
             },
-            (
-                Section::Graphs,
-                "product-graphs",
-                if headphones { "Graphs" } else { "Graph" },
-            ),
+            (Section::Graphs, "product-graphs", "Graphs"),
             (Section::Eq, "product-eq", "EQ"),
             if headphones {
                 (Section::Details, "open-speaker-info", details)
@@ -156,16 +152,16 @@ impl SpinoramaApp {
     }
 
     pub(super) fn graph_search_button(&self, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
-        Self::plot_control_action(
+        Self::icon_control_action(
             "open-graph-search",
-            Button::new("open-graph-search-button", "")
-                .custom_icon_left(
-                    super::icons::WebsiteIcon::Search
-                        .element(px(16.0))
-                        .text_color(cx.theme().text_secondary),
-                )
-                .variant(ButtonVariant::Outline)
-                .size(ButtonSize::Sm),
+            gpui_ui_kit::IconButton::with_child(
+                "open-graph-search-button",
+                super::icons::WebsiteIcon::Search
+                    .element(px(16.0))
+                    .text_color(cx.theme().text_secondary),
+            )
+            .variant(gpui_ui_kit::IconButtonVariant::Outline)
+            .size(gpui_ui_kit::IconButtonSize::Md),
             "Search graphs",
             cx,
             |app, window, cx| {

@@ -89,7 +89,11 @@ pub(super) fn product_result_row(
 }
 
 // Compact windows keep primary destinations in the footer.
+// Expanded desktops dock a collapsible left navigation rail.
 pub(super) const DESKTOP_NAV_MIN_WIDTH: f32 = 600.0;
+pub(super) const DESKTOP_RAIL_MIN_WIDTH: f32 = 1024.0;
+const DESKTOP_RAIL_OPEN_WIDTH: f32 = 200.0;
+const DESKTOP_RAIL_COLLAPSED_WIDTH: f32 = 56.0;
 const MOBILE_NAV_HEIGHT: f32 = 56.0;
 const BREADCRUMB_HEIGHT: f32 = 28.0;
 
@@ -201,11 +205,6 @@ const SPEAKER_EQ: NavigationItem = NavigationItem {
     text: crate::strings::Text::SpeakerEq,
     destination: Destination::Equalizer(EqKind::Speaker),
 };
-const HEADPHONES: NavigationItem = NavigationItem::page(
-    "explore-headphones",
-    crate::strings::Text::HeadphoneCatalog,
-    Page::HeadphoneBrowse,
-);
 const HEADPHONE_RANKING: NavigationItem = NavigationItem::page(
     "explore-headphone-ranking",
     crate::strings::Text::HeadphoneRanking,
@@ -1631,6 +1630,204 @@ impl SpinoramaApp {
             }
     }
 
+    pub(super) fn desktop_rail_width(&self) -> f32 {
+        if !self.desktop_rail_visible {
+            0.0
+        } else if self.desktop_rail_open {
+            DESKTOP_RAIL_OPEN_WIDTH
+        } else {
+            DESKTOP_RAIL_COLLAPSED_WIDTH
+        }
+    }
+
+    fn rail_navigation_item(
+        &self,
+        item: NavigationItem,
+        collapsed: bool,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let theme = cx.theme();
+        let active = self.navigation_selected(item.destination);
+        let icon = match item.destination {
+            Destination::Page(Page::Browse) => WebsiteIcon::Home,
+            Destination::Page(Page::Compare) => WebsiteIcon::Compare,
+            Destination::Page(Page::Saved) => WebsiteIcon::Saved,
+            Destination::Page(Page::Settings) => WebsiteIcon::Settings,
+            Destination::Page(Page::Help) => WebsiteIcon::Help,
+            _ => WebsiteIcon::Shapes,
+        };
+        let activate = Rc::new(cx.listener(move |app, _: &(), window, cx| {
+            app.open_destination(item.destination, window, cx);
+        }));
+        let click = activate.clone();
+        let accessible = activate.clone();
+        div()
+            .id(item.id)
+            .debug_selector(move || item.id.into())
+            .role(Role::Button)
+            .aria_label(self.tr(item.text))
+            .aria_selected(active)
+            .tab_index(0)
+            .flex()
+            .items_center()
+            .when(collapsed, |el| el.justify_center())
+            .when(!collapsed, |el| el.px_2().gap_2())
+            .h(px(38.0))
+            .text_sm()
+            .rounded_md()
+            .border_1()
+            .border_color(if active {
+                theme.accent_muted
+            } else {
+                theme.surface
+            })
+            .cursor_pointer()
+            .hover(|el| el.bg(theme.surface_hover))
+            .focus(|el| el.border_color(theme.focus_ring))
+            .when(active, |el| {
+                el.bg(theme.accent_muted)
+                    .text_color(theme.accent)
+                    .font_weight(FontWeight::SEMIBOLD)
+            })
+            .on_click(move |_, window, cx| click(&(), window, cx))
+            .on_a11y_action(AccessibleAction::Click, move |_, window, cx| {
+                accessible(&(), window, cx)
+            })
+            .on_key_down(move |event, window, cx| {
+                if matches!(event.keystroke.key.as_str(), "enter" | "space" | " ") {
+                    activate(&(), window, cx);
+                    cx.stop_propagation();
+                }
+            })
+            .child(icon.element(px(18.0)).flex_none().text_color(if active {
+                theme.accent
+            } else {
+                theme.text_secondary
+            }))
+            .when(!collapsed, |el| {
+                el.child(div().min_w_0().truncate().child(self.tr(item.text)))
+            })
+    }
+
+    fn render_desktop_rail(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let theme = cx.theme();
+        let collapsed = !self.desktop_rail_open;
+        let width = self.desktop_rail_width();
+        let toggle_icon = WebsiteIcon::Menu
+            .element(px(18.0))
+            .text_color(theme.text_primary);
+        let search_icon = WebsiteIcon::Search
+            .element(px(18.0))
+            .text_color(theme.text_secondary);
+        let shortcut = if cfg!(target_os = "macos") {
+            "⌘K"
+        } else {
+            "Ctrl+K"
+        };
+        div()
+            .id("desktop-navigation-rail")
+            .debug_selector(|| "desktop-navigation-rail".into())
+            .role(Role::Navigation)
+            .aria_label("Spinorama navigation")
+            .w(px(width))
+            .h_full()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .bg(theme.surface)
+            .border_r_1()
+            .border_color(theme.border)
+            .child(
+                div()
+                    .h(px(TOOLBAR_HEIGHT))
+                    .flex_none()
+                    .px_2()
+                    .flex()
+                    .items_center()
+                    .when(collapsed, |el| el.justify_center())
+                    .when(!collapsed, |el| el.gap_2())
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .child(Self::icon_control_action(
+                        "desktop-rail-toggle",
+                        IconButton::with_child("desktop-rail-toggle-button", toggle_icon)
+                            .variant(IconButtonVariant::Ghost)
+                            .size(IconButtonSize::Md),
+                        if collapsed {
+                            "Expand navigation"
+                        } else {
+                            "Collapse navigation"
+                        },
+                        cx,
+                        |app, _, _| {
+                            app.desktop_rail_open = !app.desktop_rail_open;
+                        },
+                    ))
+                    .when(!collapsed, |el| {
+                        el.child(
+                            div()
+                                .flex_none()
+                                .text_lg()
+                                .text_color(theme.accent)
+                                .child(StyledText::new("SPINorama").with_highlights([(
+                                    0..4,
+                                    HighlightStyle {
+                                        font_weight: Some(FontWeight::BOLD),
+                                        ..Default::default()
+                                    },
+                                )])),
+                        )
+                    }),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .p_2()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .children(
+                        ROOTS.map(|item| self.rail_navigation_item(item, collapsed, cx)),
+                    ),
+            )
+            .child(
+                div()
+                    .p_2()
+                    .border_t_1()
+                    .border_color(theme.border)
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .children(
+                        [SETTINGS, HELP]
+                            .map(|item| self.rail_navigation_item(item, collapsed, cx)),
+                    )
+                    .child(if collapsed {
+                        Self::icon_control_action(
+                            "search-app",
+                            IconButton::with_child("search-app-button", search_icon)
+                                .variant(IconButtonVariant::Ghost)
+                                .size(IconButtonSize::Md),
+                            "Search app",
+                            cx,
+                            |app, window, cx| app.toggle_command_palette(window, cx),
+                        )
+                    } else {
+                        Self::plot_control_action(
+                            "search-app",
+                            Button::new("search-app", format!("Search ({shortcut})"))
+                                .variant(ButtonVariant::Outline)
+                                .size(ButtonSize::Sm)
+                                .full_width(true),
+                            "Search app",
+                            cx,
+                            |app, window, cx| app.toggle_command_palette(window, cx),
+                        )
+                    }),
+            )
+    }
+
     pub(super) fn render_window_frame(
         &mut self,
         body: impl IntoElement,
@@ -1737,7 +1934,27 @@ impl SpinoramaApp {
                                 })),
                         );
                     }
-                    shell.content(body)
+                    let main_content = if self.desktop_rail_visible {
+                        div()
+                            .size_full()
+                            .flex()
+                            .flex_row()
+                            .overflow_hidden()
+                            .child(self.render_desktop_rail(cx))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .min_h_0()
+                                    .h_full()
+                                    .overflow_hidden()
+                                    .child(body),
+                            )
+                            .into_any_element()
+                    } else {
+                        body.into_any_element()
+                    };
+                    shell.content(main_content)
                 }
             })
             .when(self.root_menu_open && !self.palette_open, |el| {
@@ -1752,14 +1969,38 @@ impl SpinoramaApp {
         let icon = WebsiteIcon::Menu
             .element(px(18.0))
             .text_color(cx.theme().text_primary);
+        Self::icon_control_action(
+            "open-root-menu",
+            IconButton::with_child("open-root-menu-button", icon)
+                .variant(IconButtonVariant::Outline)
+                .size(IconButtonSize::Md)
+                .selected(self.root_menu_open),
+            "Menu",
+            cx,
+            |app, window, cx| {
+                dismiss_text_input(window, cx);
+                if app.list_panel_open() {
+                    app.discard_filter_drafts();
+                }
+                app.close_analysis_select();
+                app.close_comparison_picker();
+                app.root_menu_open = !app.root_menu_open;
+                if app.root_menu_open {
+                    window.focus(&Button::focus_handle_for("navigation-menu-popup", cx), cx);
+                }
+            },
+        )
+        .aria_expanded(self.root_menu_open)
+    }
+
+    fn context_actions_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         Self::plot_control_action(
             "open-root-menu",
-            Button::new("open-root-menu-button", "")
-                .custom_icon_left(icon)
+            Button::new("open-root-menu-button", "⋯")
                 .variant(ButtonVariant::Outline)
                 .size(ButtonSize::Sm)
-                .expanded(self.root_menu_open),
-            "Menu",
+                .selected(self.root_menu_open),
+            "More actions",
             cx,
             |app, window, cx| {
                 dismiss_text_input(window, cx);
@@ -1787,8 +2028,6 @@ impl SpinoramaApp {
         let theme = cx.theme();
         let catalogue = self.page == Page::Browse;
         let contextual = self.uses_context_header();
-        let leading =
-            catalogue || self.page == Page::Ranking || contextual || self.desktop_menu_visible;
         let mut content = div()
             .id("navigation-menu-options")
             .track_focus(&Button::focus_handle_for("navigation-menu-popup", cx))
@@ -1945,6 +2184,7 @@ impl SpinoramaApp {
                 app.toggle_command_palette(window, cx);
             },
         ));
+        let anchor_right = self.desktop_rail_visible && contextual;
         let width = px(self.content_width.min(260.0));
         div()
             .id("root-menu")
@@ -1962,16 +2202,9 @@ impl SpinoramaApp {
             .child(
                 div()
                     .absolute()
-                    .top(
-                        insets.top
-                            + px(if contextual {
-                                TOOLBAR_HEIGHT
-                            } else {
-                                TOOLBAR_HEIGHT + self.breadcrumb_height()
-                            }),
-                    )
-                    .when(leading, |el| el.left(insets.left + px(8.0)))
-                    .when(!leading, |el| el.right(insets.right + px(8.0)))
+                    .top(insets.top + px(TOOLBAR_HEIGHT))
+                    .when(!anchor_right, |el| el.left(insets.left + px(8.0)))
+                    .when(anchor_right, |el| el.right(insets.right + px(8.0)))
                     .w(width)
                     .occlude()
                     .child(
@@ -1999,6 +2232,7 @@ impl SpinoramaApp {
                     && !self.subplot_expanded
                     && !self.contour_values_open()
             }
+            Page::HeadphoneDetail => !self.product_chart_expanded && self.content_height >= 340.0,
             Page::Compare => !self.compare.expanded && !self.compare.saved_panel,
             Page::GraphGallery | Page::SpeakerInfo | Page::Similar => true,
             _ => false,
@@ -2015,20 +2249,37 @@ impl SpinoramaApp {
     }
 
     fn context_path_width(&self) -> f32 {
-        // Leave room for the shortcut button beside the measurement controls.
-        self.content_width
-            - if self.desktop_search_visible() {
-                72.0
-            } else {
-                0.0
+        // Leave room for trailing actions beside the measurement controls.
+        let trailing = if self.desktop_search_visible() {
+            72.0
+        } else {
+            0.0
+        } + if self.display_panel_button_visible() {
+            88.0
+        } else {
+            0.0
+        };
+        (self.content_width - trailing).max(200.0)
+    }
+
+    fn display_panel_button_visible(&self) -> bool {
+        match self.page {
+            Page::Compare => !self.compare.saved_panel && self.compare.request().is_some(),
+            Page::HeadphoneDetail => {
+                self.headphone_section == super::product_workspace::Section::Graphs
             }
+            Page::Statistics => true,
+            _ => false,
+        }
     }
 
     pub(super) fn breadcrumb_height(&self) -> f32 {
         if self.uses_context_header() {
             return match self.page {
-                Page::Compare => 2.0 * Self::PATH_ROW,
-                Page::Speaker | Page::GraphGallery | Page::SpeakerInfo
+                Page::Speaker
+                | Page::GraphGallery
+                | Page::SpeakerInfo
+                | Page::HeadphoneDetail
                     if self.context_path_width() < Self::STACK_SECTIONS =>
                 {
                     Self::PATH_ROW
@@ -2046,7 +2297,7 @@ impl SpinoramaApp {
         if super::use_phone_display(self.content_width)
             && matches!(
                 self.page,
-                Page::Speaker | Page::SpeakerInfo | Page::GraphGallery
+                Page::Speaker | Page::SpeakerInfo | Page::GraphGallery | Page::HeadphoneDetail
             )
         {
             BREADCRUMB_HEIGHT
@@ -2056,30 +2307,37 @@ impl SpinoramaApp {
     }
 
     fn command_search_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
-        let button =
-            if self.uses_mobile_palette() || cfg!(any(target_os = "ios", target_os = "android")) {
-                Button::new("command-palette-open", "")
-                    .custom_icon_left(
-                        WebsiteIcon::Search
-                            .element(px(18.0))
-                            .text_color(cx.theme().text_primary),
-                    )
-                    .size(ButtonSize::Sm)
+        if self.uses_mobile_palette() || cfg!(any(target_os = "ios", target_os = "android")) {
+            Self::icon_control_action(
+                "command-palette-open",
+                IconButton::with_child(
+                    "command-palette-open-button",
+                    WebsiteIcon::Search
+                        .element(px(18.0))
+                        .text_color(cx.theme().text_primary),
+                )
+                .variant(IconButtonVariant::Outline)
+                .size(IconButtonSize::Md),
+                "Search app",
+                cx,
+                |app, window, cx| app.toggle_command_palette(window, cx),
+            )
+        } else {
+            let shortcut = if cfg!(target_os = "macos") {
+                "⌘K"
             } else {
-                let shortcut = if cfg!(target_os = "macos") {
-                    "⌘K"
-                } else {
-                    "Ctrl+K"
-                };
-                Button::new("command-palette-open", shortcut).size(ButtonSize::Sm)
+                "Ctrl+K"
             };
-        Self::plot_control_action(
-            "command-palette-open",
-            button.variant(ButtonVariant::Outline),
-            "Search app",
-            cx,
-            |app, window, cx| app.toggle_command_palette(window, cx),
-        )
+            Self::plot_control_action(
+                "command-palette-open",
+                Button::new("command-palette-open", shortcut)
+                    .size(ButtonSize::Sm)
+                    .variant(ButtonVariant::Outline),
+                "Search app",
+                cx,
+                |app, window, cx| app.toggle_command_palette(window, cx),
+            )
+        }
     }
 
     fn open_speaker(&mut self, name: String, cx: &mut Context<Self>) {
@@ -2473,6 +2731,7 @@ impl SpinoramaApp {
                 },
             );
         let actions = div()
+            .flex_none()
             .flex()
             .items_center()
             .gap_2()
@@ -2571,6 +2830,7 @@ impl SpinoramaApp {
                 )
             })
             .child(self.command_search_button(cx));
+        let design = cx.design();
         div()
             .id("browse-header")
             .debug_selector(move || {
@@ -2587,13 +2847,28 @@ impl SpinoramaApp {
             } else {
                 "Catalogue toolbar"
             })
+            .w_full()
+            .min_w_0()
             .flex()
             .items_center()
-            .gap_1()
+            .gap_2()
             .flex_none()
-            .h(px(40.0))
-            .child(self.menu_button(cx))
-            .when(self.content_width >= 640., |el| {
+            .h(px(TOOLBAR_HEIGHT))
+            .px(px(design.spacing.card_padding))
+            .bg(theme.surface)
+            .border_b_1()
+            .border_color(theme.border)
+            .when(!self.desktop_rail_visible, |el| el.child(self.menu_button(cx)))
+            .when(ranking, |el| {
+                el.child(
+                    div()
+                        .flex_none()
+                        .text_sm()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child("Ranking"),
+                )
+            })
+            .when(!ranking && !self.desktop_rail_visible && self.content_width >= 640., |el| {
                 el.child(
                     div()
                         .flex_none()
@@ -2615,7 +2890,6 @@ impl SpinoramaApp {
 
     pub(super) fn list_menu_overlay(&self, card: Stateful<Div>, cx: &mut Context<Self>) -> Div {
         let padding = cx.design().spacing.card_padding;
-        let gap = cx.design().spacing.control_gap;
         let backdrop_app = cx.entity().downgrade();
         div()
             .absolute()
@@ -2640,7 +2914,7 @@ impl SpinoramaApp {
             .child(
                 div()
                     .absolute()
-                    .top(px(padding + 40. + gap))
+                    .top(px(TOOLBAR_HEIGHT + 4.0))
                     .right(px(padding))
                     .w(px(self.content_width.min(600.)))
                     .child(card),
@@ -2763,54 +3037,119 @@ impl SpinoramaApp {
         }
         let catalog_error = !errors.is_empty();
 
-        div().size_full().flex().flex_col().child(
-            div()
-                .relative()
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_h_0()
-                .p(px(design.spacing.card_padding))
-                .gap(px(design.spacing.control_gap))
-                // Like the website home page: one header row
-                // with search, filter and sort menus, then the
-                // speaker gallery (no banner/title block).
-                .child(self.list_header(SpeakerList::Browse, filter_count, has_controls, panel, cx))
-                .when_some(self.browse.return_measurement.clone(), |el, measurement| {
-                    let label = format!("Back to {}", measurement.speaker);
-                    el.child(
-                        div().flex().child(Self::plot_control_action(
-                            "catalog-return-to-measurement",
-                            Button::new("catalog-return-to-measurement", label.clone())
-                                .size(ButtonSize::Sm),
-                            label,
-                            cx,
-                            move |app, _, cx| {
-                                app.browse.return_measurement = None;
-                                app.show_catalog_variant(measurement.clone(), None, cx);
-                                app.select_product_section(false, Section::Details, cx);
-                            },
-                        )),
+        let show_inline_switches = !super::use_phone_display(self.content_width);
+        let product_type_bar = show_inline_switches.then(|| {
+            self.section_switcher(
+                "browse-inline-product-type",
+                "Product type",
+                [
+                    (None, "browse-all-types", "All"),
+                    (
+                        Some(ProductGallery::Speakers),
+                        "browse-speakers",
+                        self.tr(crate::strings::Text::Speakers),
+                    ),
+                    (
+                        Some(ProductGallery::Headphones),
+                        "browse-headphones",
+                        self.tr(crate::strings::Text::Headphones),
+                    ),
+                ],
+                self.browse.kind,
+                cx,
+                |app, kind, _, cx| {
+                    app.show_catalog_kind(kind, cx);
+                },
+            )
+        });
+        let layout_bar = show_inline_switches.then(|| {
+            self.section_switcher(
+                "browse-inline-layout",
+                "Catalogue layout",
+                [(true, "browse-grid", "Grid"), (false, "browse-list", "List")],
+                self.browse.grid,
+                cx,
+                |app, grid, _, _| {
+                    if app.browse.grid != grid {
+                        app.browse.grid = grid;
+                        app.browse.reset_scroll();
+                    }
+                },
+            )
+        });
+        div()
+            .size_full()
+            .relative()
+            .flex()
+            .flex_col()
+            .child(self.list_header(SpeakerList::Browse, filter_count, has_controls, panel, cx))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .p(px(design.spacing.card_padding))
+                    .gap(px(design.spacing.control_gap))
+                    .when(
+                        show_inline_switches || count > 0 || crate::api::dev_site().is_some(),
+                        |el| {
+                            el.child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap_2()
+                                    .when(show_inline_switches, |row| {
+                                        row.child(
+                                            div()
+                                                .flex()
+                                                .flex_wrap()
+                                                .items_center()
+                                                .gap_2()
+                                                .children(product_type_bar)
+                                                .children(layout_bar),
+                                        )
+                                    })
+                                    .when(count > 0 || crate::api::dev_site().is_some(), |row| {
+                                        row.child(
+                                            div()
+                                                .flex()
+                                                .flex_wrap()
+                                                .gap_2()
+                                                .items_center()
+                                                .children(self.catalog_source(cx))
+                                                .when(count > 0, |status_row| {
+                                                    status_row.child(
+                                                        div()
+                                                            .text_sm()
+                                                            .text_color(theme.text_secondary)
+                                                            .child(status.clone()),
+                                                    )
+                                                }),
+                                        )
+                                    }),
+                            )
+                        },
                     )
-                })
-                .when(count > 0 || crate::api::dev_site().is_some(), |el| {
-                    el.child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .gap_2()
-                            .items_center()
-                            .children(self.catalog_source(cx))
-                            .when(count > 0, |row| {
-                                row.child(
-                                    div()
-                                        .text_sm()
-                                        .text_color(theme.text_secondary)
-                                        .child(status.clone()),
-                                )
-                            }),
-                    )
-                })
+                    .when_some(self.browse.return_measurement.clone(), |el, measurement| {
+                        let label = format!("Back to {}", measurement.speaker);
+                        el.child(
+                            div().flex().child(Self::plot_control_action(
+                                "catalog-return-to-measurement",
+                                Button::new("catalog-return-to-measurement", label.clone())
+                                    .size(ButtonSize::Sm),
+                                label,
+                                cx,
+                                move |app, _, cx| {
+                                    app.browse.return_measurement = None;
+                                    app.show_catalog_variant(measurement.clone(), None, cx);
+                                    app.select_product_section(false, Section::Details, cx);
+                                },
+                            )),
+                        )
+                    })
                 .children(errors.into_iter().map(|error| {
                     div()
                         .text_sm()
@@ -2923,9 +3262,9 @@ impl SpinoramaApp {
                         .flex_1()
                         .min_h_0(),
                     )
-                })
-                .children(overlay_panel.map(|card| self.list_menu_overlay(card, cx))),
-        )
+                }),
+            )
+            .children(overlay_panel.map(|card| self.list_menu_overlay(card, cx)))
     }
 
     pub(super) fn compact_statistics_toolbar(&self) -> bool {
@@ -3459,7 +3798,7 @@ impl SpinoramaApp {
 
         let current = crumbs.last().expect("every path has a root");
         let compact = super::use_phone_display(self.content_width);
-        let mut bar = div()
+        let bar = div()
             .id("breadcrumbs")
             .debug_selector(|| "breadcrumbs".into())
             .role(Role::Navigation)
@@ -3529,7 +3868,6 @@ impl SpinoramaApp {
             .map(|(label, _, id)| BreadcrumbItem::new(*id, label.clone()))
             .collect();
         let app = cx.entity().downgrade();
-        bar = bar.child(picker.placeholder("").width(36.0));
         bar.child(
             div()
                 .id("breadcrumb-trail")
@@ -3590,6 +3928,7 @@ impl SpinoramaApp {
         let heading = match self.page {
             Page::Compare => "Compare",
             Page::Similar => "Similar",
+            Page::HeadphoneDetail => "Headphones",
             _ => "Speaker",
         };
         let row = || div().w_full().flex().items_center().gap_1().min_w_0();
@@ -3606,13 +3945,36 @@ impl SpinoramaApp {
             .gap(px(4.0))
             .px_2();
         let path_width = self.context_path_width();
-        let compact_product = matches!(
+        let is_product = matches!(
             self.page,
-            Page::Speaker | Page::GraphGallery | Page::SpeakerInfo
-        ) && path_width < Self::STACK_MEASUREMENT;
+            Page::Speaker | Page::GraphGallery | Page::SpeakerInfo | Page::HeadphoneDetail
+        );
+        let compact_product = is_product && path_width < Self::STACK_MEASUREMENT;
+        let trailing_context_menu = self.desktop_rail_visible
+            && matches!(
+                self.page,
+                Page::Speaker | Page::GraphGallery | Page::SpeakerInfo | Page::Similar
+            );
         let mut first = row()
-            .child(self.menu_button(cx))
-            .when(!compact_product, |first| {
+            .when(!self.desktop_rail_visible, |first| {
+                first.child(self.menu_button(cx))
+            })
+            .when_some(
+                self.back_destination()
+                    .filter(|(_, target)| self.page != Page::Compare || *target != Page::Browse),
+                |first, (label, _)| {
+                    first.child(Self::plot_control_action(
+                        "navigation-back",
+                        Button::new("navigation-back", "←")
+                            .variant(ButtonVariant::Ghost)
+                            .size(ButtonSize::Sm),
+                        format!("Back to {label}"),
+                        cx,
+                        Self::navigate_back,
+                    ))
+                },
+            )
+            .when(!compact_product && !self.desktop_rail_visible, |first| {
                 first.child(
                     div()
                         .h(px(18.0))
@@ -3621,16 +3983,16 @@ impl SpinoramaApp {
                         .mx_1(),
                 )
             })
-            .child(Self::plot_control_action(
+            .child(Self::icon_control_action(
                 "breadcrumb-home",
-                Button::new("breadcrumb-home-button", "")
-                    .custom_icon_left(
-                        WebsiteIcon::Home
-                            .element(px(17.))
-                            .text_color(theme.text_secondary),
-                    )
-                    .variant(ButtonVariant::Ghost)
-                    .size(ButtonSize::Sm),
+                IconButton::with_child(
+                    "breadcrumb-home-button",
+                    WebsiteIcon::Home
+                        .element(px(17.))
+                        .text_color(theme.text_secondary),
+                )
+                .variant(IconButtonVariant::Ghost)
+                .size(IconButtonSize::Md),
                 "Home",
                 cx,
                 |app, window, cx| {
@@ -3647,12 +4009,29 @@ impl SpinoramaApp {
                         .child(heading),
                 )
             });
+        let mut display_button = self
+            .display_panel_button_visible()
+            .then(|| self.display_panel_button(cx))
+            .flatten();
+        let mut help_button = (self.page == Page::HeadphoneDetail && self.has_context_help()).then(
+            || {
+                Self::plot_control_action(
+                    "context-help",
+                    Button::new("context-help", "?")
+                        .size(ButtonSize::Sm)
+                        .variant(ButtonVariant::Secondary),
+                    "Help for this screen",
+                    cx,
+                    |app, window, cx| {
+                        dismiss_text_input(window, cx);
+                        app.open_context_help(cx);
+                    },
+                )
+            },
+        );
         match self.page {
             Page::Compare => {
-                bar = bar
-                    .child(first)
-                    .child(self.compare_path_row(0, cx))
-                    .child(self.compare_path_row(1, cx));
+                bar = bar.child(first);
             }
             Page::Similar => {
                 bar = bar.child(
@@ -3671,11 +4050,68 @@ impl SpinoramaApp {
                     ),
                 );
             }
+            Page::HeadphoneDetail => {
+                let name = self
+                    .headphones
+                    .selected_name()
+                    .unwrap_or_else(|| "Headphone".into());
+                first = first
+                    .when(!compact_product, |el| el.child(Self::path_separator(cx)))
+                    .child(
+                        div()
+                            .id("breadcrumb-product")
+                            .debug_selector(|| "breadcrumb-product".into())
+                            .role(Role::Heading)
+                            .aria_level(1)
+                            .aria_label(name.clone())
+                            .flex_1()
+                            .min_w_0()
+                            .max_w(px(280.0))
+                            .truncate()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(name),
+                    )
+                    .child(Self::path_separator(cx))
+                    .child(self.product_measurement_picker(
+                        true,
+                        if compact_product {
+                            (path_width * 0.34).min(140.0)
+                        } else {
+                            160.0
+                        },
+                        cx,
+                    ));
+                let sections = self.product_sections(true, self.headphone_section, None, cx);
+                if path_width < Self::STACK_SECTIONS {
+                    let row2 = row()
+                        .justify_between()
+                        .child(
+                            div()
+                                .id("headphone-sections-scroll")
+                                .min_w_0()
+                                .overflow_x_scroll()
+                                .child(sections),
+                        )
+                        .child(
+                            div()
+                                .flex_none()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .children(display_button.take())
+                                .children(help_button.take()),
+                        );
+                    bar = bar.child(first).child(row2);
+                } else {
+                    bar = bar.child(first.child(Self::path_separator(cx)).child(sections));
+                }
+            }
             _ => {
                 first =
                     first
                         .when(!compact_product, |el| el.child(Self::path_separator(cx)))
-                        .child(div().flex_1().min_w_0().max_w(px(300.)).child(
+                        .child(div().flex_1().min_w_0().max_w(px(280.)).child(
                             self.speaker_picker(
                                 Picker::Product,
                                 "product-model",
@@ -3685,19 +4121,17 @@ impl SpinoramaApp {
                             ),
                         ));
                 let narrow = path_width < Self::STACK_MEASUREMENT;
-                // Reserve the fixed Home trail and section buttons before dividing
-                // the remaining line between the model and its dependent selectors.
                 let measurement_width = if narrow {
                     path_width.min(440.0)
                 } else if path_width < Self::STACK_SECTIONS {
-                    ((path_width - 180.0) * 0.60).min(390.0)
+                    ((path_width - 180.0) * 0.60).min(380.0)
                 } else {
-                    ((path_width - 465.0) * 0.62).min(400.0)
+                    ((path_width - 465.0) * 0.62).min(380.0)
                 };
                 if narrow {
                     first = first.child(self.product_measurement_picker(
                         false,
-                        (path_width * 0.36).min(180.),
+                        (path_width * 0.34).min(170.),
                         cx,
                     ));
                 } else {
@@ -3723,7 +4157,8 @@ impl SpinoramaApp {
             }
         }
         div()
-            .h(px(TOOLBAR_HEIGHT + self.breadcrumb_height()))
+            .min_h(px(TOOLBAR_HEIGHT + self.breadcrumb_height()))
+            .py_1()
             .flex_none()
             .flex()
             .items_center()
@@ -3731,6 +4166,16 @@ impl SpinoramaApp {
             .border_b_1()
             .border_color(theme.border)
             .child(bar.flex_1().min_w_0())
+            .children(display_button.map(|btn| div().flex_none().pr_2().child(btn)))
+            .children(help_button.map(|btn| div().flex_none().pr_2().child(btn)))
+            .when(trailing_context_menu, |header| {
+                header.child(
+                    div()
+                        .flex_none()
+                        .pr_2()
+                        .child(self.context_actions_button(cx)),
+                )
+            })
             .when(self.desktop_search_visible(), |header| {
                 header.child(
                     div()
@@ -3802,6 +4247,18 @@ impl SpinoramaApp {
 
         let breadcrumb_height = self.breadcrumb_height();
         let mut breadcrumbs = Some(self.render_breadcrumbs(title, cx));
+        let show_leading_menu = !self.desktop_rail_visible
+            && (self.desktop_menu_visible
+                || self.has_mobile_navigation()
+                || (self.uses_mobile_palette()
+                    && matches!(
+                        self.page,
+                        Page::Browse
+                            | Page::HeadphoneBrowse
+                            | Page::Compare
+                            | Page::Explore
+                            | Page::Saved
+                    )));
         let toolbar = div()
             .h(px(TOOLBAR_HEIGHT))
             .flex_shrink_0()
@@ -3816,9 +4273,7 @@ impl SpinoramaApp {
             .bg(theme.surface)
             .border_b_1()
             .border_color(theme.border)
-            .when(self.desktop_menu_visible, |el| {
-                el.child(self.menu_button(cx))
-            })
+            .when(show_leading_menu, |el| el.child(self.menu_button(cx)))
             .when_some(
                 self.back_destination()
                     .filter(|(_, target)| self.page != Page::Compare || *target != Page::Browse),
@@ -3905,22 +4360,6 @@ impl SpinoramaApp {
                     },
                 ))
             })
-            .when(self.page == Page::HeadphoneBrowse, |el| {
-                let speakers = self.page == Page::Browse;
-                let category = if speakers { HEADPHONES } else { BROWSE };
-                let label = if speakers {
-                    self.tr(HEADPHONES.text)
-                } else {
-                    self.tr(crate::strings::Text::Speakers)
-                };
-                el.child(Self::plot_control_action(
-                    "browse-category",
-                    Button::new("browse-category-button", label),
-                    label,
-                    cx,
-                    move |app, window, cx| app.open_destination(category.destination, window, cx),
-                ))
-            })
             .when(
                 !self.product_chart_expanded
                     && self.content_height >= 360.0
@@ -3933,20 +4372,6 @@ impl SpinoramaApp {
                     && !self.frequency_values_open()
                     && !self.contour_values_open(),
                 |el| el.child(self.product_expand_button(cx)),
-            )
-            .when(
-                !self.desktop_menu_visible
-                    && (self.has_mobile_navigation()
-                        || (self.uses_mobile_palette()
-                            && matches!(
-                                self.page,
-                                Page::Browse
-                                    | Page::HeadphoneBrowse
-                                    | Page::Compare
-                                    | Page::Explore
-                                    | Page::Saved
-                            ))),
-                |el| el.child(self.menu_button(cx)),
             )
             .when(frequency_plot, |el| {
                 let size = if compact_plot_toolbar {
@@ -3983,16 +4408,19 @@ impl SpinoramaApp {
             .flex_none()
             .flex()
             .flex_col()
+            .child(toolbar)
             .children(breadcrumbs.map(|bar| {
                 div()
-                    .h(px(breadcrumb_height))
+                    .min_h(px(breadcrumb_height))
+                    .py_1()
                     .px_2()
                     .bg(theme.surface)
+                    .border_b_1()
+                    .border_color(theme.border)
                     .flex()
                     .items_center()
                     .child(bar)
             }))
-            .child(toolbar)
     }
 
     pub(super) fn reset_plot_view(&mut self) {
@@ -4407,33 +4835,26 @@ mod tests {
         assert!(first.right() < second.left());
         assert!(first.size.height > px(88.0));
 
-        assert!(cx.debug_bounds("browse-list").is_none());
+        assert!(cx.debug_bounds("browse-list").is_some());
         assert!(cx.debug_bounds("browse-ranking").is_none());
-        click(&mut cx, "open-root-menu");
-        cx.simulate_keystrokes("escape");
-        cx.run_until_parked();
-        assert!(cx.debug_bounds("browse-headphones").is_none());
-        click(&mut cx, "open-root-menu");
         click(&mut cx, "browse-headphones");
         assert!(cx.debug_bounds("browse-speaker-0").is_none());
         click(&mut cx, "browse-sort-menu");
         assert!(cx.debug_bounds("headphone-sort-trigger").is_some());
         click(&mut cx, "browse-done-sort");
         click(&mut cx, "browse-headphone-0");
-        assert!(cx.debug_bounds("product-category-trigger").is_some());
+        assert!(cx.debug_bounds("breadcrumb-home").is_some());
+        assert!(cx.debug_bounds("breadcrumb-product").is_some());
         click(&mut cx, "navigation-back");
         assert!(cx.debug_bounds("browse-headphone-0").is_some());
-        click(&mut cx, "open-root-menu");
         click(&mut cx, "browse-list");
         assert_eq!(
             cx.debug_bounds("browse-headphone-0").unwrap().size.height,
             px(88.0)
         );
 
-        click(&mut cx, "open-root-menu");
         click(&mut cx, "browse-speakers");
         assert!(cx.debug_bounds("browse-headphone-0").is_none());
-        click(&mut cx, "open-root-menu");
         click(&mut cx, "browse-grid");
         click(&mut cx, "card-source-0-1");
         window
@@ -4465,7 +4886,6 @@ mod tests {
         let path = cx.debug_bounds("breadcrumbs").unwrap();
         let mut left = path.left();
         for id in [
-            "open-root-menu",
             "breadcrumb-home",
             "product-model",
             "product-origin-trigger",
@@ -4486,6 +4906,7 @@ mod tests {
             );
             left = segment.right();
         }
+        assert!(cx.debug_bounds("open-root-menu").unwrap().left() >= path.right());
         click(&mut cx, "product-graphs");
         click(&mut cx, "open-speaker-info");
         window
@@ -4494,12 +4915,12 @@ mod tests {
             })
             .unwrap();
         click(&mut cx, "breadcrumb-home");
-        click(&mut cx, "open-root-menu");
+        assert!(cx.debug_bounds("open-root-menu").is_none());
         click(&mut cx, "browse-headphones");
         assert!(cx.debug_bounds("browse-headphone-0").is_some());
         assert!(cx.debug_bounds("browse-speaker-0").is_none());
         click(&mut cx, "browse-headphone-0");
-        click(&mut cx, "breadcrumb-catalogue");
+        click(&mut cx, "breadcrumb-home");
         assert!(cx.debug_bounds("browse-speaker-0").is_some());
         assert!(cx.debug_bounds("browse-headphone-1").is_some());
     }
@@ -4526,23 +4947,23 @@ mod tests {
         click(&mut cx, "browse-search");
         cx.simulate_input("Pair");
         cx.run_until_parked();
-        click(&mut cx, "open-root-menu");
+        assert!(cx.debug_bounds("desktop-navigation-rail").is_some());
+        let collapsed_rail = cx.debug_bounds("desktop-navigation-rail").unwrap();
+        click(&mut cx, "desktop-rail-toggle");
+        let expanded_rail = cx.debug_bounds("desktop-navigation-rail").unwrap();
+        assert!(expanded_rail.size.width > collapsed_rail.size.width);
+        click(&mut cx, "desktop-rail-toggle");
         click(&mut cx, "open-explore");
         click(&mut cx, "explore-pareto");
         let chart = cx.debug_bounds("statistics-chart").unwrap();
         assert!(toolbar.bottom() <= chart.top());
-        click(&mut cx, "breadcrumb-location-trigger");
-        cx.simulate_keystrokes("down down enter");
-        cx.run_until_parked();
-        click(&mut cx, "breadcrumb-location-trigger");
-        cx.simulate_keystrokes("down down down enter");
-        cx.run_until_parked();
+        assert!(cx.debug_bounds("breadcrumb-trail").is_some());
         assert!(cx.debug_bounds("statistics-chart").is_some());
         click(&mut cx, "statistics-full-screen");
         assert!(cx.debug_bounds("open-root-menu").is_none());
+        assert!(cx.debug_bounds("desktop-navigation-rail").is_none());
         assert!(cx.debug_bounds("statistics-chart").unwrap().size.height >= chart.size.height);
         click(&mut cx, "statistics-full-screen");
-        click(&mut cx, "open-root-menu");
         click(&mut cx, "sidebar-browse");
         window
             .update(&mut cx, |app, _, _| {

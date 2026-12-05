@@ -401,6 +401,7 @@ struct State {
     spin_files: PathBuf,
     headphone_graph_files: PathBuf,
     headphone_files: PathBuf,
+    pictures_dir: PathBuf,
     origins: Vec<String>,
     /// On-the-fly comparison pictures (`/compare.webp`): disk cache,
     /// render lock, and per-minute render budget.
@@ -455,6 +456,19 @@ fn load_state() -> Result<State> {
             }
         }
     }
+    let pictures_dir = env_path("SPINORAMA_PICTURES", || {
+        let candidate = api_files.join("pictures");
+        if candidate.is_dir() {
+            return candidate;
+        }
+        if let Some(parent) = api_files.parent() {
+            let sibling = parent.join("dist/pictures");
+            if sibling.is_dir() {
+                return sibling;
+            }
+        }
+        PathBuf::from("dist/pictures")
+    });
     Ok(State {
         speakers,
         headphones,
@@ -463,6 +477,7 @@ fn load_state() -> Result<State> {
             api_files.join("headphones-graphs")
         }),
         headphone_files: api_files.join("assets/headphones"),
+        pictures_dir,
         origins,
         compare: compare::CompareState::new(env_path("SPINORAMA_COMPARE_CACHE", || {
             PathBuf::from("dist/compare-cache")
@@ -991,6 +1006,50 @@ fn compare_request_is_public(
     })
 }
 
+fn serve_picture(pictures_dir: &Path, filename: &str) -> Response {
+    if filename.is_empty()
+        || filename.contains('/')
+        || filename.contains('\\')
+        || filename.contains('\0')
+        || filename == "."
+        || filename == ".."
+        || filename.contains("..")
+    {
+        return Response::json(400, &serde_json::json!({ "detail": "Invalid picture name" }));
+    }
+    let content_type_for = |name: &str| -> Option<&'static str> {
+        let lower = name.to_ascii_lowercase();
+        if lower.ends_with(".webp") {
+            Some("image/webp")
+        } else if lower.ends_with(".jpg") || lower.ends_with(".jpeg") {
+            Some("image/jpeg")
+        } else if lower.ends_with(".png") {
+            Some("image/png")
+        } else {
+            None
+        }
+    };
+    let Some(primary_type) = content_type_for(filename) else {
+        return Response::json(404, &serde_json::json!({ "detail": "Not Found" }));
+    };
+    let mut candidates = vec![(pictures_dir.join(filename), primary_type)];
+    if let Some(stem) = filename.strip_suffix(".webp") {
+        candidates.push((pictures_dir.join(format!("{stem}.jpg")), "image/jpeg"));
+        candidates.push((pictures_dir.join(format!("{stem}.png")), "image/png"));
+    }
+    for (path, content_type) in candidates {
+        if let Ok(bytes) = std::fs::read(&path) {
+            return Response {
+                status: 200,
+                content_type: content_type.to_owned(),
+                body: bytes,
+                extra_headers: vec![("Cache-Control".to_owned(), "public, max-age=86400".to_owned())],
+            };
+        }
+    }
+    Response::json(404, &serde_json::json!({ "detail": "Not Found" }))
+}
+
 fn route(state: &State, request: &Request) -> Response {
     // Native-app routes (`/v1/app/...`) mirror `/v1/...` over the
     // unfiltered records, including `public_api = false` measurements.
@@ -1119,6 +1178,7 @@ fn route(state: &State, request: &Request) -> Response {
         return Response::json(405, &serde_json::json!({ "detail": "Method Not Allowed" }));
     }
     match segments.as_slice() {
+        ["pictures", filename] => serve_picture(&state.pictures_dir, filename),
         ["v1", "catalog", "speakers"] => state.speakers.public_catalog(),
         ["v1", "catalog", "headphones"] => state.headphones.public_catalog(),
         ["v1", "brands"] => Response::json(200, &serde_json::json!(state.speakers.brands)),
@@ -1775,5 +1835,31 @@ mod tests {
             !Path::new(DEFAULT_API_FILES).starts_with("/var/www"),
             "private measurement data must not live in a web root"
         );
+    }
+
+    #[test]
+    fn serve_picture_serves_webp_falls_back_to_jpg_and_rejects_traversal() {
+        let dir = std::env::temp_dir().join(format!(
+            "spinorama-api-pictures-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("Genelec 8380A.webp"), b"RIFFwebp").unwrap();
+        std::fs::write(dir.join("Moondrop MM3A.jpg"), b"\xff\xd8jpg").unwrap();
+
+        let webp = serve_picture(&dir, "Genelec 8380A.webp");
+        assert_eq!(webp.status, 200);
+        assert_eq!(webp.content_type, "image/webp");
+        assert_eq!(webp.body, b"RIFFwebp");
+
+        let jpg_fallback = serve_picture(&dir, "Moondrop MM3A.webp");
+        assert_eq!(jpg_fallback.status, 200);
+        assert_eq!(jpg_fallback.content_type, "image/jpeg");
+        assert_eq!(jpg_fallback.body, b"\xff\xd8jpg");
+
+        assert_eq!(serve_picture(&dir, "../secret.webp").status, 400);
+        assert_eq!(serve_picture(&dir, "missing.webp").status, 404);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

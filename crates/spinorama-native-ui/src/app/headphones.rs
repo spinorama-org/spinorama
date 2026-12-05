@@ -2553,9 +2553,7 @@ mod tests {
             cx.run_until_parked();
         };
         assert!(cx.debug_bounds("headphone-measurement-facts").is_none());
-        click(&mut cx, "product-section-trigger");
-        cx.simulate_keystrokes("down down enter");
-        cx.run_until_parked();
+        click(&mut cx, "open-speaker-info");
         click(&mut cx, "headphone-measurement-details");
         assert!(cx.debug_bounds("headphone-measurement-facts").is_some());
         click(&mut cx, "headphone-measurement-license");

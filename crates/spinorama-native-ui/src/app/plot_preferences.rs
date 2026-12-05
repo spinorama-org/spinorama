@@ -2,8 +2,61 @@ use super::{SpinoramaApp, navigation::Page};
 use crate::catalog::MeasurementRef;
 use crate::preferences::{GraphPin, PlotFamily, PlotOverrides, Preferences};
 use crate::types::{
-    GRAPH_CATALOG, GraphDisplayOptions, GraphRenderer, PlotSection, graph_for_measurement,
+    Colormap, ContourScaleLength, ContourScaleThickness, GRAPH_CATALOG, GraphDisplayOptions,
+    GraphPalette, GraphRenderer, LegendLabels, LegendPosition, PairedArrangement, PlotLineWidth,
+    PlotSection, PlotTextSize, SmoothOption, SplRangeOption, graph_for_measurement,
 };
+
+fn alternate_graph_options(base: GraphDisplayOptions) -> GraphDisplayOptions {
+    fn other<T: Copy + PartialEq>(current: T, a: T, b: T) -> T {
+        if current == a { b } else { a }
+    }
+    GraphDisplayOptions {
+        trend: !base.trend,
+        zones: !base.zones,
+        annotations: !base.annotations,
+        grid: !base.grid,
+        legend: !base.legend,
+        legend_position: other(
+            base.legend_position,
+            LegendPosition::Auto,
+            LegendPosition::Bottom,
+        ),
+        legend_labels: other(base.legend_labels, LegendLabels::Auto, LegendLabels::Full),
+        paired_arrangement: other(
+            base.paired_arrangement,
+            PairedArrangement::Auto,
+            PairedArrangement::Stacked,
+        ),
+        colorbar: !base.colorbar,
+        contour_scale_length: other(
+            base.contour_scale_length,
+            ContourScaleLength::ALL[0],
+            ContourScaleLength::ALL[1],
+        ),
+        contour_scale_thickness: other(
+            base.contour_scale_thickness,
+            ContourScaleThickness::ALL[0],
+            ContourScaleThickness::ALL[1],
+        ),
+        phase: !base.phase,
+        phase_wrap: !base.phase_wrap,
+        phase_remove_delay: !base.phase_remove_delay,
+        group_delay: !base.group_delay,
+        markers: !base.markers,
+        smooth: other(base.smooth, SmoothOption::None, SmoothOption::Oct6),
+        spl_range: other(base.spl_range, SplRangeOption::Auto, SplRangeOption::Db40),
+        palette: other(base.palette, GraphPalette::Default, GraphPalette::Klippel),
+        text_size: other(base.text_size, PlotTextSize::Standard, PlotTextSize::Large),
+        line_width: other(
+            base.line_width,
+            PlotLineWidth::Standard,
+            PlotLineWidth::Thick,
+        ),
+        contour_palette: other(base.contour_palette, Colormap::Spinorama, Colormap::Viridis),
+        contour_bands: !base.contour_bands,
+    }
+}
 use gpui::prelude::*;
 use gpui::{Context, Div, div};
 use gpui_ui_kit::theme::ThemeExt;
@@ -71,6 +124,11 @@ impl SpinoramaApp {
         update: impl FnOnce(&mut Preferences) -> Result<(), String>,
     ) {
         let similar_graph = self.similar.graph;
+        let speaker_family = self.speaker_plot_family();
+        let speaker_defaults_before = self.plot_defaults(speaker_family);
+        let compare_defaults_before = self.comparison_defaults(self.compare.graph);
+        let headphone_defaults_before = self.plot_defaults(PlotFamily::Headphone);
+        let summary_defaults_before = self.plot_defaults(PlotFamily::Summary);
         let compare_before = self.comparison_options().without_paired_arrangement();
         let similar_before = self
             .graph_defaults(similar_graph)
@@ -80,7 +138,26 @@ impl SpinoramaApp {
             if let Some(options) = self.local_state.values().graph_options {
                 self.graph_options = options;
             }
+            // Clear any per-view overrides on fields whose default just changed
+            // so customizing a graph in Settings always takes visible effect.
+            self.view_display.clear_matching(PlotOverrides::between(
+                speaker_defaults_before,
+                self.plot_defaults(speaker_family),
+            ));
+            self.compare.display.clear_matching(PlotOverrides::between(
+                compare_defaults_before,
+                self.comparison_defaults(self.compare.graph),
+            ));
+            self.headphones.display.clear_matching(PlotOverrides::between(
+                headphone_defaults_before,
+                self.plot_defaults(PlotFamily::Headphone),
+            ));
+            self.analysis.display.clear_matching(PlotOverrides::between(
+                summary_defaults_before,
+                self.plot_defaults(PlotFamily::Summary),
+            ));
             self.cea_annotation_cache.borrow_mut().take();
+            self.gallery.invalidate_display();
             if compare_before != self.comparison_options().without_paired_arrangement() {
                 self.invalidate_comparison_display();
             }
@@ -97,7 +174,7 @@ impl SpinoramaApp {
     pub(super) fn edit_plot_defaults(
         &mut self,
         family: Option<PlotFamily>,
-        edit: impl FnOnce(&mut GraphDisplayOptions),
+        mut edit: impl FnMut(&mut GraphDisplayOptions),
     ) {
         let fallback = self.graph_options;
         self.update_plot_preferences(move |preferences| {
@@ -111,7 +188,7 @@ impl SpinoramaApp {
                     .apply(base);
                 edit(&mut options);
                 let overrides = PlotOverrides::between(base, options);
-                if overrides == PlotOverrides::default() {
+                if overrides.is_empty() {
                     preferences.plot_families.remove(&family);
                 } else {
                     preferences.plot_families.insert(family, overrides);
@@ -119,7 +196,21 @@ impl SpinoramaApp {
             } else {
                 let mut options = base;
                 edit(&mut options);
+                // Probe with inverted values so even assigning the same value as `base`
+                // (e.g. setting Grid=true under "All charts" when a family overrode Grid=false)
+                // still clears conflicting per-family overrides for that field.
+                let probe_before = alternate_graph_options(base);
+                let mut probe_after = probe_before;
+                edit(&mut probe_after);
+                let changed = PlotOverrides::between(base, options)
+                    .union(PlotOverrides::between(probe_before, probe_after));
                 preferences.graph_options = Some(options);
+                if !changed.is_empty() {
+                    preferences.plot_families.retain(|_, overrides| {
+                        overrides.clear_matching(changed);
+                        !overrides.is_empty()
+                    });
+                }
             }
             Ok(())
         });
@@ -989,6 +1080,56 @@ mod tests {
                 assert_eq!(app.ordered_speaker_graphs()[..2], [axis, 0]);
                 assert_eq!(app.picture_measurement(), "On Axis");
                 assert_eq!(app.selected_speaker.as_deref(), Some("A Pair"));
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    async fn editing_all_charts_clears_conflicting_family_and_view_overrides(
+        cx: &mut TestAppContext,
+    ) {
+        cx.set_global(ThemeState::new());
+        cx.set_global(gpui_design::DesignSystemState::new());
+        let directory = tempfile::tempdir().unwrap();
+        let window = cx.add_window(|_, cx| {
+            let mut app =
+                SpinoramaApp::with_local_state(LocalState::open(Some(directory.path())), cx);
+            app.page = Page::Speaker;
+            app.selected_speaker = Some("A Pair".into());
+            app.selected_version = Some("reference".into());
+            app
+        });
+        window
+            .update(cx, |app, _, _| {
+                // Simulate a saved family override (e.g. from "Save as default") plus a local view override.
+                app.edit_plot_defaults(Some(PlotFamily::Spinorama), |o| {
+                    o.grid = false;
+                    o.smooth = SmoothOption::Oct6;
+                });
+                let mut local = app.speaker_display();
+                local.palette = crate::types::GraphPalette::Klippel;
+                app.set_view_display(local);
+
+                // Editing "All charts" for grid & palette must override both the family override
+                // and active view override for those fields, while keeping untouched family overrides.
+                app.edit_plot_defaults(None, |o| {
+                    o.grid = true;
+                    o.palette = crate::types::GraphPalette::Vibrant;
+                });
+                assert!(app.plot_defaults(PlotFamily::Spinorama).grid);
+                assert!(app.speaker_display().grid);
+                assert_eq!(
+                    app.speaker_display().palette,
+                    crate::types::GraphPalette::Vibrant
+                );
+                assert_eq!(
+                    app.gallery_graph_options("CEA2034").palette,
+                    crate::types::GraphPalette::Vibrant
+                );
+                assert_eq!(
+                    app.plot_defaults(PlotFamily::Spinorama).smooth,
+                    SmoothOption::Oct6
+                );
             })
             .unwrap();
     }

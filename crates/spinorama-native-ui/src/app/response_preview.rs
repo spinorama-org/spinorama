@@ -52,7 +52,7 @@ impl SpinoramaApp {
             y_title,
             y_step: 0.,
         };
-        let options = crate::types::GraphDisplayOptions::default();
+        let options = self.plot_defaults(crate::preferences::PlotFamily::Frequency);
         let legend = super::settings_preview::preview_legend(&plot, options, &cx.theme());
         let chart = crate::render::generic::frequency_chart_with_overlay(
             &plot,

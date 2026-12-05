@@ -76,8 +76,8 @@ const MAX_IN_FLIGHT: usize = 3;
 #[derive(Clone)]
 enum Preview {
     Loading,
-    Plot(Arc<PlotData>, GraphDisplayOptions),
-    Surface(Arc<super::Surface3DData>, GraphDisplayOptions),
+    Plot(Arc<PlotData>),
+    Surface(Arc<super::Surface3DData>),
     Ready {
         thumbnail: Arc<RenderImage>,
         saved: Option<Arc<Image>>,
@@ -181,7 +181,7 @@ impl Gallery {
     #[cfg(all(target_os = "macos", feature = "capture-bench"))]
     pub(super) fn plotted_preview(&self, index: usize) -> Option<&PlotData> {
         match self.previews.get(&index)? {
-            Preview::Plot(plot, _) => Some(plot),
+            Preview::Plot(plot) => Some(plot),
             _ => None,
         }
     }
@@ -204,6 +204,17 @@ impl Gallery {
     fn reset_view(&mut self, cx: &mut App) {
         self.clear_previews(cx);
         self.scroll = UniformListScrollHandle::default();
+    }
+
+    pub(super) fn invalidate_display(&mut self) {
+        self.preview_overlays = None;
+        self.generation = self.generation.wrapping_add(1);
+        self.visible.clear();
+        self.recent.clear();
+        // Keep raw Plot/Surface data since they read display options live at render time;
+        // drop pre-rasterized Ready thumbnails (contours/spheres/pictures) so they re-render.
+        Rc::make_mut(&mut self.previews)
+            .retain(|_, preview| matches!(preview, Preview::Plot(_) | Preview::Surface(_)));
     }
 
     fn clear_previews(&mut self, cx: &mut App) {
@@ -254,6 +265,16 @@ impl UniformListDecoration for VisibleGraphs {
 }
 
 impl SpinoramaApp {
+    pub(super) fn gallery_graph_options(&self, graph: &str) -> GraphDisplayOptions {
+        let mut display = self.graph_defaults(graph);
+        if let Some([trend, zones, annotations]) = self.gallery.preview_overlays {
+            display.trend = trend;
+            display.zones = zones;
+            display.annotations = annotations;
+        }
+        display
+    }
+
     #[cfg(all(target_os = "macos", feature = "capture-bench"))]
     pub(super) fn install_gallery_capture(
         &mut self,
@@ -269,7 +290,7 @@ impl SpinoramaApp {
                 .iter()
                 .position(|graph| graph.picture_measurement() == *name)
                 .ok_or("Unknown fixture graph")?;
-            let preview = preview_from_plot(payload, index, self.graph_defaults(name))?;
+            let preview = preview_from_plot(payload, index, self.gallery_graph_options(name))?;
             Rc::make_mut(&mut self.gallery.previews).insert(index, preview);
         }
         Ok(())
@@ -395,12 +416,7 @@ impl SpinoramaApp {
             self.gallery.in_flight[queue] += 1;
             let mut assets = self.public_assets();
             assets.online &= !saved_only;
-            let mut display = self.graph_defaults(graph);
-            if let Some([trend, zones, annotations]) = self.gallery.preview_overlays {
-                display.trend = trend;
-                display.zones = zones;
-                display.annotations = annotations;
-            }
+            let display = self.gallery_graph_options(graph);
             let pictures = crate::comparison::PictureOptions {
                 display,
                 dark: cx.theme().variant == gpui_ui_kit::theme::ThemeVariant::Dark,
@@ -777,7 +793,10 @@ impl SpinoramaApp {
                             };
                             el.child(Self::plot_control_action(
                                 "gallery-saved-filter",
-                                Button::new("gallery-saved-filter", text).size(ButtonSize::Sm),
+                                Button::new("gallery-saved-filter", text)
+                                    .size(ButtonSize::Sm)
+                                    .variant(gpui_ui_kit::ButtonVariant::Secondary)
+                                    .selected(saved_only),
                                 text,
                                 cx,
                                 |app, _, cx| app.toggle_saved_gallery(cx),
@@ -914,10 +933,9 @@ fn preview_from_plot(
     match graph.renderer {
         GraphRenderer::Surface3d => {
             let grid = crate::api::contour_plot_data(payload)?;
-            Ok(Preview::Surface(
-                Arc::new(super::contour_surface_data(&grid, None)),
-                display,
-            ))
+            Ok(Preview::Surface(Arc::new(super::contour_surface_data(
+                &grid, None,
+            ))))
         }
         GraphRenderer::Contour | GraphRenderer::Sphere => {
             let grid = crate::api::contour_plot_data(payload)?;
@@ -944,7 +962,7 @@ fn preview_from_plot(
             if graph.measurement == "Group Delay" {
                 plot.fill_group_delay_references();
             }
-            Ok(Preview::Plot(Arc::new(plot), display))
+            Ok(Preview::Plot(Arc::new(plot)))
         }
     }
 }
@@ -1000,24 +1018,39 @@ fn graph_card(
         .justify_center()
         .text_sm()
         .text_color(theme.text_secondary);
+    let live_options = app
+        .upgrade()
+        .map(|app| app.read(cx).gallery_graph_options(graph.picture_measurement()))
+        .unwrap_or_default();
     let picture =
         match preview {
-            Some(Preview::Plot(plot, options)) => picture.child(
-                super::speaker_figure::plot_preview(plot, graph, *options, width - 2., height, cx),
+            Some(Preview::Plot(plot)) => picture.child(
+                super::speaker_figure::plot_preview(plot, graph, live_options, width - 2., height, cx),
             ),
-            Some(Preview::Surface(data, options)) => {
+            Some(Preview::Surface(data)) => {
                 let generation = app
                     .upgrade()
                     .map(|app| app.read(cx).gallery.generation)
                     .unwrap_or_default();
                 let surface = window.use_keyed_state(
-                    format!("gallery-surface-{generation}-{index}"),
+                    format!(
+                        "gallery-surface-{generation}-{index}-{:?}-{}-{}-{}",
+                        live_options.contour_palette,
+                        live_options.contour_bands,
+                        live_options.grid,
+                        live_options.colorbar,
+                    ),
                     cx,
                     |_, _| {
                         let config = super::Surface3DConfig::new()
-                            .colormap(options.contour_palette.surface_colormap())
-                            .show_grid(options.grid)
-                            .show_colorbar(options.colorbar)
+                            .colormap(live_options.contour_palette.surface_colormap())
+                            .color_bands(if live_options.contour_bands {
+                                super::contour_views::CONTOUR_BAND_COUNT
+                            } else {
+                                0
+                            })
+                            .show_grid(live_options.grid)
+                            .show_colorbar(live_options.colorbar)
                             .camera_position(7.8, 45., 30.);
                         super::Surface3DElement::new((**data).clone(), config)
                     },
@@ -1407,7 +1440,7 @@ mod tests {
         cx.simulate_window_resize(window.into(), size(px(1440.0), px(900.0)));
         let mut cx = VisualTestContext::from_window(window.into(), cx);
         cx.run_until_parked();
-        click(&mut cx, "open-root-menu");
+        assert!(cx.debug_bounds("open-root-menu").is_none());
         click(&mut cx, "open-settings");
         click(&mut cx, "settings-charts");
         pick(&mut cx, "settings-gallery-columns-trigger", 2);

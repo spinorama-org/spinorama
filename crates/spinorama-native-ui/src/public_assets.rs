@@ -197,6 +197,35 @@ fn photo_fallback<'a>(
     (current == preferred && product_photo_path(published).is_some()).then_some(published)
 }
 
+#[cfg(not(target_family = "wasm"))]
+fn local_dev_photo(published: &str) -> Option<Vec<u8>> {
+    crate::api::dev_site()?;
+    let encoded = product_photo_path(published)?;
+    let decoded = urlencoding::decode(encoded).ok()?;
+    let filename = decoded.as_ref();
+    if filename.is_empty()
+        || filename.contains('/')
+        || filename.contains('\\')
+        || filename.contains("..")
+    {
+        return None;
+    }
+    let dir = std::env::var_os("SPINORAMA_PICTURES")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("dist/pictures"));
+    if let Ok(bytes) = std::fs::read(dir.join(filename)) {
+        return Some(bytes);
+    }
+    if let Some(stem) = filename.strip_suffix(".webp") {
+        for ext in ["jpg", "png"] {
+            if let Ok(bytes) = std::fs::read(dir.join(format!("{stem}.{ext}"))) {
+                return Some(bytes);
+            }
+        }
+    }
+    None
+}
+
 async fn download_asset(url: &str, published: &str) -> Result<Vec<u8>, String> {
     if product_photo_path(published).is_none() {
         return crate::public_http::download(url.to_owned(), ASSET_TIMEOUT_SECONDS).await;
@@ -210,15 +239,26 @@ async fn download_asset(url: &str, published: &str) -> Result<Vec<u8>, String> {
                     .status()
                     .and_then(|status| photo_fallback(current, url, published, status))
                 else {
+                    #[cfg(not(target_family = "wasm"))]
+                    if let Some(bytes) = local_dev_photo(published) {
+                        return Ok(bytes);
+                    }
                     return Err(error.to_string());
                 };
                 current = next;
             }
         }
     }
-    download_photo(current)
-        .await
-        .map_err(|error| error.to_string())
+    match download_photo(current).await {
+        Ok(bytes) => Ok(bytes),
+        Err(error) => {
+            #[cfg(not(target_family = "wasm"))]
+            if let Some(bytes) = local_dev_photo(published) {
+                return Ok(bytes);
+            }
+            Err(error.to_string())
+        }
+    }
 }
 
 async fn download_photo(url: &str) -> Result<Vec<u8>, reqwest::Error> {

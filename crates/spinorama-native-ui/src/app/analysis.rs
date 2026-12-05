@@ -2699,9 +2699,9 @@ fn statistics_values(chart: &Chart, sample: &Sample) -> [String; 2] {
 }
 
 // Column widths include the toolkit table's padding, sort indicator and header gap.
-const RANKING_MODEL_MIN_WIDTH: f32 = 200.;
-const RANKING_REVIEW_MIN_WIDTH: f32 = 216.;
-const RANKING_PRICE_WIDTH: f32 = 88.;
+const RANKING_MODEL_MIN_WIDTH: f32 = 180.;
+const RANKING_REVIEW_MIN_WIDTH: f32 = 192.;
+const RANKING_PRICE_WIDTH: f32 = 84.;
 const RANKING_METRICS: [(&str, &str, f32); 6] = [
     ("f3", "-3dB", 88.),
     ("flatness", "Flat.", 94.),

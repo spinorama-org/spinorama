@@ -315,6 +315,8 @@ pub struct SpinoramaApp {
     pub content_width: f32,
     pub content_height: f32,
     pub(super) desktop_menu_visible: bool,
+    pub(super) desktop_rail_visible: bool,
+    pub(super) desktop_rail_open: bool,
 
     // Static image generation (headless capture): render only the chart
     // content, optionally with external title, trace colors and DI domain
@@ -655,6 +657,8 @@ impl SpinoramaApp {
             polar_contour_freq_range: (20.0, 20000.0),
             content_width: 800.0,
             desktop_menu_visible: false,
+            desktop_rail_visible: false,
+            desktop_rail_open: false,
             content_height: 600.0,
             picture_mode: false,
             speaker_revision: 0,
@@ -1924,6 +1928,7 @@ impl SpinoramaApp {
                     ))
                 })
         });
+        let show_title = !(super::use_phone_display(self.content_width) && toolbar_picker);
         let header = if compact {
             div()
                 .flex()
@@ -1943,13 +1948,15 @@ impl SpinoramaApp {
                 .flex()
                 .flex_col()
                 .gap(px(ds.spacing.control_gap))
-                .child(
-                    div()
-                        .text_size(px(ds.typography.large_size * s))
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(theme.text_primary)
-                        .child(title),
-                )
+                .when(show_title, |el| {
+                    el.child(
+                        div()
+                            .text_size(px(ds.typography.large_size * s))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(theme.text_primary)
+                            .child(title),
+                    )
+                })
                 .children(actions)
                 .when(!toolbar_picker && !self.is_native_speaker_detail(), |el| {
                     el.child(self.render_graph_dropdown(cx))
@@ -3021,6 +3028,7 @@ impl Render for SpinoramaApp {
         }
         if self.graph_search.is_some() {
             self.desktop_menu_visible = false;
+            self.desktop_rail_visible = false;
             let picker = self.render_graph_search(cx);
             return self
                 .render_window_frame(picker, insets, cx)
@@ -3028,6 +3036,7 @@ impl Render for SpinoramaApp {
         }
         if self.measurement_query.is_some() {
             self.desktop_menu_visible = false;
+            self.desktop_rail_visible = false;
             let picker = self.render_measurement_picker(cx);
             return self
                 .render_window_frame(picker, insets, cx)
@@ -3035,12 +3044,12 @@ impl Render for SpinoramaApp {
         }
         if let Some(curves) = self.render_compact_curve_screen(win_w, win_h, window, cx) {
             self.desktop_menu_visible = false;
+            self.desktop_rail_visible = false;
             return self
                 .render_window_frame(curves, insets, cx)
                 .into_any_element();
         }
-        self.desktop_menu_visible = !self.chart_only
-            && win_w >= super::navigation::DESKTOP_NAV_MIN_WIDTH
+        let chrome_allowed = !self.chart_only
             && !(self.product_chart_expanded
                 && matches!(self.page, Page::Speaker | Page::HeadphoneDetail))
             && (win_h >= 480.0
@@ -3050,6 +3059,11 @@ impl Render for SpinoramaApp {
                 ))
             && !(self.page == Page::Statistics && self.analysis.statistics_expanded)
             && !(self.page == Page::Compare && self.compare.expanded);
+        self.desktop_menu_visible =
+            chrome_allowed && win_w >= super::navigation::DESKTOP_NAV_MIN_WIDTH;
+        self.desktop_rail_visible =
+            chrome_allowed && win_w >= super::navigation::DESKTOP_RAIL_MIN_WIDTH;
+        let win_w = (win_w - self.desktop_rail_width()).max(200.0);
         let win_h = win_h - self.global_navigation_height();
         if !self.chart_only
             && self.page == Page::Speaker
