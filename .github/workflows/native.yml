@@ -21,7 +21,7 @@ jobs:
           persist-credentials: false
       - run: rustup default 1.100.0
       - uses: Swatinem/rust-cache@v2
-      - run: make test-native
+      - run: cargo test --locked -p spinorama-native-ui --lib
       - run: cargo clippy --locked -p spinorama-native-ui --all-targets --features capture-bench -- -D warnings
 
   visual:
@@ -33,6 +33,7 @@ jobs:
           persist-credentials: false
       - run: rustup default 1.100.0
       - uses: Swatinem/rust-cache@v2
+      - uses: extractions/setup-just@v3
       - uses: actions/setup-python@v6
         with:
           python-version: '3.13'
@@ -40,7 +41,7 @@ jobs:
       - name: Replay GPUI journeys and compare screenshots
         env:
           MATRIX: ${{ github.event_name == 'schedule' && '--matrix' || '' }}
-        run: make test-native-replay PYTHON=python NATIVE_REPLAY_FLAGS="$MATRIX"
+        run: just PYTHON=python NATIVE_REPLAY_FLAGS="$MATRIX" test-native-replay
       - uses: actions/upload-artifact@v4
         if: always()
         with:

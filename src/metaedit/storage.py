@@ -77,7 +77,7 @@ class MetadataRepository:
     def validate(self, data: dict, text: str) -> None:
         if not self.validator.is_file():
             message = (
-                "Rust validator missing; run make generate-build or set SPINORAMA_GENERATE_GRAPH"
+                "Rust validator missing; run just workspace-build or set SPINORAMA_GENERATE_GRAPH"
             )
             raise FileNotFoundError(message)
         with tempfile.TemporaryDirectory(prefix="metaedit-") as temporary:

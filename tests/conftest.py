@@ -14,7 +14,7 @@ def repository(tmp_path):
     shutil.copyfile(ROOT / "datas/origins.toml", tmp_path / "origins.toml")
     repository = MetadataRepository(directory)
     if not repository.validator.is_file():
-        pytest.skip("Build the native validator with make generate-build")
+        pytest.skip("Build the native validator with just workspace-build")
     return repository
 
 

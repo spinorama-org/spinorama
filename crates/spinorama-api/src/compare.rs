@@ -1860,7 +1860,7 @@ pub(crate) fn export_graph_variants(
         .collect();
     let speaker_dir = spin_files.join(&directory_name);
     if !speaker_dir.is_dir() {
-        anyhow::bail!("no traces for {speaker}; run make graphs SPEAKER=\"{speaker}\"");
+        anyhow::bail!("no traces for {speaker}; run just SPEAKER=\"{speaker}\" graphs");
     }
     let mut count = 0;
     let mut origins = std::fs::read_dir(&speaker_dir)?.collect::<std::io::Result<Vec<_>>>()?;

@@ -10,11 +10,11 @@ import plistlib
 import re
 import subprocess
 
-from scripts.check_public_dist import APP_ID, apple_app_association
+from scripts.check_public_dist import IOS_BUNDLE_ID, apple_app_association
 
 ASSOCIATED_DOMAINS = "com.apple.developer.associated-domains"
 DOMAIN = "applinks:www.spinorama.org"
-APPLICATION_IDENTIFIER = re.compile(rf"[A-Z0-9]{{10}}\.{re.escape(APP_ID)}")
+APPLICATION_IDENTIFIER = re.compile(rf"[A-Z0-9]{{10}}\.{re.escape(IOS_BUNDLE_ID)}")
 
 
 def read_apple_plist(tool: str, *args: str) -> dict:
@@ -31,7 +31,7 @@ def read_apple_plist(tool: str, *args: str) -> dict:
 def application_identifier(entitlements: dict, source: str) -> str:
     identifier = entitlements.get("application-identifier")
     if not isinstance(identifier, str) or APPLICATION_IDENTIFIER.fullmatch(identifier) is None:
-        message = f"{source} must have an explicit application-identifier for {APP_ID}"
+        message = f"{source} must have an explicit application-identifier for {IOS_BUNDLE_ID}"
         raise ValueError(message)
     return identifier
 
@@ -47,8 +47,8 @@ def profile_identifier(profile: dict) -> str:
     entitlements = profile.get("Entitlements", {})
     identifier = application_identifier(entitlements, "Provisioning profile")
     domains = entitlements.get(ASSOCIATED_DOMAINS, [])
-    if not isinstance(domains, list) or (DOMAIN not in domains and "*" not in domains):
-        message = f"Enable Associated Domains for {APP_ID} so the profile permits {DOMAIN}"
+    if domains != "*" and not (isinstance(domains, list) and (DOMAIN in domains or "*" in domains)):
+        message = f"Enable Associated Domains for {IOS_BUNDLE_ID} so the profile permits {DOMAIN}"
         raise ValueError(message)
     return identifier
 
@@ -73,8 +73,8 @@ def read_signed_app(app: pathlib.Path) -> str:
     with (app / "Info.plist").open("rb") as file:
         info = plistlib.load(file)
     is_device_app = info.get("CFBundleSupportedPlatforms") == ["iPhoneOS"]
-    if info.get("CFBundleIdentifier") != APP_ID or not is_device_app:
-        message = f"Expected an {APP_ID} app built for iOS devices"
+    if info.get("CFBundleIdentifier") != IOS_BUNDLE_ID or not is_device_app:
+        message = f"Expected an {IOS_BUNDLE_ID} app built for iOS devices"
         raise ValueError(message)
     subprocess.run(  # noqa: S603 - Uses codesign with a resolved app path.
         ["/usr/bin/codesign", "--verify", "--strict", "-R=anchor apple generic", str(app)],

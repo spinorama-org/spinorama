@@ -12,7 +12,7 @@ The website combines generated HTML with public catalog metadata, EQ records, an
 | --- | --- |
 | `spinorama-native-ui`, its iOS and Android hosts, and desktop entry point | Keep one GPUI app. Add native navigation and screens, then reuse the chart renderers. Platform hosts handle lifecycle, insets, input, accessibility, and links. Keep the existing wasm entry point buildable. [Entry points](src/lib.rs#L1) |
 | `spinorama-api` | Fetch eligible speaker and headphone curves anonymously. Use the measurement source and license metadata. Keep public image fallbacks for other plots. [API manual](../../manual/09_api.qmd) |
-| `spinorama-generate`, `spinorama-annotations`, and `spinorama-dsp` | Keep graph, EQ, and score generation authoritative. Reuse the annotation solver and group delay DSP where applicable. Protect the batch image path when changing interactive views. The workspace contains an image renderer, and `make images` currently builds its renderer from `GPUI_TOOLKIT_DIR`. [Generator](../spinorama-generate/README.md) · [Annotations](../spinorama-annotations/README.md) · [DSP](../spinorama-dsp/src/lib.rs) · [Image build](../../Makefile#L115) |
+| `spinorama-generate`, `spinorama-annotations`, and `spinorama-dsp` | Keep graph, EQ, and score generation authoritative. Reuse the annotation solver and group delay DSP where applicable. Protect the batch image path when changing interactive views. The workspace contains an image renderer, and `just images` currently builds its renderer from `GPUI_TOOLKIT_DIR`. [Generator](../spinorama-generate/README.md) · [Annotations](../spinorama-annotations/README.md) · [DSP](../spinorama-dsp/src/lib.rs) · [Image build](../../justfile) |
 | `src/spinorama/compute_scores_rust` | Treat the optional Python score extension as part of website generation. Native rankings and charts consume the published scores instead of recalculating them. [Workspace membership](../../Cargo.toml#L8) · [Score extension](../../src/spinorama/compute_scores_rust/Cargo.toml) |
 
 ## Page and workflow coverage
@@ -110,7 +110,7 @@ The Spinorama speaker icon renders on the iOS 18.3 and Android API 36 home
 screens, including Android's themed icon mode. The refreshed unsigned arm64
 iOS 0.2.1 device archive contains build 2, the launcher assets, and the
 `spinorama` URL scheme. Its Mach-O target is iOS with an iOS 15.0 minimum.
-Signing needs a provisioning profile for `org.spinorama.app` with Associated
+Signing needs a provisioning profile for `org.spinorama.apps` with Associated
 Domains.
 
 The generated Xcode project builds the Rust library for the selected
@@ -926,7 +926,7 @@ a visible zero reference line. [Capture instructions](README.md#capture-native-s
 Use the existing measurement fixtures and API smoke tests for data parity.
 On real devices, cover gesture arbitration, background and resume, link
 opening, connectivity loss, and source-restricted picture fallback.
-`make native-ui-check-mobile` verifies compilation. [API smoke tests](../spinorama-api/tests/api_smoke.rs) · [Build recipes](../../Makefile#L137)
+`just native-ui-check-mobile` verifies compilation. [API smoke tests](../spinorama-api/tests/api_smoke.rs) · [Build recipes](../../justfile)
 
 The WebAssembly viewer starts from the checked-in HTML page. Chromium at
 390 × 844 rendered KEF R3 CEA2034 using an anonymous API fixture and showed

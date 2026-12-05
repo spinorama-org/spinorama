@@ -17,7 +17,7 @@ case "$DATA_DIR" in
     *) echo "SPINORAMA_DATA_DIR must be absolute" >&2; exit 2 ;;
 esac
 if [ ! -d "$REPO_ROOT/dist-private/speakers" ]; then
-    echo "Missing private graph bundles; run make graphs before deployment." >&2
+    echo "Missing private graph bundles; run just graphs before deployment." >&2
     exit 1
 fi
 

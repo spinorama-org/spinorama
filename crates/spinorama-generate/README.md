@@ -9,13 +9,13 @@ binary to rasterize plots. They do not require Python extensions.
 Run these commands from the repository root:
 
 ```sh
-make generate-build
-make graphs SPEAKER="KEF R3"
-make images SPEAKER="KEF R3"
+just workspace-build
+just SPEAKER="KEF R3" graphs
+just SPEAKER="KEF R3" images
 ```
 
 Omit `SPEAKER` to process the catalogue. Set `VERSION` to select one measurement
-version. `make images` also builds the renderer from `GPUI_TOOLKIT_DIR`.
+version. `just images` also builds the renderer from `GPUI_TOOLKIT_DIR`.
 Graph payloads go into `dist-private/speakers/`; public images go into
 `dist/speakers/`.
 
@@ -26,11 +26,11 @@ The catalogue uses `datas/measurements/<speaker>/meta.toml`, with origins in
 Validate metadata or parse the corresponding measurement files:
 
 ```sh
-make check-meta
-make check-meta-files SPEAKER="KEF R3"
+just check-meta
+just SPEAKER="KEF R3" check-meta-files
 ```
 
-Use `make metaedit SPEAKER="KEF R3"` to edit a speaker's TOML through the Qt UI.
+Use `just SPEAKER="KEF R3" metaedit` to edit a speaker's TOML through the Qt UI.
 The editor uses `generate-graph --check-meta` before saving.
 
 ## Binaries
@@ -70,10 +70,10 @@ AutoEQ and gpui-toolkit resolve from Git dependencies locked in `Cargo.lock`.
 The renderer is built separately from the sibling gpui-toolkit checkout.
 
 ```sh
-make generate-check generate-fmt generate-clippy generate-test
+just workspace-check workspace-fmt workspace-clippy workspace-test
 ```
 
 Native integration tests cover TOML validation, measurement loading, graph
 outputs, missing-image regeneration, and headphone graphs and EQ selection.
 The Python reference extensions are optional. Install them with
-`make python-reference` when running their parity tests.
+`just python-reference` when running their parity tests.

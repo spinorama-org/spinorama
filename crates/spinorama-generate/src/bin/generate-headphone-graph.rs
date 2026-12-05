@@ -2,7 +2,7 @@
 //!
 //! Rust replacement for the `--headphones` mode of Python
 //! `scripts/generate_graphs.py` (`generate_headphone_graphs`), which is
-//! invoked from `update_website.sh` as
+//! invoked from `just update-website` as
 //! `generate_graphs.py --headphones [--force]`.
 //!
 //! For every headphone in the catalogue it writes, mirroring Python:
@@ -19,7 +19,7 @@
 //!
 //! The catalogue is read from `dist/json/headphone_metadata.json`
 //! (written by `generate_headphone_meta.py`, which runs before graph
-//! generation in `update_website.sh`); override with `--metadata-json`.
+//! generation in `just update-website`); override with `--metadata-json`.
 //! Never spawns Python.
 
 // Rust guideline compliant 2026-10-09

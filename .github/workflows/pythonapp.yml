@@ -19,6 +19,7 @@ jobs:
         submodules: recursive
         token: ${{ secrets.MEASUREMENTS_READ_TOKEN }}
         persist-credentials: false
+    - uses: extractions/setup-just@v3
     - name: Set up Python 3.12
       uses: actions/setup-python@v6
       with:
@@ -37,7 +38,7 @@ jobs:
     - name: Install optional Python reference extensions for parity tests
       run: |
         source .venv/bin/activate
-        make python-reference
+        just python-reference
     - name: Test with pytest
       run: |
         PYTHONPATH=.:./src:./src/spinorama:./src/website:./scripts .venv/bin/python -m pytest tests

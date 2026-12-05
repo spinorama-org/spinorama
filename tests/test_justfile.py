@@ -8,21 +8,20 @@ import tempfile
 import unittest
 
 
-MAKEFILE = Path(__file__).resolve().parents[1] / "Makefile"
+JUSTFILE = Path(__file__).resolve().parents[1] / "justfile"
 
 
 class ImageBuildTests(unittest.TestCase):
     def test_website_rebuild_does_not_require_annotation_bindings(self):
         result = subprocess.run(
-            ["make", "--no-print-directory", "-n", "rebuild",
-             "MATURIN=UNWANTED_MATURIN", "WASM_PACK=UNWANTED_WASM_PACK"],
-            cwd=MAKEFILE.parent, capture_output=True, text=True, check=False,
+            ["just", "--dry-run", "rebuild"],
+            cwd=JUSTFILE.parent, capture_output=True, text=True, check=False,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertNotIn("UNWANTED_MATURIN", result.stdout)
-        self.assertNotIn("UNWANTED_WASM_PACK", result.stdout)
-        self.assertIn("--render-webp", result.stdout)
-        self.assertIn("scripts/generate_html.py", result.stdout)
+        self.assertNotIn("maturin", result.stderr.lower())
+        self.assertNotIn("wasm-pack", result.stderr.lower())
+        self.assertIn("--render-webp", result.stderr)
+        self.assertIn("scripts/generate_html.py", result.stderr)
 
     def run_images(self, fail_renderer=False):
         with tempfile.TemporaryDirectory() as directory:
@@ -32,9 +31,9 @@ class ImageBuildTests(unittest.TestCase):
             stub.write_text(
                 "#!/usr/bin/env python3\n"
                 "import json, os, sys\n"
-                "with open(os.environ['MAKE_TEST_LOG'], 'a') as output:\n"
+                "with open(os.environ['JUST_TEST_LOG'], 'a') as output:\n"
                 "    output.write(json.dumps(sys.argv[1:]) + '\\n')\n"
-                "if os.environ.get('MAKE_TEST_FAIL') and 'gpui-spinorama' in sys.argv:\n"
+                "if os.environ.get('JUST_TEST_FAIL') and 'gpui-spinorama' in sys.argv:\n"
                 "    sys.exit(9)\n"
             )
             stub.chmod(0o755)
@@ -45,16 +44,15 @@ class ImageBuildTests(unittest.TestCase):
             generator.chmod(0o755)
             # An existing file must not suppress the image-generation command.
             (root / "images").touch()
-            env = dict(os.environ, MAKE_TEST_LOG=str(log))
-            env.pop("MAKEFLAGS", None)
+            (root / "justfile").write_bytes(JUSTFILE.read_bytes())
+            env = dict(os.environ, JUST_TEST_LOG=str(log))
             if fail_renderer:
-                env["MAKE_TEST_FAIL"] = "1"
+                env["JUST_TEST_FAIL"] = "1"
             result = subprocess.run(
                 [
-                    "make", "--no-print-directory", "-j2", "-f", str(MAKEFILE),
-                    "images", f"CARGO={stub}", f"CARGO_TARGET_DIR={target}",
+                    "just", f"CARGO={stub}", f"CARGO_TARGET_DIR={target}",
                     "GPUI_TOOLKIT_DIR=/tmp/toolkit with spaces",
-                    "SPEAKER=Topping MA4", "VERSION=asr",
+                    "SPEAKER=Topping MA4", "VERSION=asr", "images",
                 ],
                 cwd=root, env=env, capture_output=True, text=True, check=False,
             )
@@ -65,10 +63,12 @@ class ImageBuildTests(unittest.TestCase):
         result, commands = self.run_images()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(len(commands), 3)
-        builds, render = commands[:2], commands[2]
-        self.assertEqual({cmd[cmd.index("-p") + 1] for cmd in builds},
-                         {"spinorama-generate", "gpui-spinorama"})
-        self.assertTrue(all("--release" in cmd for cmd in builds))
+        workspace, renderer, render = commands
+        self.assertEqual(workspace, ["build", "--release", "--workspace"])
+        self.assertEqual(renderer[renderer.index("-p") + 1], "gpui-spinorama")
+        self.assertEqual(renderer[renderer.index("--manifest-path") + 1],
+                         "/tmp/toolkit with spaces/Cargo.toml")
+        self.assertIn("--release", renderer)
         self.assertEqual(render[render.index("--speaker") + 1], "Topping MA4")
         self.assertEqual(render[render.index("--mversion") + 1], "asr")
         self.assertEqual(render[render.index("--render-images-bin") + 1],

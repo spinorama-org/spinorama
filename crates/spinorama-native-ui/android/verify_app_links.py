@@ -14,7 +14,7 @@ from xml.etree.ElementTree import Element, SubElement  # noqa: S405 - Builds ele
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
-from scripts.check_public_dist import APP_ID, APP_LINK_PATHS, android_app_link_components  # noqa: E402
+from scripts.check_public_dist import ANDROID_PACKAGE, APP_LINK_PATHS, android_app_link_components  # noqa: E402
 
 HANDLE_URLS = "delegate_permission/common.handle_all_urls"
 FINGERPRINT = re.compile(r"(?:[0-9A-Fa-f]{2}:){31}[0-9A-Fa-f]{2}")
@@ -212,8 +212,8 @@ def main() -> None:
         apk = args.apk.resolve()
         build_tools = args.build_tools.resolve()
         package, installed = installed_signers(apk, build_tools)
-        if package != APP_ID:
-            message = f"Expected a signed {APP_ID} release, got {package}."
+        if package != ANDROID_PACKAGE:
+            message = f"Expected a signed {ANDROID_PACKAGE} release, got {package}."
             raise ValueError(message)
         manifest = subprocess.run(
             [build_tools / "aapt2", "dump", "xmltree", "--file", "AndroidManifest.xml", apk],

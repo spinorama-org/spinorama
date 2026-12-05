@@ -4,7 +4,7 @@ import UIKit
 /// claims the single GPUI window; gpui-ios logs and ignores later scenes
 /// until the primary disconnects.
 final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
-    private static let sessionType = "org.spinorama.app.scene"
+    private static let sessionType = "org.spinorama.apps.scene"
     private static let sessionKey = "chartView"
     private static let fallbackURL = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)
         .first?.appendingPathComponent("spinorama-scene.json")

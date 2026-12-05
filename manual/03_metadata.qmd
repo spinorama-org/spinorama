@@ -19,13 +19,13 @@ From the repository root, install the UI dependencies and build the validator:
 python3.12 -m venv .venv
 source .venv/bin/activate
 python -m pip install -r requirements.txt
-make metaedit
+just metaedit
 ```
 
 To open an existing speaker directly:
 
 ```{.shell}
-make metaedit SPEAKER="Brand Model"
+just SPEAKER="Brand Model" metaedit
 ```
 
 You can also start the module with `PYTHONPATH=src`:
@@ -85,9 +85,9 @@ Klippel files. For graph-only sources, follow
 Validate metadata and measurement files before generating the website:
 
 ```{.shell}
-make check-meta
-make check-meta-files SPEAKER="Brand Model"
-make images SPEAKER="Brand Model"
+just check-meta
+just SPEAKER="Brand Model" check-meta-files
+just SPEAKER="Brand Model" images
 ```
 
 Images are written below `dist/speakers/<speaker>/<origin>/<version>/`.
@@ -98,7 +98,7 @@ Private graph payloads are written below `dist-private/speakers/`.
 Run the model, GPUI session, and native-validator save tests with:
 
 ```{.shell}
-make test-metaedit
+just test-metaedit
 ```
 
 Save tests use temporary catalogues and leave the measurements submodule unchanged.

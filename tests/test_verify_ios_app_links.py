@@ -7,7 +7,7 @@ import unittest
 from scripts import verify_ios_app_links as verifier
 from scripts.check_public_dist import apple_app_association
 
-APP_IDENTIFIER = "ABCDE12345.org.spinorama.app"
+APP_IDENTIFIER = "ABCDE12345.org.spinorama.apps"
 
 
 def entitlements(identifier=APP_IDENTIFIER, domains=None):
@@ -19,7 +19,7 @@ def entitlements(identifier=APP_IDENTIFIER, domains=None):
 
 class IosAppLinksTests(unittest.TestCase):
     def test_current_profile_permits_spinorama_app_links(self):
-        for domains in ([verifier.DOMAIN], ["*"]):
+        for domains in ([verifier.DOMAIN], ["*"], "*"):
             with self.subTest(domains=domains):
                 profile = {
                     "ExpirationDate": datetime.now(UTC).replace(tzinfo=None) + timedelta(days=1),
@@ -49,7 +49,7 @@ class IosAppLinksTests(unittest.TestCase):
             verifier.signed_app_identifier(entitlements(), APP_IDENTIFIER), APP_IDENTIFIER
         )
         with self.assertRaisesRegex(ValueError, "different application identifiers"):
-            verifier.signed_app_identifier(entitlements(), "ZYXWV12345.org.spinorama.app")
+            verifier.signed_app_identifier(entitlements(), "ZYXWV12345.org.spinorama.apps")
         with self.assertRaisesRegex(ValueError, "must include"):
             verifier.signed_app_identifier(
                 entitlements(domains=[f"{verifier.DOMAIN}?mode=developer", "*"]), APP_IDENTIFIER
@@ -59,7 +59,7 @@ class IosAppLinksTests(unittest.TestCase):
         association = apple_app_association(APP_IDENTIFIER)
         verifier.verify_association(association, APP_IDENTIFIER)
         with self.assertRaisesRegex(ValueError, "apple_app_id_prefix"):
-            verifier.verify_association(association, "ZYXWV12345.org.spinorama.app")
+            verifier.verify_association(association, "ZYXWV12345.org.spinorama.apps")
         association["applinks"]["details"][0]["components"].remove({"/": "/compare.html"})
         with self.assertRaisesRegex(ValueError, "supported Spinorama routes"):
             verifier.verify_association(association, APP_IDENTIFIER)

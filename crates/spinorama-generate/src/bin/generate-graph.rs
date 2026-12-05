@@ -451,7 +451,7 @@ fn outputs_complete(payload_dir: &Path, output_dir: &Path, extension: &str) -> b
 /// A rerun whose figure JSONs were unchanged, whose renderer binary
 /// is unchanged (see `renderer_spec`), and whose PNG/WebP outputs
 /// are complete does no rendering work, which keeps the batch mode
-/// of `update_website.sh` incremental. Explicit renderer paths are
+/// of `just update-website` incremental. Explicit renderer paths are
 /// fingerprinted too, so shared Cargo target directories stay fresh.
 fn render_if_stale(
     args: &Args,

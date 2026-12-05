@@ -16,6 +16,7 @@ complete environment. The Python environment can also be installed separately.
 |---|---|---|
 | Python | 3.12 (setup scripts) | Python tools and metadata manager |
 | Git | Any recent version | Source checkout and contributions |
+| [just](https://just.systems/man/en/packages.html) | Tested with 1.59 | Run repository recipes |
 | Node.js/npm | LTS | Website build and JavaScript tests |
 | Rust/cargo | Current stable | Generators, metadata validation, and API |
 | Quarto | Current | Documentation build |
@@ -29,27 +30,27 @@ Clone the repository and run the setup script from its root:
 ```{.shell}
 git clone https://github.com/spinorama-org/spinorama.git
 cd spinorama
-make setup
+just setup
 ```
 
-`make install` installs only dependencies: Python packages in `.venv`, a minimal
+`just install` installs only dependencies: Python packages in `.venv`, a minimal
 Rust toolchain through user-local rustup, and JavaScript packages from the lockfile.
-`make setup` also prepares website assets and builds the Rust generators and API.
+`just setup` also prepares website assets and builds the Rust generators and API.
 Neither command installs system packages or runs linting. Install Python 3.12,
 Node.js/npm, Git, and a C compiler/linker beforehand. Set `SPINORAMA_PYTHON` to
 select a Python executable. Existing `CARGO_HOME` and `RUSTUP_HOME` are respected;
 the defaults are `~/.cargo` and `~/.rustup`.
 
-Use `make install-dev` for Python test and lint tools, rustfmt, and Clippy. Use
-`make python-reference` for optional Python extensions. Selenium browser tests
+Use `just install-dev` for Python test and lint tools, rustfmt, and Clippy. Use
+`just python-reference` for optional Python extensions. Selenium browser tests
 need `python -m pip install -e '.[browser]'` in the activated environment.
-Run `make python-reference` before `make test-python` for the full Python
+Run `just python-reference` before `just test-python` for the full Python
 reference suite; native Rust tests do not need Python extensions.
 
 Activate the environment in every new Bash or Zsh session:
 
 ```{.shell}
-source env.sh
+eval "$(just env)"
 ```
 
 ### Windows
@@ -87,7 +88,7 @@ Development, browser, and reference tools are opt-in extras in `pyproject.toml`.
 To activate the installed environment without downloading anything, source:
 
 ```{.shell}
-source env.sh
+eval "$(just env)"
 ```
 
 The script also works when sourced through its absolute path from another directory.
@@ -98,10 +99,10 @@ It reuses the current SSH agent and leaves your working directory unchanged.
 Open the Python GPUI metadata manager with:
 
 ```{.shell}
-make metaedit
+just metaedit
 ```
 
-Use `make metaedit SPEAKER="Brand Model"` to open an existing speaker directly.
+Use `just SPEAKER="Brand Model" metaedit` to open an existing speaker directly.
 See [Add speaker metadata](03_metadata.qmd) for TOML editing and validation.
 
 Compute graphs and preference scores from a directory of measurements with:
@@ -122,7 +123,7 @@ From the repository root, with the virtual environment active:
 ```{.shell}
 PYTHONPATH=src pytest -q tests
 npx vitest
-make check-meta
+just check-meta
 ```
 
 Run the deployed-site checks with Chromium:
@@ -130,10 +131,10 @@ Run the deployed-site checks with Chromium:
 ```{.shell}
 npm install
 npx playwright install chromium
-make test-dev
+just test-dev
 ```
 
-`make test-dev` runs Vitest against `https://dev.spinorama.org`. It checks
+`just test-dev` runs Vitest against `https://dev.spinorama.org`. It checks
 JavaScript asset loading, pagination across up to five available pages, and search.
 The checks select a speaker from the live catalogue and accept changes to speaker
 names, counts, and ordering between runs. HTTP errors,
@@ -166,7 +167,7 @@ generated assets.
 Run the headphone pipeline from the repository root:
 
 ```{.shell}
-./update_headphones.sh dev
+just update-headphones dev
 ```
 
 The script builds the Rust generators and GPUI renderer, refreshes the ASR
@@ -176,12 +177,12 @@ and HTML before deployment. A failed step stops the update.
 To rebuild one headphone locally with the existing catalogue:
 
 ```{.shell}
-./update_headphones.sh --headphone "Brand Model" --force --skip-catalogue-refresh --skip-deploy
+just update-headphones --headphone "Brand Model" --force --skip-catalogue-refresh --skip-deploy
 ```
 
 Use `--skip-build` to reuse compiled binaries and `--skip-check-html` to skip
 the Docker-based HTML validator. `--jobs N` controls EQ and graph workers.
-Use `./update_headphones.sh --help` for all options.
+Use `just update-headphones --help` for all options.
 
 ## Build the documentation
 

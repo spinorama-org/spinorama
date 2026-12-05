@@ -49,7 +49,7 @@ class AndroidAppLinksTests(unittest.TestCase):
 
     def verify_association(self, statements: list[dict]) -> set[str]:
         self.assetlinks.write_text(json.dumps(statements))
-        return verifier.associated_signers(self.assetlinks, check_public_dist.APP_ID)
+        return verifier.associated_signers(self.assetlinks, check_public_dist.ANDROID_PACKAGE)
 
     def test_accepts_the_manifest_and_website_generated_routes(self):
         verifier.verify_manifest(self.manifest)

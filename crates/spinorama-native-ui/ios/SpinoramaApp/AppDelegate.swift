@@ -50,7 +50,7 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
     }
 }
 
-private let startupSignposter = OSSignposter(subsystem: "org.spinorama.app", category: .pointsOfInterest)
+private let startupSignposter = OSSignposter(subsystem: "org.spinorama.apps", category: .pointsOfInterest)
 
 private func reportStartupFrame(_ content: UnsafePointer<CChar>) {
     startupSignposter.emitEvent("Startup content ready", "\(String(cString: content), privacy: .public)")

@@ -19,9 +19,9 @@ From the `spinorama` directory, run:
 git clone https://github.com/spinorama-org/spinorama-pictures.git ../spinorama-pictures
 ```
 
-`make build`, `make build-dev`, `make build-dev-full`, and `make build-dev-site`
+`just build`, `just build-dev`, `just build-dev-full`, and `just build-dev-site`
 copy these prepared images to `dist/pictures` without converting them. Run
-`make pictures` to update only pictures and manual images. If the sibling
+`just pictures` to update only pictures and manual images. If the sibling
 `web/` directory is missing, the script warns with clone instructions and
 continues without updating product pictures.
 
@@ -53,63 +53,96 @@ This library provides an easy way to view, compare or analyse speakers data. Thi
 
 ## Development setup
 
-### Prerequisites
+### Install system tools on Linux or macOS
 
-| Tool | Version | Notes |
-|------|---------|-------|
-| Python | 3.12 | |
-| Node.js / npm | LTS | |
-| git | any | |
-| C compiler / linker | platform default | Native Rust builds; MSVC Build Tools on Windows |
+- Install Git, `curl`, and a C compiler and linker. On macOS, run
+  `xcode-select --install` to install the Command Line Tools. On Ubuntu,
+  run `sudo apt install git curl build-essential`.
+- Install Python 3.12 with `venv` support. On macOS with Homebrew, run
+  `brew install python@3.12`. On Ubuntu 24.04, run
+  `sudo apt install python3.12 python3.12-venv`. See [Python downloads](https://www.python.org/downloads/).
+- Install Node.js 26 LTS with its bundled npm. Check with `node --version`
+  and `npm --version`. See [Node.js downloads](https://nodejs.org/en/download/).
+- Install `just` and confirm it is on your `PATH` with `just --version`.
+  The recipes have been tested with 1.59. On macOS with Homebrew, run
+  `brew install just`. See [just installation options](https://just.systems/man/en/packages.html).
 
-### Linux / macOS
+The project setup uses an existing rustup-managed toolchain or installs stable
+Rust through [rustup](https://rustup.rs/). To install `just` with Cargo, run
+the rustup installer first, open a new terminal, and run `cargo install just --locked`.
+
+### Install project dependencies on Linux or macOS
+
+From the repository root, run:
 
 ```bash
-make install
-source env.sh
+just install
+eval "$(just env)"
+just --list
 ```
 
-`make install` installs Python packages in `.venv`, Rust through rustup in the
-user's `~/.cargo` and `~/.rustup` directories, and JavaScript dependencies from
-the lockfile. It does not run a system package manager or change shell profiles.
-Existing `CARGO_HOME` and `RUSTUP_HOME` settings are respected. Install Python
-3.12, Node.js/npm, Git, and a C compiler/linker beforehand. Use
-`SPINORAMA_PYTHON=/path/to/python3.12 make install` to select Python explicitly.
+`just install` creates or reuses `.venv` and installs the Python packages in
+`requirements.txt`. It installs the JavaScript packages into `node_modules`
+with `npm ci`, using `package-lock.json`. Rustup uses `~/.cargo` and
+`~/.rustup` by default and respects existing `CARGO_HOME` and `RUSTUP_HOME` settings.
+Run `eval "$(just env)"` in each new Bash or Zsh session to activate the environment.
+For a website refresh without deployment, run `just update-website dev --skip-deploy`.
+For headphone data only, run `just update-headphones dev --skip-deploy`.
+Both recipes list their options with `--help`.
 
-`make setup` (or `./scripts/setup.sh`) also prepares website assets and builds
-the native generators and API. Installation does not run lint checks.
-`source env.sh` activates the environment without downloading packages.
+Run `just ios-sim` to launch the native app on a booted iPhone simulator.
+The native app guide covers signed TestFlight exports and Microsoft Store packaging.
+[Native release instructions](crates/spinorama-native-ui/README.md#prepare-an-ios-build-for-testflight)
 
-`requirements.txt` contains the Python runtime and metadata editor dependencies.
-Use `make install-dev` for pytest, Ruff, rustfmt, and Clippy. Install optional
-Python reference extensions with `make python-reference`. Selenium browser tests
-need `python -m pip install -e '.[browser]'` in the activated environment.
-Notebook and language-server tools are not installed by default. The full
-Python reference test suite requires `make python-reference` before
-`make test-python`; the native Rust tests do not require these extensions.
+To select a Python executable when creating the environment, run
+`SPINORAMA_PYTHON=/path/to/python3.12 just install`. If an existing `.venv`
+uses another Python version, move it aside before rerunning the installer.
+To reinstall just the JavaScript dependencies, run `just install-js`.
 
-### Windows (PowerShell)
+For a full build setup, run `just setup` in place of `just install`. It also
+prepares website assets and builds the Rust workspace in release mode. For
+data-dependent builds, initialize the private submodules as described in
+[Repository checkout](#repository-checkout).
 
-Install [Python 3.12](https://www.python.org/downloads/),
-[Node.js](https://nodejs.org/), [git](https://git-scm.com/), and MSVC Build Tools, then
-run:
+### Install test and lint tools
+
+- Run `just install-dev` for pytest, Ruff, rustfmt, and Clippy.
+- Run `just python-reference` before `just test-python` to build the Python
+  reference extensions.
+- Run `just test-js` for the frontend unit tests. For browser smoke tests,
+  run `npx playwright install chromium` before `just test-dev`.
+- For Selenium tests, activate the Python environment and run
+  `python -m pip install -e '.[browser]'`.
+
+Run Cargo commands for the entire Rust workspace from the repository root.
+
+```sh
+just workspace-build
+just workspace-check
+just workspace-fmt
+just workspace-clippy
+just workspace-test
+```
+
+### Set up on Windows with PowerShell
+
+Install Python 3.12 with `python` on your `PATH`, Node.js 26 LTS with npm,
+Git, and Visual Studio Build Tools with the Desktop development with C++
+workload. From the repository root, run the PowerShell setup script:
 
 ```powershell
 .\scripts\setup.ps1
 ```
 
-The PowerShell script uses `.venv` and user-local rustup too. Pass `-InstallOnly`
-to skip asset generation and native compilation. It enables `PYTHONUTF8=1` in
-the current session so that Python reads files as UTF-8.
-
-If you prefer to set it yourself:
+The script installs Python packages in `.venv`, installs Rust through
+user-local rustup, and runs `npm ci`. Pass `-InstallOnly` to skip asset
+generation and native compilation. In each new PowerShell session, run these
+commands from the repository root to activate the Python environment:
 
 ```powershell
-# Current session only
+.\.venv\Scripts\Activate.ps1
+$env:PYTHONPATH = "$PWD;$PWD\src;$PWD\src\website;$PWD\scripts"
 $env:PYTHONUTF8 = "1"
-
-# Persistent (user-level)
-[System.Environment]::SetEnvironmentVariable("PYTHONUTF8", "1", "User")
 ```
 
 ## Private-data CI
@@ -130,16 +163,16 @@ Spinorama Python distribution.
 
 ### Test graph display options locally
 
-Generate the site and speaker graphs first (`make build-dev-full` and `make graphs`). Run `make graph-dev` and open a graph at `http://localhost:8888`. This serves the current graph preference scripts and routes graph rendering to a locally built API using `dist-private/speakers` and `dist-private/headphones`. Changes to those scripts take effect on reload; restart the server after changing Rust code. The local server allows 1,000 new graph renders per minute by default; set `GRAPH_DEV_RENDER_LIMIT` to change that limit.
+Generate the site and speaker graphs first (`just build-dev-full` and `just graphs`). Run `just graph-dev` and open a graph at `http://localhost:8888`. This serves the current graph preference scripts and routes graph rendering to a locally built API using `dist-private/speakers` and `dist-private/headphones`. Changes to those scripts take effect on reload; restart the server after changing Rust code. The local server allows 1,000 new graph renders per minute by default; set `GRAPH_DEV_RENDER_LIMIT` to change that limit.
 
-For a smaller refresh, run `make images-dev` after building the site. It recomputes the graph data and PNG/WebP images for the 20 speakers on the default home page, using the built site's metadata and the same date ordering as the page. All available measurements for those speakers are included. Set `DEV_GRAPH_COUNT` to change the number, or `JOBS` to change the number of generator workers. The command updates local files; deploy the site separately if needed.
+For a smaller refresh, run `just images-dev` after building the site. It recomputes the graph data and PNG/WebP images for the 20 speakers on the default home page, using the built site's metadata and the same date ordering as the page. All available measurements for those speakers are included. Set `DEV_GRAPH_COUNT` to change the number, or `JOBS` to change the number of generator workers. The command updates local files; deploy the site separately if needed.
 
-In another terminal, run `make test-graph-dev` to check that the real rendered image changes when switching colors and themes. The default test uses Moondrop MM3A; set `SPINORAMA_GRAPH_PATH` to another generated standalone graph page if needed. `DEV_PORT` selects a different port for both commands.
+In another terminal, run `just test-graph-dev` to check that the real rendered image changes when switching colors and themes. The default test uses Moondrop MM3A; set `SPINORAMA_GRAPH_PATH` to another generated standalone graph page if needed. `DEV_PORT` selects a different port for both commands.
 
 To export pictures for one speaker without a browser, run:
 
 ```sh
-make graph-variants SPEAKER="Moondrop MM3A"
+just SPEAKER="Moondrop MM3A" graph-variants
 ```
 
 Open `output/graph-variants/Moondrop MM3A/` to inspect the light and dark WebP files. The command includes available measurement and EQ versions for graphs supported by the on-demand renderer, including radar graphs, globes, 2D and 3D contours, EQ response graphs, histograms, and the combined EQ summary. Set `VERSION=asr` or `GRAPH="On Axis"` to narrow the output. Contours and globes use a colorscale in both palette variants.

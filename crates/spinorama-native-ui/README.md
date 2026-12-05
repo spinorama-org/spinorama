@@ -469,38 +469,74 @@ connected to cache its published text file for offline use.
 
 | Target | Command | Notes |
 |---|---|---|
-| macOS | `make native-ui-macos` | Disk image in `build/native/macos/` |
-| Linux | `make native-ui`, then `make native-ui-linux-deb` on Debian or Ubuntu | Package in `build/native/linux/` |
-| Windows | Build the x86-64 release binary, then run `make native-ui-windows` | Installer in `build/native/windows-x86_64/` |
+| macOS | `just native-ui-macos` | Disk image in `build/native/macos/` |
+| Linux | `just workspace-build`, then `just native-ui-linux-deb` on Debian or Ubuntu | Package in `build/native/linux/` |
+| Windows | Build the x86-64 release binary, then run `just native-ui-windows` | Installer in `build/native/windows-x86_64/` |
 | iOS | `cd crates/spinorama-native-ui/ios && xcodegen generate` | Open `Spinorama.xcodeproj` and build the Spinorama scheme |
 | Android | `crates/spinorama-native-ui/android/build-rust.sh && cd crates/spinorama-native-ui/android/gradle && ./gradlew assembleDebug` | Needs cargo-ndk, NDK 27.x, Android SDK Platform 36, and a JDK. The debug APK is in `app/build/outputs/apk/debug/`. |
 
 Type-check both mobile hosts from macOS with
-`make native-ui-check-mobile`.
+`just native-ui-check-mobile`.
 
 Android uses the IBM Plex Sans and Lilex fonts from the pinned GPUI toolkit
 for SVG chart text. The APK includes both font notices in `assets/font-notices/`.
 
-Xcode builds the Rust library for its selected iOS platform. Install the
-`aarch64-apple-ios` and `aarch64-apple-ios-sim` Rust targets to build for both
-device and simulator. To create a signed device archive, select your team
-under **Signing & Capabilities**, choose **Any iOS Device**, and select
-**Product > Archive**. The provisioning profile for `org.spinorama.app`
-must include **Associated Domains**.
+### Run on the iOS simulator
 
-To check the profile before archiving, run this command from the repository
-root. Use the App ID prefix it prints when configuring the website.
+Install Xcode, an iOS simulator runtime, XcodeGen and the Rust targets below.
+From the repository root, run these commands on an Apple silicon Mac.
 
 ```sh
-python3 -m scripts.verify_ios_app_links profile path/to/Spinorama.mobileprovision
+rustup target add aarch64-apple-ios-sim aarch64-apple-ios
+xcrun simctl list devices available
+just ios-sim <device-UUID>
 ```
 
-The iOS Release app includes a privacy manifest for local file metadata
-and in-app timing. Check the manifest in the device archive. [Apple’s required-reason API guidance](https://developer.apple.com/documentation/bundleresources/describing-use-of-required-reason-api)
+If your simulator is already booted, run `just ios-sim` with no argument.
+The recipe builds the Release app, installs it, launches it and opens the simulator window in Device Hub or Simulator.
+
+### Prepare an iOS build for TestFlight
+
+1. Register the explicit App ID `org.spinorama.apps`, enable **Associated Domains**, and select that ID when creating the iOS app record in App Store Connect.
+2. Generate an **App Store Connect** provisioning profile for the ID using your **Apple Distribution** certificate. The certificate's private key must be available in your Mac's Keychain. [Apple provisioning guide](https://developer.apple.com/help/account/provisioning-profiles/create-an-app-store-provisioning-profile/)
+3. From the repository root, run the recipe with the downloaded profile and a new build number for this marketing version. For example:
+
+   ```sh
+   just testflight "$HOME/Downloads/Spinorama.mobileprovision" 3
+   ```
+
+The recipe installs the profile in Xcode's user profile library, archives the device app,
+exports it and verifies the IPA's signature, profile, bundle ID, build number,
+privacy manifest and universal-link entitlement. It prints the IPA path under
+`build/native/ios-store/`. Upload that IPA using Transporter. Once Apple processes
+the build, select it in App Store Connect under **TestFlight**. [Upload builds](https://developer.apple.com/help/app-store-connect/manage-builds/upload-builds)
+
+For a local device build before you have the profile, run `just ios-archive 3`.
+The output is an unsigned `.xcarchive`. The website's
+`conf/mobile-app-signing.json` needs the App ID prefix from the verified profile
+for universal links. See **Publish mobile app links** below.
+
+### Prepare a Microsoft Store build
+
+On a Windows x64 build machine, install Rust's MSVC toolchain, Visual Studio C++
+build tools, the Windows SDK (including `fxc.exe` and `MakeAppx.exe`), Python with
+Pillow, Git Bash and just. Copy the package name, publisher and publisher display
+name from the app's **Product identity** page in Partner Center. From Git Bash:
 
 ```sh
-plutil -lint path/to/Spinorama.xcarchive/Products/Applications/Spinorama.app/PrivacyInfo.xcprivacy
+just microsoft-store --identity "$PACKAGE_NAME" --publisher "$PACKAGE_PUBLISHER" \
+  --publisher-display-name "$PUBLISHER_DISPLAY_NAME" --version 1.0.0.0
 ```
+
+The recipe builds the x64 executable, verifies its Direct3D shaders, and packages
+it with its icons and `spinorama://` handler. Upload the resulting `.msix` from
+`build/native/windows-store/` to Partner Center. Use `--display-name` if the
+reserved product name differs from Spinorama, `--binary` to package a prebuilt
+x64 executable, or `--certificate-thumbprint` to sign a package for local installation.
+Use a four-part version with a positive major version and a final zero.
+[Microsoft Store package requirements](https://learn.microsoft.com/en-us/windows/apps/publish/publish-your-app/msix/app-package-requirements)
+
+### Prepare an Android release
 
 For an Android release, supply these values through the environment and run
 `./gradlew assembleRelease bundleRelease` from the Gradle directory.
@@ -529,7 +565,7 @@ of `application-identifier` in the signed iOS app. Set
 users install. For Google Play releases, use the Play App Signing certificate.
 The file contains public signing identifiers. [Apple associated domains](https://developer.apple.com/documentation/xcode/supporting-associated-domains) · [Android website associations](https://developer.android.com/training/app-links/configure-assetlinks)
 
-Run `make build` and `make check-public-dist`. The production build writes
+Run `just build` and `just check-public-dist`. The production build writes
 the configured platform files under `dist/.well-known/`. The production
 nginx configuration serves these files directly as JSON over HTTPS.
 
@@ -561,12 +597,12 @@ Spinorama.
 
 ### Install the desktop apps
 
-On macOS, run `make native-ui-macos` from the repository root with Python 3
+On macOS, run `just native-ui-macos` from the repository root with Python 3
 and the Xcode command-line tools installed. Open the disk image and drag
 **Spinorama** onto **Applications**. The installed app handles
 `spinorama://open/` links, including `spinorama://open/statistics.html`.
 
-The Make target uses ad hoc signing for local installs. For distribution, use
+The macOS recipe uses ad hoc signing for local installs. For distribution, use
 a Developer ID Application signing identity and a Keychain profile created
 with `xcrun notarytool store-credentials`. The following command submits the
 disk image to Apple, staples the ticket, and verifies the result.
@@ -594,17 +630,17 @@ GPUI_FXC_PATH="/absolute/path/to/fxc-wrapper" \
 RUSTFLAGS="-C target-feature=+crt-static" \
   cargo xwin build --release -p spinorama-native-ui --bin spinorama \
   --target x86_64-pc-windows-msvc --target-dir target/windows-release
-make native-ui-windows WINDOWS_BINARY=target/windows-release/x86_64-pc-windows-msvc/release/spinorama.exe
+just WINDOWS_BINARY=target/windows-release/x86_64-pc-windows-msvc/release/spinorama.exe native-ui-windows
 ```
 
-Install NSIS before running `make native-ui-windows`. The target checks the
+Install NSIS before running `just native-ui-windows`. The target checks the
 executable for compiled vertex and pixel shaders before packaging. The
 installer adds a Start menu shortcut and handles `spinorama://open/` links
 for your Windows account. Uninstall Spinorama from **Installed apps**.
 
 For Debian or Ubuntu, build on the distribution and architecture where you
 plan to install. Install the GPUI development libraries, `dpkg-dev`, and
-Python 3.11 or newer. Run `make native-ui` and `make native-ui-linux-deb`.
+Python 3.11 or newer. Run `just workspace-build` and `just native-ui-linux-deb`.
 Install the resulting package with `sudo apt install ./path/to/spinorama.deb`.
 The package adds a **Spinorama** launcher and registers `spinorama://open/`
 links with the desktop.
@@ -637,8 +673,8 @@ fetches measurements from the public Spinorama API.
 
 ## Run the regression tests
 
-From the repository root, run `make test-native` for native unit and GPUI
-interaction tests. On a Metal-capable Mac, run `make test-native-replay` to
+From the repository root, run `just workspace-test` to include native unit
+and GPUI interaction tests. On a Metal-capable Mac, run `just test-native-replay` to
 exercise the app against a local HTTP fixture and compare its screenshots.
 The replay uses the Python interpreter selected by `PYTHON` and requires
 Pillow. CI uses Pillow 13.0.0.
@@ -653,7 +689,7 @@ Replays write screenshots and HTTP requests to `target/native-replay`. A visual
 difference also writes the baseline, actual frame, and highlighted pixels in
 `differences/`. The pull-request suite covers desktop and phone. To include
 the nightly dark theme with large text, run
-`make test-native-replay NATIVE_REPLAY_FLAGS=--matrix`. Review the captures
+`just NATIVE_REPLAY_FLAGS=--matrix test-native-replay`. Review the captures
 before updating the reference images with
 `python scripts/compare_native_visuals.py target/native-replay --matrix --approve`.
 
@@ -796,7 +832,7 @@ for each run. The plot command takes the same measurement link as Android.
 ```
 
 Measure from the process launch on the timeline to the **Startup content
-ready** event in the `org.spinorama.app` subsystem. The event uses the same
+ready** event in the `org.spinorama.apps` subsystem. The event uses the same
 content labels as Android. The arguments open the selected screen directly
 for the trial. Record device and cache state for each launch.
 [Apple app launch profiling](https://developer.apple.com/documentation/xcode/reducing-your-app-s-launch-time)

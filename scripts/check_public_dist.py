@@ -41,7 +41,8 @@ NATIVE_CATALOGUE_FILES = (
     "headphone_eqdata.json",
 )
 APP_SIGNING = pathlib.Path(__file__).resolve().parents[1] / "conf/mobile-app-signing.json"
-APP_ID = "org.spinorama.app"
+ANDROID_PACKAGE = "org.spinorama.app"
+IOS_BUNDLE_ID = "org.spinorama.apps"
 APPLE_ASSOCIATION = ".well-known/apple-app-site-association"
 ANDROID_ASSOCIATION = ".well-known/assetlinks.json"
 APP_ASSOCIATIONS = (APPLE_ASSOCIATION, ANDROID_ASSOCIATION)
@@ -465,7 +466,7 @@ def app_associations() -> dict[str, str]:
 
     result = {}
     if apple_prefix is not None:
-        result[APPLE_ASSOCIATION] = apple_app_association(f"{apple_prefix}.{APP_ID}")
+        result[APPLE_ASSOCIATION] = apple_app_association(f"{apple_prefix}.{IOS_BUNDLE_ID}")
     if fingerprints:
         relation = "delegate_permission/common.handle_all_urls"
         result[ANDROID_ASSOCIATION] = [
@@ -473,7 +474,7 @@ def app_associations() -> dict[str, str]:
                 "relation": [relation],
                 "target": {
                     "namespace": "android_app",
-                    "package_name": APP_ID,
+                    "package_name": ANDROID_PACKAGE,
                     "sha256_cert_fingerprints": sorted({value.upper() for value in fingerprints}),
                 },
                 "relation_extensions": {

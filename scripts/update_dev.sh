@@ -44,7 +44,7 @@ prod_bundles=$(grep -lF "https://www.spinorama.org" dist/js/meta-*.js 2>/dev/nul
 if [ -n "$prod_bundles" ]; then
     echo "KO found prod url in dev JS bundle (dist/js/meta-*)"
     printf '%s\n' "$prod_bundles"
-    echo "Rebuild for dev with: make build-dev-site"
+    echo "Rebuild for dev with: just build-dev-site"
     exit 1;
 else
     echo "OK checking for prod site in dev JS bundle"
@@ -78,4 +78,4 @@ if [ -n "$changes" ]; then
     exit 1
 fi
 echo "OK: destination contents verified"
-echo "API code changes require: make deploy-binaries-dev, then restart spinorama-api on web01.spin."
+echo "API code changes require: just deploy-binaries-dev, then restart spinorama-api on web01.spin."

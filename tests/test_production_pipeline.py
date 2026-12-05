@@ -24,6 +24,7 @@ def test_dev_deploy_identifies_production_metadata_bundle_before_sync(tmp_path):
     script = tmp_path / "scripts/update_dev.sh"
     script.parent.mkdir()
     shutil.copy2(ROOT / "scripts/update_dev.sh", script)
+    shutil.copy2(ROOT / "scripts/dev_deploy_common.sh", script.parent)
     (tmp_path / "dist/js").mkdir(parents=True)
     (tmp_path / "dist/index.html").write_text("dev page")
     (tmp_path / "dist/js/meta-v1.min.js").write_text('const site="https://www.spinorama.org";')
@@ -37,7 +38,7 @@ def test_dev_deploy_identifies_production_metadata_bundle_before_sync(tmp_path):
     )
     assert result.returncode != 0
     assert "dist/js/meta-v1.min.js" in result.stdout
-    assert "make build-dev-site" in result.stdout
+    assert "just build-dev-site" in result.stdout
     assert "Sync" not in result.stdout
 
 
@@ -45,7 +46,7 @@ def test_dev_deploy_identifies_production_metadata_bundle_before_sync(tmp_path):
     "failure", ["", "generate-headphone-graph", "generate-peq-headphone", "missing-eq"]
 )
 def test_full_website_requires_headphone_outputs_and_orders_scores(tmp_path, failure):
-    shutil.copy2(ROOT / "update_website.sh", tmp_path)
+    shutil.copy2(ROOT / "justfile", tmp_path)
     (tmp_path / "scripts").mkdir(exist_ok=True)
     shutil.copy2(ROOT / "scripts/website_speaker_graphs.py", tmp_path / "scripts")
     log = tmp_path / "commands.jsonl"
@@ -84,7 +85,7 @@ if name == 'generate-headphone-meta' and not pathlib.Path('score-ready').exists(
     ]:
         executable(tmp_path / path, shim)
     result = subprocess.run(
-        [shutil.which("bash"), "update_website.sh", "--skip-build"],
+        [shutil.which("just"), "update-website", "--skip-build"],
         cwd=tmp_path,
         env=dict(
             os.environ,
@@ -287,6 +288,7 @@ if name == 'ssh':
     if args[1].startswith('mktemp '): print(os.environ['NGINX_STAGE'])
     elif args[1] == 'sh':
         script = sys.stdin.read().replace('/etc/nginx', os.environ['NGINX_DEST'])
+        script = script.replace('/home/spin/run', os.environ['NGINX_RUN'])
         sys.exit(subprocess.run(['sh', '-s', '--', args[-1]], input=script, text=True).returncode)
     # Cleanup is owned by the pytest temporary directory.
 elif name == 'scp':
@@ -296,7 +298,14 @@ elif name == 'scp':
     )
     for name in ["ssh", "scp"]:
         executable(tmp_path / "commands" / name, shim)
-    executable(tmp_path / "commands/sudo", '#!/bin/sh\nshift\nexec "$@"\n')
+    executable(
+        tmp_path / "commands/sudo",
+        '#!/bin/sh\nshift\n'
+        'if [ "$1 $2" = "install -d" ]; then\n'
+        '    [ "$*" = "install -d -m 2750 -o spin -g www-data $NGINX_RUN/api-proxy" ] || exit 2\n'
+        '    exec mkdir -p "$NGINX_RUN/api-proxy"\n'
+        'fi\nexec "$@"\n',
+    )
     executable(tmp_path / "commands/nginx", '#!/bin/sh\nexit "$NGINX_STATUS"\n')
     executable(tmp_path / "commands/systemctl", "#!/bin/sh\nexit 0\n")
     result = subprocess.run(
@@ -307,6 +316,7 @@ elif name == 'scp':
             PATH=f"{tmp_path / 'commands'}:{os.environ['PATH']}",
             NGINX_STAGE=str(stage),
             NGINX_DEST=str(destination),
+            NGINX_RUN=str(tmp_path / "run"),
             NGINX_STATUS="42" if invalid else "0",
         ),
         capture_output=True,

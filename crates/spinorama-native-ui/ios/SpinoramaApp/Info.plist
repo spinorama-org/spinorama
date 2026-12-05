@@ -24,7 +24,7 @@
     <array>
         <dict>
             <key>CFBundleURLName</key>
-            <string>org.spinorama.app</string>
+            <string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
             <key>CFBundleURLSchemes</key>
             <array><string>spinorama</string></array>
         </dict>
@@ -33,11 +33,11 @@
     <true/>
     <key>UIApplicationSupportsIndirectInputEvents</key>
     <true/>
-    <key>UILaunchStoryboardName</key>
-    <string></string>
+    <key>UILaunchScreen</key>
+    <dict/>
     <key>UIRequiredDeviceCapabilities</key>
     <array>
-        <string>armv7</string>
+        <string>arm64</string>
         <string>metal</string>
     </array>
     <key>UISupportedInterfaceOrientations</key>

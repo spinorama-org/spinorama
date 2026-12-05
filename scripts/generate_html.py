@@ -433,7 +433,7 @@ def generate_speaker(
                 )
                 print("Regenerate graph payloads and metadata with:")
                 print(
-                    f'make graphs SPEAKER="{speaker_name}"'
+                    f'just SPEAKER="{speaker_name}" graphs'
                 )
                 print("./target/release/generate-meta --metadata-dir datas/measurements")
                 raise
@@ -572,7 +572,7 @@ def main():
     with open(metadata_json_filename, "r") as f:
         meta = json.load(f)
 
-    # Keep the filter in sync when building without update_website.sh.
+    # Keep the filter in sync when building without just update-website.
     os.makedirs(cpaths.CPATH_BUILD_WEBSITE, exist_ok=True)
     write_if_different(
         "\n".join(reviewer_options(meta)) + "\n",

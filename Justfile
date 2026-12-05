@@ -1,0 +1,483 @@
+# Common development commands for Spinorama.
+root := justfile_directory()
+export PYTHON := env("PYTHON", if os() == "windows" { "python" } else { root / ".venv/bin/python3" })
+export MATURIN := env("MATURIN", root / ".venv/bin/maturin")
+export CARGO := env("CARGO", "cargo")
+export RUSTUP := env("RUSTUP", "rustup")
+export NPM := env("NPM", "npm")
+export CARGO_HOME := env("CARGO_HOME", home_directory() / ".cargo")
+export PATH := (CARGO_HOME / "bin") + PATH_VAR_SEP + env("PATH")
+export PYTHONPATH := ".:./src:./src/spinorama:./src/website:./scripts"
+export PYTHON_LINT_PATHS := env("PYTHON_LINT_PATHS", "src scripts tests")
+
+export CARGO_TARGET_DIR := env("CARGO_TARGET_DIR", root / "target")
+target_dir := absolute_path(CARGO_TARGET_DIR)
+NATIVE_TARGET_DIR := target_dir
+export GPUI_TOOLKIT_DIR := env("GPUI_TOOLKIT_DIR", clean(root / "../../gpui-toolkit"))
+export RENDER_TARGET_DIR := env("RENDER_TARGET_DIR", GPUI_TOOLKIT_DIR / "target")
+export RENDER_IMAGES_BIN := env("RENDER_IMAGES_BIN", RENDER_TARGET_DIR / "release/spinorama-render-images")
+export GENERATE_GRAPH_BIN := env("GENERATE_GRAPH_BIN", target_dir / "release/generate-graph")
+export METADATA_DIR := env("METADATA_DIR", "datas/measurements")
+export MEASUREMENTS_ROOT := env("MEASUREMENTS_ROOT", "datas/measurements")
+export JOBS := env("JOBS", "1")
+export SPEAKER := env("SPEAKER", "")
+export VERSION := env("VERSION", "")
+export GRAPH := env("GRAPH", "")
+
+export DEV_HOST := env("DEV_HOST", "127.0.0.1")
+export DEV_PORT := env("DEV_PORT", "8888")
+export DEV_URL := env("DEV_URL", "http://localhost:" + DEV_PORT)
+export GRAPH_DEV_RENDER_LIMIT := env("GRAPH_DEV_RENDER_LIMIT", "1000")
+export DEV_GRAPH_COUNT := env("DEV_GRAPH_COUNT", "20")
+export DEPLOY_DEV_URL := env("DEPLOY_DEV_URL", "https://dev.spinorama.org")
+export WINDOWS_BINARY := env("WINDOWS_BINARY", "target/x86_64-pc-windows-msvc/release/spinorama.exe")
+export LINUX_BINARY := env("LINUX_BINARY", "target/release/spinorama")
+export NATIVE_REPLAY_FLAGS := env("NATIVE_REPLAY_FLAGS", "")
+
+ANNOTATIONS_MANIFEST := "crates/spinorama-annotations/Cargo.toml"
+speaker_arg := if trim(SPEAKER) == "" { "" } else { "--speaker " + quote(SPEAKER) }
+version_arg := if trim(VERSION) == "" { "" } else { "--mversion " + quote(VERSION) }
+
+# List recipes and show how to override their settings.
+help:
+    @{{ quote(just_executable()) }} --justfile {{ quote(justfile()) }} --list
+    @echo 'Example: just SPEAKER="Topping MA4" images'
+    @printf 'SPEAKER and VERSION filter image generation. Defaults: GPUI_TOOLKIT_DIR=%s, JOBS=%s\n' "$GPUI_TOOLKIT_DIR" "$JOBS"
+
+# Install Python in .venv, Rust via user-local rustup, and locked JS dependencies.
+[group('install')]
+install:
+    ./scripts/setup.sh --install-only
+
+# Also install Python test and lint tools.
+[group('install')]
+install-dev: install
+    "$PYTHON" -m pip install -e '.[dev]'
+    "$RUSTUP" component add rustfmt clippy
+
+# Install dependencies, prepare website assets, and build native binaries.
+[group('install')]
+setup:
+    ./scripts/setup.sh
+
+# Install JavaScript dependencies from the lockfile.
+[group('install')]
+install-js:
+    "$NPM" ci
+
+# Build the optional Python annotation wheel with Maturin.
+[group('build')]
+annotation-wheel:
+    "$MATURIN" build --locked --release --manifest-path {{ quote(ANNOTATIONS_MANIFEST) }} --features python
+
+# Build and install the optional Python annotation extension with Maturin.
+rust-python:
+    "$MATURIN" develop --locked --release --manifest-path {{ quote(ANNOTATIONS_MANIFEST) }} --features python
+
+# Install optional extensions for Python reference and parity tests.
+[group('build')]
+python-reference:
+    "$PYTHON" -m pip install -e '.[dev,reference]'
+    cd src/spinorama/compute_scores_cython && "$PYTHON" setup.py build_ext --inplace
+    "$MATURIN" develop --release --manifest-path src/spinorama/compute_scores_rust/Cargo.toml
+    "$MATURIN" develop --locked --release --manifest-path {{ quote(ANNOTATIONS_MANIFEST) }} --features python
+
+# Type-check the whole Rust workspace.
+workspace-check:
+    "$CARGO" check --workspace
+
+# Check formatting of the whole Rust workspace.
+workspace-fmt:
+    "$CARGO" fmt --all -- --check
+
+# Lint the whole Rust workspace and deny warnings.
+workspace-clippy:
+    "$CARGO" clippy --workspace --all-targets -- -D warnings
+
+# Run all Rust workspace tests.
+workspace-test:
+    "$CARGO" test --workspace
+
+# Build all release binaries of the Rust workspace.
+workspace-build:
+    "$CARGO" build --release --workspace
+
+# Build the macOS release GPUI image renderer from GPUI_TOOLKIT_DIR.
+renderer-build:
+    CARGO_TARGET_DIR="$RENDER_TARGET_DIR" "$CARGO" build --release --manifest-path "$GPUI_TOOLKIT_DIR/Cargo.toml" -p gpui-spinorama --bin spinorama-render-images --features capture-bench
+
+# Generate private graph payloads; optional SPEAKER and VERSION filters.
+graphs: workspace-build
+    "$GENERATE_GRAPH_BIN" --metadata-dir "$METADATA_DIR" --measurements-root "$MEASUREMENTS_ROOT" {{ speaker_arg }} {{ version_arg }} --jobs "$JOBS"
+
+# Rebuild both binaries and regenerate PNG/WebP; optional SPEAKER and VERSION.
+images: workspace-build renderer-build
+    "$GENERATE_GRAPH_BIN" --metadata-dir "$METADATA_DIR" --measurements-root "$MEASUREMENTS_ROOT" {{ speaker_arg }} {{ version_arg }} --jobs "$JOBS" --render-images-bin "$RENDER_IMAGES_BIN" --render-png --render-webp --force
+
+# Regenerate graphs for the first 20 speakers on the local home page.
+images-dev: workspace-build renderer-build
+    @"$PYTHON" -c 'import os, sys; p="dist/json/metadata.json"; os.path.isfile(p) or sys.exit("Missing " + p + "; run just build-dev first")'
+    node scripts/generate_dev_graphs.mjs "dist/json/metadata.json" "$GENERATE_GRAPH_BIN" "$MEASUREMENTS_ROOT" "$RENDER_IMAGES_BIN" "$JOBS" "$DEV_GRAPH_COUNT"
+
+# Validate speaker metadata with the Rust generator.
+check-meta: workspace-build
+    "$GENERATE_GRAPH_BIN" --metadata-dir "$METADATA_DIR" --check-meta
+
+# Validate metadata and load measurement files; optional SPEAKER and VERSION filters.
+check-meta-files: workspace-build
+    "$GENERATE_GRAPH_BIN" --metadata-dir "$METADATA_DIR" --check-meta --check-files {{ speaker_arg }} {{ version_arg }}
+
+# Reject private graph data in the public website tree.
+check-public-dist:
+    "$PYTHON" scripts/check_public_dist.py dist
+
+# Build the macOS app and package it in a disk image.
+native-ui-macos:
+    python3 crates/spinorama-native-ui/macos/package.py --cargo "$CARGO"
+
+# Package the Windows x86-64 release binary (override with WINDOWS_BINARY).
+native-ui-windows:
+    @test -f "$WINDOWS_BINARY" || { echo "Build the Windows release binary first."; exit 1; }
+    python3 crates/spinorama-native-ui/windows/check_shaders.py "$WINDOWS_BINARY"
+    mkdir -p build/native/windows-x86_64
+    makensis -NOCD -DBINARY={{ quote(absolute_path(WINDOWS_BINARY)) }} \
+        -DOUTPUT={{ quote(root / "build/native/windows-x86_64/Spinorama-Setup-x86_64.exe") }} \
+        crates/spinorama-native-ui/windows/installer.nsi
+
+# Build, install and launch on a booted iOS simulator (or pass its device UUID).
+ios-sim device="booted":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    device={{ quote(device) }}
+    if [[ $device != booted ]]; then xcrun simctl bootstatus "$device" -b; fi
+    udid=$(xcrun simctl getenv "$device" SIMULATOR_UDID)
+    products="$PWD/build/native/ios/simulator/Build/Products/Release-iphonesimulator"
+    xcodegen generate --spec crates/spinorama-native-ui/ios/project.yml
+    xcodebuild -quiet -project crates/spinorama-native-ui/ios/Spinorama.xcodeproj -scheme Spinorama \
+        -configuration Release -destination "id=$udid" -derivedDataPath build/native/ios/simulator \
+        CONFIGURATION_BUILD_DIR="$products" build
+    app="$products/Spinorama.app"
+    xcrun simctl install "$udid" "$app"
+    xcrun simctl launch "$udid" "$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$app/Info.plist")"
+    developer_dir=${DEVELOPER_DIR:-$(xcode-select -p)}
+    device_hub="$developer_dir/../Applications/DeviceHub.app"
+    if [[ -d $device_hub ]]; then
+        open -a "$device_hub" "devices://device/open?id=$udid"
+    else
+        open -a "$developer_dir/Applications/Simulator.app" --args -CurrentDeviceUDID "$udid"
+    fi
+
+# Build an unsigned iOS device archive for local release checks.
+ios-archive build="2":
+    "$PYTHON" -m scripts.prepare_testflight --unsigned {{ quote(build) }}
+
+# Export and verify a signed IPA using the App Store Connect profile and an unused build number.
+testflight profile build:
+    "$PYTHON" -m scripts.prepare_testflight --profile {{ quote(profile) }} {{ quote(build) }}
+
+# Build the x64 MSIX with the Windows SDK. Run just microsoft-store --help for Partner Center inputs.
+[positional-arguments]
+microsoft-store *args:
+    @"$PYTHON" crates/spinorama-native-ui/windows/package_store.py "$@"
+
+# Package the Linux release binary for Debian or Ubuntu.
+native-ui-linux-deb:
+    sh crates/spinorama-native-ui/linux/package-deb.sh {{ quote(absolute_path(LINUX_BINARY)) }}
+
+# Type-check the iOS and Android host crates (needs NDK for Android).
+native-ui-check-mobile:
+    "$CARGO" check -p spinorama-native-ui-ios --target aarch64-apple-ios-sim
+    bash crates/spinorama-native-ui/android/check.sh
+
+# Copy website pictures from the sibling spinorama-pictures/web checkout.
+pictures:
+    sh scripts/update_pictures.sh
+
+# Build the complete optimized production website.
+build: pictures
+    "$PYTHON" scripts/generate_html.py --optim
+
+# Build fast local assets and reuse existing speaker pages.
+build-dev: pictures
+    "$PYTHON" scripts/generate_html.py --dev --sitedev="$DEV_URL" --skip-speakers
+
+# Build the complete local website, including speaker pages.
+build-dev-full: pictures
+    "$PYTHON" scripts/generate_html.py --dev --sitedev="$DEV_URL"
+
+# Build optimized assets for dev.spinorama.org deployment.
+build-dev-site: pictures
+    "$PYTHON" scripts/generate_html.py --dev --optim --sitedev="$DEPLOY_DEV_URL"
+
+# Rebuild Rust binaries, renderer, graph images, and the complete local site.
+rebuild: images build-dev-full
+
+# Build and deploy the dev website and its nginx policy (validates public files).
+deploy-dev: build-dev-site
+    sh scripts/update_dev.sh
+
+# Install and validate only the dev nginx configuration.
+deploy-nginx-dev:
+    sh scripts/deploy_nginx_dev.sh
+
+# Build the Linux toolchain on Horn, fetch it locally, and install it on dev.
+deploy-binaries-dev:
+    sh scripts/deploy_binaries.sh dev
+
+# Build the Linux API on Horn, fetch it locally, and install it on production.
+deploy-binaries-prod:
+    sh scripts/deploy_binaries.sh prod
+
+# Build on Horn and install locally fetched binaries on both sites.
+deploy-binaries-all:
+    sh scripts/deploy_binaries.sh all
+
+# Stage private API data and nginx files on production; prints installation commands.
+stage-api-prod:
+    bash scripts/update_api_ovh.sh
+
+# Serve dist with CORS and disabled caching on DEV_HOST:DEV_PORT.
+serve:
+    @test -d dist || { echo "dist is missing; run 'just build-dev' first"; exit 1; }
+    @echo "Serving $PWD/dist at $DEV_URL"
+    @cd dist && "$PYTHON" {{ quote(root / "scripts/debug_server.py") }} --ip="$DEV_HOST" --port="$DEV_PORT"
+
+# Serve existing graphs with the local API and live graph preference scripts.
+graph-dev: workspace-build
+    @test -d dist-private/speakers || { echo "Graph traces missing; run just graphs first"; exit 1; }
+    @cd dist && SPINORAMA_COMPARE_MAX_RENDERS_PER_MIN="$GRAPH_DEV_RENDER_LIMIT" "$PYTHON" {{ quote(root / "scripts/debug_server.py") }} --ip="$DEV_HOST" --port="$DEV_PORT" --graph-api={{ quote(target_dir / "release/spinorama-api") }}
+
+_require-speaker:
+    @test -n "$SPEAKER" || { echo 'Set SPEAKER, e.g. just SPEAKER="Moondrop MM3A" graph-variants' >&2; exit 1; }
+
+# Generate four theme/color pictures per graph for SPEAKER.
+graph-variants: _require-speaker graphs
+    {{ quote(target_dir / "release/spinorama-api") }} graph-variants "$SPEAKER" ${VERSION:+--version "$VERSION"} ${GRAPH:+--graph "$GRAPH"}
+
+# Check real graph preference images against a running graph-dev server.
+test-graph-dev:
+    SPINORAMA_GRAPH_URL="$DEV_URL" node scripts/check_graph_preferences.mjs
+
+# Build local assets and start the graph-enabled development server.
+dev: build-dev graph-dev
+
+# Alias for the local build-and-run workflow.
+run: dev
+
+# Run Rust, Python, and frontend test suites.
+test: workspace-test test-python test-js
+
+# Replay native interactions on a Metal-capable Mac and compare reviewed screenshots.
+test-native-replay:
+    "$CARGO" build --locked -p spinorama-native-ui --features capture-bench --bin spinorama
+    "$PYTHON" scripts/test_native_replay.py --binary {{ quote(NATIVE_TARGET_DIR / "debug/spinorama") }} --output {{ quote(NATIVE_TARGET_DIR / "native-replay") }} $NATIVE_REPLAY_FLAGS
+    "$PYTHON" scripts/compare_native_visuals.py {{ quote(NATIVE_TARGET_DIR / "native-replay") }} $NATIVE_REPLAY_FLAGS
+
+# Run the complete Python test suite.
+test-python:
+    "$PYTHON" -m pytest tests
+
+# Run the frontend Vitest suite once.
+test-js:
+    "$NPM" test -- --run
+
+# Run Vitest browser checks against dev; override SPINORAMA_TEST_URL for another site.
+test-dev:
+    "$NPM" run test:dev
+
+# Open the editor for per-speaker TOML metadata; optional SPEAKER.
+metaedit: workspace-build
+    SPINORAMA_GENERATE_GRAPH="$GENERATE_GRAPH_BIN" "$PYTHON" -m metaedit.app --metadata-dir "$METADATA_DIR" {{ speaker_arg }}
+
+# Test TOML editing and saves with the native validator.
+test-metaedit: workspace-build
+    SPINORAMA_GENERATE_GRAPH="$GENERATE_GRAPH_BIN" "$PYTHON" -m pytest tests/test_metaedit.py tests/test_metaedit_toml.py
+
+# Run CI-critical Ruff checks over Python source and tests.
+lint-python:
+    "$PYTHON" -m ruff check --select E9,F63,F7,F82 $PYTHON_LINT_PATHS
+
+# Run every Ruff rule configured in pyproject.toml.
+lint-python-strict:
+    "$PYTHON" -m ruff check $PYTHON_LINT_PATHS
+
+# Run Rust, Python, and JavaScript lint checks.
+lint: workspace-fmt workspace-clippy lint-python
+    "$NPM" run lint
+
+# Run Rust, Python, and frontend checks.
+check: lint test
+
+# Render annotated images for one speaker (requires SPEAKER=...).
+annotations: _require-speaker images
+
+# Run the repository cleanup script.
+clean:
+    ./scripts/cleanup.sh
+
+# Inventory confidential blobs in fetched Git history (fails until cleanup).
+check-public-history:
+    "$PYTHON" scripts/check_public_history.py
+
+# Print the Bash/Zsh commands that activate this checkout. Use eval "$(just env)".
+env:
+    #!/usr/bin/env bash
+    printf 'export SPIN=%q\n' "$PWD"
+    cat <<'ACTIVATE'
+    if [ ! -d "$SPIN/.venv" ]; then
+        echo "Run just install in $SPIN before activating the environment." >&2
+        false
+    elif ! "$SPIN/.venv/bin/python" -c 'import sys; sys.exit(sys.version_info[:2] != (3, 12))'; then
+        echo "$SPIN/.venv must use Python 3.12; move it aside and run just install." >&2
+        false
+    elif source "$SPIN/.venv/bin/activate" && mkdir -p "$SPIN/build"; then
+        export PYTHONPATH="$SPIN:$SPIN/src:$SPIN/src/website:$SPIN/scripts"
+        export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
+        case ":$PATH:" in *":$CARGO_HOME/bin:"*) ;; *) export PATH="$CARGO_HOME/bin:$PATH";; esac
+        case ":$PATH:" in *":$SPIN/node_modules/.bin:"*) ;; *) export PATH="$SPIN/node_modules/.bin:$PATH";; esac
+        if [ -d /opt/homebrew/opt/imagemagick ]; then
+            export MAGICK_HOME=/opt/homebrew/opt/imagemagick
+        elif [ -d /opt/homebrew/opt/imagemagick@7 ]; then
+            export MAGICK_HOME=/opt/homebrew/opt/imagemagick@7
+        fi
+        printf 'Spinorama: %s\nPython: %s\n' "$SPIN" "$(python --version)"
+    else
+        false
+    fi
+    ACTIVATE
+
+# Rebuild the full website and deploy to dev by default. Pass --help for options.
+[positional-arguments]
+update-website *args:
+    @{{ quote(just_executable()) }} _update website "$@"
+
+# Refresh headphone data, EQs, graphs and pages, then deploy. Pass --help for options.
+[positional-arguments]
+update-headphones *args:
+    @{{ quote(just_executable()) }} _update headphones "$@"
+
+[positional-arguments]
+_update workflow *args:
+    #!/usr/bin/env bash
+    # Copyright (C) 2020-2025 Pierre Aubert. SPDX-License-Identifier: GPL-3.0-or-later
+    set -eo pipefail
+    workflow=$1
+    shift
+    site=dev
+    build=1
+    deploy=1
+    refresh=1
+    check_html=1
+    force=()
+    limit=()
+    headphone=()
+    eq_selection=()
+    graph_selection=()
+    usage() {
+        echo "Usage: just update-$workflow [dev|prod] [--force] [--skip-build] [--skip-deploy]"
+        if [[ $workflow == headphones ]]; then
+            echo '       [--headphone NAME] [--jobs N] [--skip-catalogue-refresh] [--skip-check-html]'
+        else
+            echo '       [--limit N]'
+        fi
+    }
+    while (($#)); do
+        case "$workflow:$1" in
+            *:dev|*:prod) site=$1 ;;
+            *:--force) force=(--force) ;;
+            *:--skip-build) build=0 ;;
+            *:--skip-deploy) deploy=0 ;;
+            *:--help|*:-h) usage; exit 0 ;;
+            headphones:--skip-catalogue-refresh) refresh=0 ;;
+            headphones:--skip-check-html) check_html=0 ;;
+            headphones:--headphone)
+                [[ -n ${2:-} && $2 != --* ]] || { echo '--headphone requires a name' >&2; exit 2; }
+                headphone=(--headphone "$2"); eq_selection=(--only "$2"); graph_selection=(--speaker "$2")
+                shift ;;
+            headphones:--jobs|website:--limit)
+                [[ ${2:-} =~ ^[0-9]+$ ]] || { echo "$1 requires a non-negative integer" >&2; exit 2; }
+                if [[ $1 == --jobs ]]; then JOBS=$2; else limit=(--limit "$2"); fi
+                shift ;;
+            *) echo "Unknown argument: $1" >&2; usage >&2; exit 2 ;;
+        esac
+        shift
+    done
+    if [[ $workflow == headphones && ! $JOBS =~ ^[0-9]+$ ]]; then
+        echo '--jobs requires a non-negative integer' >&2; exit 2
+    fi
+
+    # Both workflows publish the same catalogues. Hold the lock across the entire run.
+    mkdir -p .cache build/website
+    lock=.cache/update_website.lock
+    if ! mkdir "$lock" 2>/dev/null; then
+        echo "Cannot acquire $lock. Check for an active website update before removing a stale lock." >&2
+        exit 1
+    fi
+    trap 'rm -f "$lock/pid"; rmdir "$lock"' EXIT
+    trap 'exit 130' HUP INT TERM
+    printf '%s\n' "$$" > "$lock/pid"
+    elapsed() { printf '%02d:%02d %s\n' "$((SECONDS / 60))" "$((SECONDS % 60))" "$1"; }
+    step() { elapsed "$1"; shift; "$@"; }
+    elapsed "Updating $workflow for $site"
+
+    export SPINORAMA_RENDER_IMAGES="${SPINORAMA_RENDER_IMAGES:-$RENDER_IMAGES_BIN}"
+    export PYTHONPATH=src:src/website:src/spinorama:.
+    if [[ $workflow == website || -z ${THEPYTHON:-} ]]; then
+        if [[ -x .venv312/bin/python ]]; then THEPYTHON=.venv312/bin/python
+        elif [[ -x .venv/bin/python ]]; then THEPYTHON=.venv/bin/python
+        elif [[ $workflow == website ]]; then THEPYTHON=python3.14
+        else THEPYTHON=python3
+        fi
+    fi
+    export THEPYTHON
+    release="$CARGO_TARGET_DIR/release"
+    if ((build)); then {{ quote(just_executable()) }} workspace-build renderer-build; fi
+    [[ -x $SPINORAMA_RENDER_IMAGES ]] || { echo "Missing renderer: $SPINORAMA_RENDER_IMAGES" >&2; exit 1; }
+
+    if [[ $workflow == website ]]; then
+        step 'Checking speaker metadata' "$release/generate-graph" --metadata-dir datas/measurements --check-meta
+        ./scripts/update_pictures.sh
+        step 'Generating speaker graphs' python3 scripts/website_speaker_graphs.py "$release/generate-graph" \
+            --metadata-dir datas/measurements --data-dir . "${force[@]}" "${limit[@]}" --render-png --render-webp
+        "$release/generate-meta" --metadata-dir datas/measurements --output-dir dist/json --public-plot-dir dist/speakers
+        step 'Computing headphone EQ' "$release/generate-peq-headphone" --batch "${force[@]}"
+        "$release/generate-headphone-meta" --datas-dir ./datas --output-dir dist/json
+        "$release/generate-headphone-graph" --headphones "${force[@]}"
+        step 'Generating radar graphs' "$release/generate-radar" --data-dir . "${force[@]}"
+        "$release/generate-eq-compare" --data-dir . "${force[@]}" "${limit[@]}"
+        "$THEPYTHON" ./scripts/generate_stats.py --print=eq_csv --log-level=ERROR > "build/spinorama.org-$(date +%F).csv" 2>&1
+    else
+        for binary in generate-headphone-meta generate-headphone-graph generate-peq-headphone; do
+            [[ -x $release/$binary ]] || { echo "Missing executable: $release/$binary (run without --skip-build)" >&2; exit 1; }
+        done
+        if ((refresh)); then
+            "$THEPYTHON" ./scripts/scrape_asr_headphones.py --rescrape-bad "${headphone[@]}"
+            "$THEPYTHON" ./scripts/generate_headphone_datas.py
+        fi
+        step 'Computing headphone EQ' "$release/generate-peq-headphone" --batch --jobs "$JOBS" "${eq_selection[@]}" "${force[@]}"
+        "$release/generate-headphone-meta" --datas-dir ./datas --output-dir dist/json
+        "$release/generate-headphone-graph" --headphones --data-dir . --jobs "$JOBS" \
+            --render-images-bin "$SPINORAMA_RENDER_IMAGES" --render-webp "${graph_selection[@]}" "${force[@]}"
+    fi
+
+    "$THEPYTHON" ./scripts/svg2symbols.py > build/website/symbols.html || { rm -f build/website/symbols.html; exit 1; }
+    html=(--optim)
+    if [[ $site == dev ]]; then html=(--dev --optim "--sitedev=$DEPLOY_DEV_URL"); fi
+    if [[ $workflow == website ]]; then
+        ./scripts/update_brands.sh || { rm -f build/website/brands.html; exit 1; }
+        ./scripts/update_reviewers.sh || { rm -f build/website/reviewers.html; exit 1; }
+    else
+        html+=(--skip-speakers)
+    fi
+    step 'Building HTML' "$THEPYTHON" ./scripts/generate_html.py "${html[@]}"
+    if [[ $workflow == website ]]; then
+        step 'Building manual' quarto render manual --to html
+    else
+        if ((check_html)); then ./scripts/check_html.sh; fi
+        "$THEPYTHON" ./scripts/check_public_dist.py ./dist
+    fi
+    if ((!deploy)); then elapsed "Skipping deployment to $site"
+    elif [[ $site == prod ]]; then ./scripts/update_prod_ovh.sh
+    else ./scripts/update_dev.sh
+    fi
+    elapsed 'Update complete'

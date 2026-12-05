@@ -10,7 +10,7 @@ import tempfile
 import unittest
 
 
-SCRIPT = Path(__file__).resolve().parents[1] / "update_headphones.sh"
+SCRIPT = Path(__file__).resolve().parents[1] / "justfile"
 
 
 class HeadphoneUpdateTests(unittest.TestCase):
@@ -30,7 +30,7 @@ class HeadphoneUpdateTests(unittest.TestCase):
                 "    sys.exit(9)\n"
             )
             for path in [
-                root / "bin/make",
+                root / "bin/cargo",
                 root / "bin/python3.12",
                 root / "bin/python",
                 root / "scripts/check_html.sh",
@@ -49,6 +49,7 @@ class HeadphoneUpdateTests(unittest.TestCase):
             env = dict(
                 os.environ,
                 PATH=f"{root / 'bin'}:{os.environ['PATH']}",
+                CARGO=str(root / "bin/cargo"),
                 THEPYTHON=str(root / "bin/python"),
                 CARGO_TARGET_DIR=str(binary_dir.parent),
                 SPINORAMA_RENDER_IMAGES=str(root / "render images"),
@@ -56,7 +57,7 @@ class HeadphoneUpdateTests(unittest.TestCase):
                 HEADPHONE_TEST_FAIL=fail,
             )
             result = subprocess.run(
-                ["bash", str(root / SCRIPT.name), *args],
+                [shutil.which("just"), "update-headphones", *args],
                 cwd=root,
                 env=env,
                 capture_output=True,
@@ -100,7 +101,7 @@ class HeadphoneUpdateTests(unittest.TestCase):
             self.assertEqual(call[call.index("--jobs") + 1], "2")
         self.assertNotIn("--headphone", meta, "selected rebuild must publish the full catalogue")
         self.assertFalse(
-            any(call[0] in ("make", "update_dev.sh", "update_prod_ovh.sh") for call in calls)
+            any(call[0] in ("cargo", "update_dev.sh", "update_prod_ovh.sh") for call in calls)
         )
         self.assertFalse(
             any(
@@ -114,7 +115,9 @@ class HeadphoneUpdateTests(unittest.TestCase):
     def test_builds_then_updates_and_deploys(self):
         result, calls, _ = self.run_update()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(calls[0], ["make", "generate-build", "renderer-build"])
+        workspace, renderer = calls[:2]
+        self.assertEqual(workspace, ["cargo", "build", "--release", "--workspace"])
+        self.assertEqual(renderer[renderer.index("-p") + 1], "gpui-spinorama")
         scrape = next(i for i, call in enumerate(calls) if "./scripts/scrape_asr_headphones.py" in call)
         catalogue = next(i for i, call in enumerate(calls) if "./scripts/generate_headphone_datas.py" in call)
         self.assertLess(scrape, catalogue)

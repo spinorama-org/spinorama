@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Validate speaker TOML metadata with `make check-meta`.
+# Validate speaker TOML metadata with `just check-meta`.
 """All speaker measurements metadata are stored in this format
 Due to the size of the file (speaker.py) it has been splitted into several files, one per letter of the alphabet.
 """

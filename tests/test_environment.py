@@ -11,7 +11,7 @@ import sys
 
 import pytest
 
-pytestmark = pytest.mark.skipif(os.name == "nt", reason="env.sh targets Bash and Zsh on Unix")
+pytestmark = pytest.mark.skipif(os.name == "nt", reason="just env targets Bash and Zsh on Unix")
 
 SYSTEM_INSTALL_COMMANDS = (
     "sudo",
@@ -32,11 +32,10 @@ SYSTEM_INSTALL_COMMANDS = (
 def checkout(tmp_path):
     root = tmp_path / "checkout with spaces"
     root.mkdir()
-    shutil.copyfile(Path(__file__).parents[1] / "env.sh", root / "env.sh")
     (root / "scripts").mkdir()
     shutil.copyfile(Path(__file__).parents[1] / "scripts/setup.sh", root / "scripts/setup.sh")
     (root / "scripts/setup.sh").chmod(0o755)
-    shutil.copyfile(Path(__file__).parents[1] / "Makefile", root / "Makefile")
+    shutil.copyfile(Path(__file__).parents[1] / "justfile", root / "justfile")
     (root / "requirements.txt").write_text("gpui-toolkit~=0.11.1\n")
     commands = tmp_path / "commands"
     commands.mkdir()
@@ -110,8 +109,8 @@ def test_source_environment_from_another_directory_twice(checkout, tmp_path, she
         check=True,
     )
     script = """
-source "$1/env.sh" || exit
-source "$1/env.sh" || exit
+eval "$(just --justfile "$1/justfile" env)" || exit
+eval "$(just --justfile "$1/justfile" env)" || exit
 python -c 'import json, os; print(json.dumps({key: os.environ[key] for key in ("SPIN", "VIRTUAL_ENV", "PYTHONPATH", "PATH", "SSH_AUTH_SOCK")}))'
 pwd
 """
@@ -153,7 +152,7 @@ def test_incompatible_environment_is_preserved(checkout, tmp_path):
     marker.write_text("existing environment")
     env["ENV_TEST_BAD_VERSION"] = "1"
     result = subprocess.run(
-        [shell, "-c", 'source "$1/env.sh"', "env-test", str(root)],
+        [shell, "-c", 'eval "$(just --justfile "$1/justfile" env)"', "env-test", str(root)],
         env=env,
         capture_output=True,
         text=True,
@@ -166,7 +165,7 @@ def test_incompatible_environment_is_preserved(checkout, tmp_path):
 
 @pytest.mark.parametrize("target", ["install", "setup"])
 @pytest.mark.parametrize("existing_rustup", [False, True])
-def test_make_installs_locally_with_dangling_extraction_links(
+def test_just_installs_locally_with_dangling_extraction_links(
     checkout, tmp_path, target, existing_rustup
 ):
     root, env = checkout
@@ -186,7 +185,7 @@ def test_make_installs_locally_with_dangling_extraction_links(
         for tool in ("rustup", "cargo"):
             shutil.copy2(tmp_path / "commands" / tool, cargo_bin / tool)
     result = subprocess.run(
-        [shutil.which("make"), target],
+        [shutil.which("just"), target],
         cwd=root,
         env=env,
         stdin=subprocess.DEVNULL,

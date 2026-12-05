@@ -74,4 +74,4 @@ if [ "$INSTALL_ONLY" = false ]; then
     ./scripts/update_3rdparties.sh
     "$CARGO_HOME/bin/cargo" build --locked --release --workspace
 fi
-printf 'Dependencies installed. Run source "%s/env.sh" to activate them.\n' "$ROOT_DIR"
+printf 'Dependencies installed. From the checkout, run: eval "$(just env)"\n'

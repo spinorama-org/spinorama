@@ -147,7 +147,7 @@ mod imp {
         #[cfg(target_os = "ios")] report_startup_frame: Option<ReportStartupFrame>,
     ) {
         ffi_guard(|| {
-            oslog::OsLogger::new("org.spinorama.app")
+            oslog::OsLogger::new("org.spinorama.apps")
                 .level_filter(log::LevelFilter::Info)
                 .init()
                 .ok();

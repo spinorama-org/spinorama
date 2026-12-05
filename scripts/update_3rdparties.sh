@@ -16,7 +16,7 @@ ASSETS_JSON=${ASSETS}/json
 
 mkdir -p ${ASSETS} ${ASSETS_JS} ${ASSETS_CSS} ${ASSETS_JSON}
 
-# Dependencies are installed by make install / npm ci.
+# Dependencies are installed by just install / npm ci.
 cp node_modules/handlebars/dist/handlebars.min.js "${ASSETS_JS}/handlebars-${HANDLEBARS}.min.js"
 
 # BULMA: compile from SCSS to include both light and dark themes

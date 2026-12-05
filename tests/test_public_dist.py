@@ -44,7 +44,7 @@ class PublicDistTests(unittest.TestCase):
                 check_public_dist.write_app_associations(root, production=True)
                 self.assertEqual(check_public_dist.find_private_data(root), [])
                 apple_app = json.loads(apple.read_text())["applinks"]["details"][0]
-                self.assertEqual(apple_app["appIDs"], ["ABCDE12345.org.spinorama.app"])
+                self.assertEqual(apple_app["appIDs"], ["ABCDE12345.org.spinorama.apps"])
                 android_app = json.loads(android.read_text())[0]
                 self.assertEqual(android_app["target"]["package_name"], "org.spinorama.app")
                 self.assertEqual(

@@ -11,8 +11,8 @@ cargo test --locked -p annotations_rust
 ```
 
 The optional `python` feature exposes the same solver through PyO3. Install it
-into the project virtual environment with `make rust-python`, or include it with
-the other Python reference extensions using `make python-reference`.
+into the project virtual environment with `just rust-python`, or include it with
+the other Python reference extensions using `just python-reference`.
 
 The Python import remains `spinorama.annotations_rust`. The crate-local
 `pyproject.toml` keeps the extension's packaging separate from the website's
