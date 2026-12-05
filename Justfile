@@ -39,6 +39,7 @@ speaker_arg := if trim(SPEAKER) == "" { "" } else { "--speaker " + quote(SPEAKER
 version_arg := if trim(VERSION) == "" { "" } else { "--mversion " + quote(VERSION) }
 
 # List recipes and show how to override their settings.
+[group('install')]
 help:
     @{{ quote(just_executable()) }} --justfile {{ quote(justfile()) }} --list
     @echo 'Example: just SPEAKER="Topping MA4" images'
@@ -71,6 +72,7 @@ annotation-wheel:
     "$MATURIN" build --locked --release --manifest-path {{ quote(ANNOTATIONS_MANIFEST) }} --features python
 
 # Build and install the optional Python annotation extension with Maturin.
+[group('build')]
 rust-python:
     "$MATURIN" develop --locked --release --manifest-path {{ quote(ANNOTATIONS_MANIFEST) }} --features python
 
@@ -83,59 +85,73 @@ python-reference:
     "$MATURIN" develop --locked --release --manifest-path {{ quote(ANNOTATIONS_MANIFEST) }} --features python
 
 # Type-check the whole Rust workspace.
+[group('build')]
 workspace-check:
     "$CARGO" check --workspace
 
 # Check formatting of the whole Rust workspace.
+[group('build')]
 workspace-fmt:
     "$CARGO" fmt --all -- --check
 
 # Lint the whole Rust workspace and deny warnings.
+[group('lint')]
 workspace-clippy:
     "$CARGO" clippy --workspace --all-targets -- -D warnings
 
 # Run all Rust workspace tests.
+[group('test')]
 workspace-test:
     "$CARGO" test --workspace
 
 # Build all release binaries of the Rust workspace.
+[group('build')]
 workspace-build:
     "$CARGO" build --release --workspace
 
 # Build the macOS release GPUI image renderer from GPUI_TOOLKIT_DIR.
+[group('build')]
 renderer-build:
     CARGO_TARGET_DIR="$RENDER_TARGET_DIR" "$CARGO" build --release --manifest-path "$GPUI_TOOLKIT_DIR/Cargo.toml" -p gpui-spinorama --bin spinorama-render-images --features capture-bench
 
 # Generate private graph payloads; optional SPEAKER and VERSION filters.
+[group('generate')]
 graphs: workspace-build
     "$GENERATE_GRAPH_BIN" --metadata-dir "$METADATA_DIR" --measurements-root "$MEASUREMENTS_ROOT" {{ speaker_arg }} {{ version_arg }} --jobs "$JOBS"
 
 # Rebuild both binaries and regenerate PNG/WebP; optional SPEAKER and VERSION.
+[group('generate')]
 images: workspace-build renderer-build
     "$GENERATE_GRAPH_BIN" --metadata-dir "$METADATA_DIR" --measurements-root "$MEASUREMENTS_ROOT" {{ speaker_arg }} {{ version_arg }} --jobs "$JOBS" --render-images-bin "$RENDER_IMAGES_BIN" --render-png --render-webp --force
 
 # Regenerate graphs for the first 20 speakers on the local home page.
+[group('generate')]
 images-dev: workspace-build renderer-build
     @"$PYTHON" -c 'import os, sys; p="dist/json/metadata.json"; os.path.isfile(p) or sys.exit("Missing " + p + "; run just build-dev first")'
     node scripts/generate_dev_graphs.mjs "dist/json/metadata.json" "$GENERATE_GRAPH_BIN" "$MEASUREMENTS_ROOT" "$RENDER_IMAGES_BIN" "$JOBS" "$DEV_GRAPH_COUNT"
 
 # Validate speaker metadata with the Rust generator.
+[group('generate')]
 check-meta: workspace-build
     "$GENERATE_GRAPH_BIN" --metadata-dir "$METADATA_DIR" --check-meta
 
 # Validate metadata and load measurement files; optional SPEAKER and VERSION filters.
+[group('generate')]
 check-meta-files: workspace-build
     "$GENERATE_GRAPH_BIN" --metadata-dir "$METADATA_DIR" --check-meta --check-files {{ speaker_arg }} {{ version_arg }}
 
 # Reject private graph data in the public website tree.
+[group('generate')]
 check-public-dist:
     "$PYTHON" scripts/check_public_dist.py dist
 
 # Build the macOS app and package it in a disk image.
+[group('build')]
 native-ui-macos:
     python3 crates/spinorama-native-ui/macos/package.py --cargo "$CARGO"
 
 # Package the Windows x86-64 release binary (override with WINDOWS_BINARY).
+[group('build')]
 native-ui-windows:
     @test -f "$WINDOWS_BINARY" || { echo "Build the Windows release binary first."; exit 1; }
     python3 crates/spinorama-native-ui/windows/check_shaders.py "$WINDOWS_BINARY"
@@ -145,6 +161,7 @@ native-ui-windows:
         crates/spinorama-native-ui/windows/installer.nsi
 
 # Build, install and launch on a booted iOS simulator (or pass its device UUID).
+[group('build')]
 ios-sim device="booted":
     #!/usr/bin/env bash
     set -euo pipefail
@@ -168,81 +185,100 @@ ios-sim device="booted":
     fi
 
 # Build an unsigned iOS device archive for local release checks.
+[group('build')]
 ios-archive build="2":
     "$PYTHON" -m scripts.prepare_testflight --unsigned {{ quote(build) }}
 
 # Export and verify a signed IPA using the App Store Connect profile and an unused build number.
+[group('build')]
 testflight profile build:
     "$PYTHON" -m scripts.prepare_testflight --profile {{ quote(profile) }} {{ quote(build) }}
 
 # Build the x64 MSIX with the Windows SDK. Run just microsoft-store --help for Partner Center inputs.
+[group('build')]
 [positional-arguments]
 microsoft-store *args:
     @"$PYTHON" crates/spinorama-native-ui/windows/package_store.py "$@"
 
 # Package the Linux release binary for Debian or Ubuntu.
+[group('build')]
 native-ui-linux-deb:
     sh crates/spinorama-native-ui/linux/package-deb.sh {{ quote(absolute_path(LINUX_BINARY)) }}
 
 # Type-check the iOS and Android host crates (needs NDK for Android).
+[group('build')]
 native-ui-check-mobile:
     "$CARGO" check -p spinorama-native-ui-ios --target aarch64-apple-ios-sim
     bash crates/spinorama-native-ui/android/check.sh
 
 # Copy website pictures from the sibling spinorama-pictures/web checkout.
+[group('generate')]
 pictures:
     sh scripts/update_pictures.sh
 
 # Build the complete optimized production website.
+[group('generate')]
 build: pictures
     "$PYTHON" scripts/generate_html.py --optim
 
 # Build fast local assets and reuse existing speaker pages.
+[group('generate')]
 build-dev: pictures
     "$PYTHON" scripts/generate_html.py --dev --sitedev="$DEV_URL" --skip-speakers
 
 # Build the complete local website, including speaker pages.
+[group('generate')]
 build-dev-full: pictures
     "$PYTHON" scripts/generate_html.py --dev --sitedev="$DEV_URL"
 
 # Build optimized assets for dev.spinorama.org deployment.
+[group('generate')]
 build-dev-site: pictures
     "$PYTHON" scripts/generate_html.py --dev --optim --sitedev="$DEPLOY_DEV_URL"
 
 # Rebuild Rust binaries, renderer, graph images, and the complete local site.
+[group('generate')]
 rebuild: images build-dev-full
 
 # Build and deploy the dev website and its nginx policy (validates public files).
+[group('deploy')]
 deploy-dev: build-dev-site
     sh scripts/update_dev.sh
 
 # Install and validate only the dev nginx configuration.
+[group('deploy')]
 deploy-nginx-dev:
     sh scripts/deploy_nginx_dev.sh
 
 # Build the Linux toolchain on Horn, fetch it locally, and install it on dev.
+[group('deploy')]
 deploy-binaries-dev:
     sh scripts/deploy_binaries.sh dev
 
 # Build the Linux API on Horn, fetch it locally, and install it on production.
+[group('deploy')]
 deploy-binaries-prod:
     sh scripts/deploy_binaries.sh prod
 
 # Build on Horn and install locally fetched binaries on both sites.
+[group('deploy')]
 deploy-binaries-all:
     sh scripts/deploy_binaries.sh all
 
 # Stage private API data and nginx files on production; prints installation commands.
+[group('deploy')]
 stage-api-prod:
     bash scripts/update_api_ovh.sh
 
 # Serve dist with CORS and disabled caching on DEV_HOST:DEV_PORT.
+[group('deploy')]
 serve:
     @test -d dist || { echo "dist is missing; run 'just build-dev' first"; exit 1; }
     @echo "Serving $PWD/dist at $DEV_URL"
     @cd dist && "$PYTHON" {{ quote(root / "scripts/debug_server.py") }} --ip="$DEV_HOST" --port="$DEV_PORT"
 
 # Serve existing graphs with the local API and live graph preference scripts.
+[group('deploy')]
 graph-dev: workspace-build
     @test -d dist-private/speakers || { echo "Graph traces missing; run just graphs first"; exit 1; }
     @cd dist && SPINORAMA_COMPARE_MAX_RENDERS_PER_MIN="$GRAPH_DEV_RENDER_LIMIT" "$PYTHON" {{ quote(root / "scripts/debug_server.py") }} --ip="$DEV_HOST" --port="$DEV_PORT" --graph-api={{ quote(target_dir / "release/spinorama-api") }}
@@ -251,61 +287,76 @@ _require-speaker:
     @test -n "$SPEAKER" || { echo 'Set SPEAKER, e.g. just SPEAKER="Moondrop MM3A" graph-variants' >&2; exit 1; }
 
 # Generate four theme/color pictures per graph for SPEAKER.
+[group('generate')]
 graph-variants: _require-speaker graphs
     {{ quote(target_dir / "release/spinorama-api") }} graph-variants "$SPEAKER" ${VERSION:+--version "$VERSION"} ${GRAPH:+--graph "$GRAPH"}
 
 # Check real graph preference images against a running graph-dev server.
+[group('generate')]
 test-graph-dev:
     SPINORAMA_GRAPH_URL="$DEV_URL" node scripts/check_graph_preferences.mjs
 
 # Build local assets and start the graph-enabled development server.
+[group('build')]
 dev: build-dev graph-dev
 
 # Alias for the local build-and-run workflow.
+[group('build')]
 run: dev
 
 # Run Rust, Python, and frontend test suites.
+[group('test')]
 test: workspace-test test-python test-js
 
 # Replay native interactions on a Metal-capable Mac and compare reviewed screenshots.
+[group('test')]
 test-native-replay:
     "$CARGO" build --locked -p spinorama-native-ui --features capture-bench --bin spinorama
     "$PYTHON" scripts/test_native_replay.py --binary {{ quote(NATIVE_TARGET_DIR / "debug/spinorama") }} --output {{ quote(NATIVE_TARGET_DIR / "native-replay") }} $NATIVE_REPLAY_FLAGS
     "$PYTHON" scripts/compare_native_visuals.py {{ quote(NATIVE_TARGET_DIR / "native-replay") }} $NATIVE_REPLAY_FLAGS
 
 # Run the complete Python test suite.
+[group('test')]
 test-python:
     "$PYTHON" -m pytest tests
 
 # Run the frontend Vitest suite once.
+[group('test')]
 test-js:
     "$NPM" test -- --run
 
 # Run Vitest browser checks against dev; override SPINORAMA_TEST_URL for another site.
+[group('test')]
 test-dev:
     "$NPM" run test:dev
 
 # Open the editor for per-speaker TOML metadata; optional SPEAKER.
+[group('metadata')]
 metaedit: workspace-build
     SPINORAMA_GENERATE_GRAPH="$GENERATE_GRAPH_BIN" "$PYTHON" -m metaedit.app --metadata-dir "$METADATA_DIR" {{ speaker_arg }}
 
 # Test TOML editing and saves with the native validator.
+[group('metadata')]
 test-metaedit: workspace-build
     SPINORAMA_GENERATE_GRAPH="$GENERATE_GRAPH_BIN" "$PYTHON" -m pytest tests/test_metaedit.py tests/test_metaedit_toml.py
 
 # Run CI-critical Ruff checks over Python source and tests.
+[group('lint')]
 lint-python:
     "$PYTHON" -m ruff check --select E9,F63,F7,F82 $PYTHON_LINT_PATHS
 
 # Run every Ruff rule configured in pyproject.toml.
+[group('lint')]
 lint-python-strict:
     "$PYTHON" -m ruff check $PYTHON_LINT_PATHS
 
 # Run Rust, Python, and JavaScript lint checks.
+[group('lint')]
 lint: workspace-fmt workspace-clippy lint-python
     "$NPM" run lint
 
 # Run Rust, Python, and frontend checks.
+[group('test')]
 check: lint test
 
 # Render annotated images for one speaker (requires SPEAKER=...).
