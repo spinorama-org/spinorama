@@ -4433,9 +4433,19 @@ impl SpinoramaApp {
 }
 
 fn decode_product_thumbnail(bytes: &[u8]) -> Result<ProductPicture, String> {
+    // Published product photos are 400 × 600; keep them at full native resolution
+    // (avoiding downscale-then-upscale blur on Retina displays) and only downscale
+    // oversized manufacturer photos with a sharp Lanczos3 filter.
+    const MAX_PRODUCT_THUMBNAIL_PIXELS: u32 = 1024;
     let image = image::load_from_memory(bytes).map_err(|error| error.to_string())?;
-    let mut rgba = if image.width().max(image.height()) > 512 {
-        image.thumbnail(512, 512).into_rgba8()
+    let mut rgba = if image.width().max(image.height()) > MAX_PRODUCT_THUMBNAIL_PIXELS {
+        image
+            .resize(
+                MAX_PRODUCT_THUMBNAIL_PIXELS,
+                MAX_PRODUCT_THUMBNAIL_PIXELS,
+                image::imageops::FilterType::Lanczos3,
+            )
+            .into_rgba8()
     } else {
         image.into_rgba8()
     };
