@@ -312,6 +312,17 @@ impl HeadphoneGraph {
 }
 
 impl HeadphoneCatalog {
+    pub(crate) fn allows_public_figure(&self, graph: &HeadphoneGraph) -> bool {
+        self.0
+            .get(&graph.name)
+            .and_then(|headphone| headphone.measurements.get(&graph.version))
+            .is_some_and(|measurement| {
+                measurement.origin == graph.origin
+                    && measurement.public_api != Some(false)
+                    && measurement.public_graph(graph.view, graph.deviation) != Some(false)
+            })
+    }
+
     /// Licence-restricted (`public_api = false`) measurement lookup;
     /// unknown products/versions are not restricted.
     pub(crate) fn measurement_is_restricted(&self, name: &str, version: &str) -> bool {
@@ -358,6 +369,20 @@ impl HeadphoneCatalog {
     }
 }
 
+pub(crate) fn headphone_target(shape: &str) -> (&'static str, &'static str) {
+    if matches!(shape, "in-ear" | "earbud") {
+        (
+            "Harman in-ear 2019",
+            include_str!("../assets/targets/Harman in-ear 2019.csv"),
+        )
+    } else {
+        (
+            "Harman over-ear 2018",
+            include_str!("../assets/targets/Harman over-ear 2018.csv"),
+        )
+    }
+}
+
 impl Headphone {
     pub(crate) fn has_quality(&self, quality: &str) -> bool {
         self.measurements.values().any(|measurement| {
@@ -389,9 +414,6 @@ impl Headphone {
     }
 
     pub(crate) fn target(&self) -> &'static str {
-        match self.shape.as_str() {
-            "in-ear" | "earbud" => "Harman in-ear 2019",
-            _ => "Harman over-ear 2019",
-        }
+        headphone_target(&self.shape).0
     }
 }

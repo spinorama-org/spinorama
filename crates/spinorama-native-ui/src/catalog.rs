@@ -931,10 +931,48 @@ mod tests {
     }
     use crate::comparison::{Comparison, Request};
     use crate::eq::EqKind;
-    use crate::headphones::{GraphView, HeadphoneGraph};
+    use crate::headphones::{GraphView, HeadphoneCatalog, HeadphoneGraph};
     use crate::preferences::LocalState;
     use crate::public_assets::PublicAssets;
     use crate::published_catalog::{CatalogBatch, CatalogFile};
+
+    #[test]
+    fn headphone_json_fallback_respects_measurement_publication() {
+        let graph = HeadphoneGraph {
+            name: "1More P50".into(),
+            origin: "ASR".into(),
+            version: "asr".into(),
+            view: GraphView::Reference,
+            deviation: false,
+        };
+        for (measurement, allowed) in [
+            (serde_json::json!({"origin": "ASR"}), true),
+            (serde_json::json!({"origin": "Other"}), false),
+            (
+                serde_json::json!({"origin": "ASR", "public_api": false}),
+                false,
+            ),
+            (
+                serde_json::json!({"origin": "ASR", "public_graphs": {"reference": []}}),
+                false,
+            ),
+            (
+                serde_json::json!({"origin": "ASR", "public_graphs": {"reference": ["Frequency Response Compensated"]}}),
+                true,
+            ),
+        ] {
+            let catalog: HeadphoneCatalog = serde_json::from_value(serde_json::json!({
+                "1More P50": {
+                    "brand": "1More",
+                    "shape": "in-ear",
+                    "default_measurement": "asr",
+                    "measurements": {"asr": measurement}
+                }
+            }))
+            .unwrap();
+            assert_eq!(catalog.allows_public_figure(&graph), allowed);
+        }
+    }
 
     #[test]
     #[ignore = "Downloads published Spinorama catalogs and assets"]
@@ -953,9 +991,9 @@ mod tests {
                 .expect("download public catalogs")
                 .unwrap();
             let saved = CatalogBatch::cached(Some(directory.path()));
-            let catalog = catalogs.speakers.unwrap();
-            let reference = catalog.default_measurement("KEF R3").unwrap();
-            let neighbor = catalog.default_measurement("KEF R3 Meta").unwrap();
+            let speaker_catalog = catalogs.speakers.unwrap();
+            let reference = speaker_catalog.default_measurement("KEF R3").unwrap();
+            let neighbor = speaker_catalog.default_measurement("KEF R3 Meta").unwrap();
             assert_eq!(
                 saved
                     .speakers
@@ -983,6 +1021,14 @@ mod tests {
                     .entries()
                     .any(|(key, _)| key == name)
             );
+            let plot =
+                crate::api::fetch_headphone_plot(&graph, catalog.allows_public_figure(&graph))
+                    .await
+                    .expect("download the published headphone reference graph");
+            let measured = plot.traces.first().unwrap();
+            assert_eq!(measured.name, "Measurement");
+            assert!(!measured.x.is_empty());
+            assert_eq!(measured.x.len(), measured.y.len());
 
             for (kind, name, library, cached_library) in [
                 (
@@ -1008,9 +1054,22 @@ mod tests {
                 assert_eq!(copy.value, original.value);
             }
 
+            let options = crate::comparison::PictureOptions {
+                // Compare resolves Auto to Bottom and starts with optional overlays off.
+                display: crate::types::GraphDisplayOptions {
+                    trend: false,
+                    zones: false,
+                    annotations: false,
+                    legend_position: crate::types::LegendPosition::Bottom,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            // The public headphone page serves reference curves as JSON and its product
+            // photo as WebP. The speaker renderer serves the declared CEA2034 graph as WebP.
             for url in [
-                crate::comparison::image_url(&reference, "CEA2034"),
-                graph.url("webp"),
+                crate::comparison::single_url(&reference, "CEA2034", "900", options),
+                format!("{}pictures/{}.webp", super::SITE, urlencoding::encode(name)),
             ] {
                 assert!(offline.picture(url.clone()).await.is_err());
                 assert!(!online.picture(url.clone()).await.unwrap().saved);
@@ -1027,8 +1086,20 @@ mod tests {
                 measurements: [reference, neighbor],
                 graph: "SPL Horizontal Contour",
             };
-            let options = crate::comparison::PictureOptions::default();
-            comparison.load(&online, options).await.unwrap();
+            let options = crate::comparison::PictureOptions {
+                static_images: comparison.static_images(Some(&speaker_catalog)),
+                ..options
+            };
+            assert!(comparison.load(&offline, options).await.is_err());
+            let Comparison::Pair(fresh) = comparison.load(&online, options).await.unwrap() else {
+                panic!("expected published contour pictures");
+            };
+            assert!(
+                fresh
+                    .images()
+                    .iter()
+                    .all(|image| image.is_some_and(|image| !image.saved))
+            );
             let Comparison::Pair(images) = comparison.load(&offline, options).await.unwrap() else {
                 panic!("expected saved contour pictures");
             };

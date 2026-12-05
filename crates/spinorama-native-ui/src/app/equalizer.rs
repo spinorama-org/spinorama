@@ -59,7 +59,7 @@ pub(super) struct Equalizer {
     show_comparison: bool,
     pub(super) generating: bool,
     #[cfg(not(target_family = "wasm"))]
-    pub(super) generation_setup: Option<super::autoeq_generate::GenerationInput>,
+    pub(super) generation_setup: Option<super::autoeq_generate::GenerationSetup>,
     pub(super) generation_status: Option<String>,
     pub(super) generated: Vec<crate::preferences::GeneratedEq>,
     file_revision: u64,
@@ -184,11 +184,23 @@ impl SpinoramaApp {
         key: &str,
         preset: Preset,
     ) -> Result<(), String> {
+        self.store_generated_result(kind, product, key, preset, None)
+    }
+
+    pub(super) fn store_generated_result(
+        &mut self,
+        kind: EqKind,
+        product: &str,
+        key: &str,
+        preset: Preset,
+        generation: Option<crate::preferences::EqGeneration>,
+    ) -> Result<(), String> {
         let entry = crate::preferences::GeneratedEq {
             kind: kind.key().to_owned(),
             product: product.to_owned(),
             key: key.to_owned(),
             preset,
+            generation,
         };
         self.local_state
             .update(|preferences| {
@@ -819,9 +831,11 @@ impl SpinoramaApp {
             body
         };
         let preview = self.eq.kind == EqKind::Speaker && key == "autoeq";
-        let generated = self.eq.generated.iter().any(|entry| {
+        let local_preset = self.eq.generated.iter().find(|entry| {
             entry.kind == self.eq.kind.key() && entry.product == *name && entry.key == key
         });
+        let generated = local_preset.is_some();
+        let generation = local_preset.and_then(|entry| entry.generation.as_ref());
         let preamp = format!("Preamp {:+.2} dB", preset.preamp_gain);
         let app = cx.entity().downgrade();
         let count = product.presets().count();
@@ -923,7 +937,26 @@ impl SpinoramaApp {
                 } else {
                     "Published preset"
                 })
-                .children(description.map(|description| div().child(description))),
+                .children(description.map(|description| div().child(description)))
+                .when_some(generation, |el, result| {
+                    el.child(div().child(result.source.clone()))
+                        .children(
+                            result
+                                .target
+                                .as_ref()
+                                .map(|target| div().child(target.clone())),
+                        )
+                        .child(div().child(format!("{} · {}", result.objective, result.algorithm)))
+                        .child(
+                            div()
+                                .id("eq-generation-score")
+                                .debug_selector(|| "eq-generation-score".into())
+                                .child(format!(
+                                    "{} · Before {:.2} · After {:.2}",
+                                    result.metric, result.before, result.after
+                                )),
+                        )
+                }),
         )
         .child(
             div()
@@ -1161,6 +1194,29 @@ impl SpinoramaApp {
                 el.child(self.render_eq_comparison(product, cx))
             })
         })
+        .when_some(
+            generation.and_then(|result| result.response.as_ref()),
+            |el, response| {
+                el.child(
+                    Button::new(
+                        "eq-toggle-generated-preview",
+                        if self.eq.show_preview {
+                            "Hide reference vs EQ"
+                        } else {
+                            "Show reference vs EQ"
+                        },
+                    )
+                    .expanded(self.eq.show_preview)
+                    .on_click_event(cx.listener(|app, _, _, cx| {
+                        app.eq.show_preview = !app.eq.show_preview;
+                        cx.notify();
+                    })),
+                )
+                .when(self.eq.show_preview, |el| {
+                    el.child(self.render_generated_response(response, cx))
+                })
+            },
+        )
         .when(preview, |el| {
             let url = crate::comparison::eq_overview_url(name);
             let load_url = url.clone();
@@ -1186,6 +1242,64 @@ impl SpinoramaApp {
             })
             .child(self.eq_diagnostics(name, cx))
         })
+    }
+
+    fn render_generated_response(
+        &self,
+        response: &crate::preferences::EqGenerationResponse,
+        cx: &Context<Self>,
+    ) -> gpui::Stateful<Div> {
+        use crate::types::{
+            AxisLayout, GenericTrace, GraphDef, GraphRenderer, PlotData, PlotLayout, TraceKind,
+        };
+        let mut traces = Vec::new();
+        for (label, samples, color) in [
+            ("Reference", Some(&response.reference), (31, 119, 180)),
+            ("With EQ", Some(&response.corrected), (255, 127, 14)),
+            ("Target", response.target.as_ref(), (44, 160, 44)),
+        ] {
+            if let Some(samples) = samples {
+                let mut trace = GenericTrace::new(TraceKind::Scatter, label);
+                trace.x = response.frequencies.clone();
+                trace.y = samples.clone();
+                trace.color = d3rs::color::D3Color::rgb(color.0, color.1, color.2);
+                traces.push(trace);
+            }
+        }
+        let plot = PlotData {
+            traces,
+            layout: PlotLayout {
+                x_axis: AxisLayout {
+                    title: "Frequency (Hz)".into(),
+                    log: true,
+                    ..Default::default()
+                },
+                y_axis: AxisLayout {
+                    title: "Level (dB)".into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        };
+        let graph = GraphDef {
+            measurement: "eq_generated_response",
+            label: "Reference vs EQ",
+            renderer: GraphRenderer::FrequencyChart,
+            y_title: "Level (dB)",
+            y_step: 0.0,
+        };
+        div()
+            .id("eq-generated-response")
+            .debug_selector(|| "eq-generated-response".into())
+            .child(crate::render::generic::render_generic_freq_chart(
+                &plot,
+                &graph,
+                &std::collections::HashSet::new(),
+                self.content_width,
+                260.0,
+                &cx.theme(),
+                &crate::types::GraphDisplayOptions::default(),
+            ))
     }
 
     fn eq_diagnostics(&self, name: &str, cx: &mut Context<Self>) -> Div {
@@ -1352,7 +1466,8 @@ impl SpinoramaApp {
             })
             .children(preset.peq.iter().enumerate().map(|(index, filter)| {
                 let kind = filter.label();
-                let frequency = filter.freq.to_string();
+                let frequency = format!("{:.2}", filter.freq);
+                let frequency = frequency.trim_end_matches('0').trim_end_matches('.');
                 let gain = format!("{:+.2}", filter.gain);
                 let q = format!("{:.2}", filter.q);
                 let label = format!("{kind}, {frequency} Hz, gain {gain} dB, Q {q}");
@@ -1374,7 +1489,7 @@ impl SpinoramaApp {
                                 .child(format!("{gain} dB · Q {q}")),
                         )
                 } else {
-                    row([kind.into(), frequency, gain, q])
+                    row([kind.into(), frequency.into(), gain, q])
                 };
                 filter_row
                     .id(("eq-filter-row", index))
@@ -1407,6 +1522,7 @@ mod tests {
                     product: "Office".into(),
                     key: "room-eq".into(),
                     preset: preset.clone(),
+                    generation: None,
                 });
                 Ok(())
             })

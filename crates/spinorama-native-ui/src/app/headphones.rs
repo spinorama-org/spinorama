@@ -653,12 +653,17 @@ impl SpinoramaApp {
         cx.notify();
         let generation = self.headphones.generation;
         let public = self.headphone_plot_publication().unwrap_or(true);
+        let public_figure = self
+            .headphones
+            .catalog
+            .as_ref()
+            .is_some_and(|catalog| catalog.allows_public_figure(&graph));
         let mut assets = self.public_assets();
         let task = self.data_task(
             async move {
                 if assets.online
                     && !graph.origin.eq_ignore_ascii_case("ErinsAudioCorner")
-                    && let Ok(plot) = crate::api::fetch_headphone_plot(&graph).await
+                    && let Ok(plot) = crate::api::fetch_headphone_plot(&graph, public_figure).await
                 {
                     return Ok(Plot::Interactive(Box::new(plot)));
                 }

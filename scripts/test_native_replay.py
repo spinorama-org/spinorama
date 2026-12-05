@@ -36,6 +36,13 @@ def replay(binary, output, scenario, viewport, style):
     ).decode()
     requests = []
     violations = []
+    photo_paths = {f"/pictures/{SPEAKER}.webp"}
+    if scenario in ("stale", "catalog"):
+        name = "Fixture Monitor" if scenario == "stale" else "Fixture New Monitor"
+        photo_paths.add(f"/pictures/{name}.webp")
+    if scenario == "scroll":
+        photo_paths.update(f"/pictures/Monitor {i:02}.webp" for i in range(1, 60))
+    retry_path = "/pictures/Monitor 59.webp"  # First card in the scroll replay.
 
     def route(path, credential):
         if scenario == "stale" and path.startswith("/v1/speaker/"):
@@ -74,8 +81,15 @@ def replay(binary, output, scenario, viewport, style):
             return 200, {"Fixture New Monitor": {"brand": "Fixture", "model": "New Monitor",
                          "default_measurement": "asr", "measurements": {"asr": {"origin": "ASR", "quality": "high"}}}}
         if path.startswith("/pictures/"):
+            if path not in photo_paths:
+                violations.append(f"Unknown product photo {path}")
+                return 404, {}
+            if scenario == "scroll" and path == retry_path and [path, 503] not in requests:
+                return 503, {}
             return 200, PHOTO
-        if scenario in ("public","studio"):
+        if scenario == "autoeq" and path == f"{API}/eac/measurements/CEA2034":
+            return 200, combined
+        if scenario in ("public","studio","autoeq"):
             if path == f"{STATIC}/index_eac.html":
                 return 200, b'<a href="eac/Early%20Reflections.html"></a><a href="eac_eq/Early%20Reflections.html"></a>'
             if path == f"{STATIC}/eac/CEA2034.json":
@@ -152,12 +166,15 @@ def replay(binary, output, scenario, viewport, style):
     ):
         raise RuntimeError("Private measurement did not load its public graph image")
 
+    if scenario == "autoeq" and [f"{API}/eac/measurements/CEA2034", 200] not in requests:
+        raise RuntimeError("AutoEQ did not request the original CEA2034 measurement")
     if scenario == "keyed" and [f"/v1/app/speaker/{SPEAKER}/version/eac/measurements/{GRAPH}", 200] not in requests:
         raise RuntimeError("Keyed measurement did not load its authorized numerical data")
     if scenario == "scroll":
-        pictures = [path for path, _ in requests if path.startswith("/pictures/")]
-        if len(pictures) < 2 or len(set(pictures)) != len(pictures):
-            raise RuntimeError(f"Expected one request per scrolled photograph, got {pictures}")
+        statuses = [status for path, status in requests if path == retry_path]
+        pictures = [path for path, status in requests if path in photo_paths and status == 200]
+        if statuses != [503, 200] or len(pictures) < 2 or len(set(pictures)) != len(pictures):
+            raise RuntimeError(f"Unexpected photo requests: {requests}")
 
 
 def run_case(binary, output, scenario, viewport, style):
@@ -172,11 +189,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, default=ROOT / "target/debug/spinorama")
     parser.add_argument("--output", type=Path, default=ROOT / "target/native-replay")
-    parser.add_argument("--case", choices=["public", "private", "keyed", "stale", "scroll", "studio", "catalog"])
+    parser.add_argument("--case", choices=["public", "private", "keyed", "stale", "scroll", "studio", "autoeq", "catalog"])
     parser.add_argument("--matrix", action="store_true", help="Also replay dark theme with large text")
     args = parser.parse_args()
     cases = [("public", "desktop"), ("public", "phone"), ("private", "desktop"),
-             ("keyed", "desktop"), ("stale", "desktop"), ("scroll", "phone"), ("studio", "desktop"), ("studio", "phone"), ("catalog", "desktop")]
+             ("keyed", "desktop"), ("stale", "desktop"), ("scroll", "phone"), ("studio", "desktop"), ("studio", "phone"), ("autoeq", "desktop"), ("autoeq", "phone"), ("catalog", "desktop")]
     for scenario, viewport in cases:
         if args.case and args.case != scenario:
             continue

@@ -12,9 +12,26 @@ the public API. The measurement record includes the original source and licence.
 When numerical data is unavailable, the app displays the published graph if one
 exists. Recent published images can also be opened offline.
 
+## Generate EQ from a measurement
+
+Open the **EQ** section for a speaker or headphone and choose **Run AutoEQ**.
+For an imported room measurement, choose **Generate room EQ**. The setup shows
+the source measurement and, where applicable, the target curve.
+
+Choose an objective and optimizer. Set the number of peak filters, the
+evaluation budget, and the Q, gain, and frequency limits. Room EQ uses a
+cut-only gain range. Select **Generate** to save the result for that measurement
+in the local EQ library.
+
+The generated preset shows its source, any target used, and the metric before
+and after EQ. Speaker and headphone presets show preference scores. Room
+presets show the RMS error in dB relative to the measured room tilt. Select
+**Show reference vs EQ** to compare the curves or **Export EQ** to save the
+preset file.
+
 ## Tune a speaker EQ
 
-Open a speaker’s **EQ → Create EQ** to start flat, or select **Tune a copy** in an
+Choose **EQ → Manual EQ** to start flat, or select **Tune a copy** in an
 existing preset. Pick a measured curve to compare it with the filtered response as
 you edit frequency, gain, Q, or preamp. **EQ gain** shows the filter transfer alone.
 Use the headroom control to reduce preamp gain when a boost would exceed 0 dB.
@@ -49,7 +66,11 @@ SPINORAMA_API_BASE=http://127.0.0.1:8000/v1 cargo run --release -p spinorama-nat
 
 Browse, Compare and Similar use the catalogue on the configured host. If the host
 serves only the API, the app reads the public speaker and headphone metadata through
-the API. Website pictures and EQ files require the corresponding assets on that host.
+the API. Product photos load from the configured host first. If it has no photo
+at that path, the app tries spinorama.org. For ten products whose photos are
+missing there, it requests the photo from the manufacturer. The app caches
+successful downloads for offline use. Measurement data, graph images and
+published EQ files use the configured host.
 The app caches the catalogue separately for offline use. An explicit `--dev` URL
 takes precedence over the environment variable.
 

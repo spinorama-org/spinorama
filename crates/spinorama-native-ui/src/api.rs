@@ -90,7 +90,7 @@ impl Default for Runtime {
 }
 
 async fn get(url: &str) -> Result<Value, String> {
-    get_inner(url, None).await
+    get_inner(url, None).await.map_err(ApiError::into_message)
 }
 
 /// Bearer token for the authenticated `/v1/app` routes, which serve
@@ -125,18 +125,48 @@ fn app_token() -> Option<&'static str> {
 /// provisioned, retry on the authenticated `/v1/app` mirror (the
 /// public API hides `public_api = false` measurements entirely).
 async fn get_path(path: &str) -> Result<Value, String> {
-    match get(&api_url(path)?).await {
+    get_path_response(path)
+        .await
+        .map_err(ApiError::into_message)
+}
+
+#[derive(Debug)]
+enum ApiError {
+    Http(reqwest::Error),
+    Message(String),
+}
+
+impl ApiError {
+    fn into_message(self) -> String {
+        match self {
+            Self::Http(error) => error.to_string(),
+            Self::Message(message) => message,
+        }
+    }
+}
+
+impl From<reqwest::Error> for ApiError {
+    fn from(error: reqwest::Error) -> Self {
+        Self::Http(error)
+    }
+}
+
+async fn get_path_response(path: &str) -> Result<Value, ApiError> {
+    let url = api_url(path).map_err(|error| ApiError::Message(error.into()))?;
+    match get_inner(&url, None).await {
         Ok(value) => Ok(value),
         Err(public_error) => match app_token() {
-            Some(token) => get_inner(&api_url(&format!("app/{path}"))?, Some(token))
-                .await
-                .map_err(|_| public_error),
+            Some(token) => {
+                let url = api_url(&format!("app/{path}"))
+                    .map_err(|error| ApiError::Message(error.into()))?;
+                get_inner(&url, Some(token)).await.map_err(|_| public_error)
+            }
             None => Err(public_error),
         },
     }
 }
 
-async fn get_inner(url: &str, token: Option<&str>) -> Result<Value, String> {
+async fn get_inner(url: &str, token: Option<&str>) -> Result<Value, ApiError> {
     let request = crate::public_http::get(url);
     let request = match token {
         Some(token) => request.bearer_auth(token),
@@ -144,18 +174,10 @@ async fn get_inner(url: &str, token: Option<&str>) -> Result<Value, String> {
     };
     #[cfg(not(target_family = "wasm"))]
     let request = request.timeout(std::time::Duration::from_secs(15));
-    let value: Value = request
-        .send()
-        .await
-        .map_err(|e| e.to_string())?
-        .error_for_status()
-        .map_err(|e| e.to_string())?
-        .json()
-        .await
-        .map_err(|e| e.to_string())?;
+    let value: Value = request.send().await?.error_for_status()?.json().await?;
     // Legacy speaker endpoints can return HTTP 200 with an error instead of data.
     match value.get("error").and_then(Value::as_str) {
-        Some(error) => Err(error.to_owned()),
+        Some(error) => Err(ApiError::Message(error.to_owned())),
         None => Ok(value),
     }
 }
@@ -403,6 +425,7 @@ fn early_reflections_from_spin(mut spin: Value) -> Option<Value> {
 
 pub(crate) async fn fetch_headphone_plot(
     graph: &crate::headphones::HeadphoneGraph,
+    public_figure: bool,
 ) -> Result<crate::types::PlotData, String> {
     use urlencoding::encode;
     let measurement = graph.view.graph_name(graph.deviation);
@@ -415,7 +438,18 @@ pub(crate) async fn fetch_headphone_plot(
     if let Some(eq) = graph.view.eq_key() {
         path.push_str(&format!("?eq={eq}"));
     }
-    let payload = normalize(get_path(&path).await?)?;
+    let payload = match get_path_response(&path).await {
+        Ok(value) => value,
+        Err(ApiError::Http(error))
+            if public_figure && error.status() == Some(reqwest::StatusCode::NOT_FOUND) =>
+        {
+            let url = graph.url("json");
+            let url = crate::public_assets::dev_asset_url(&url).unwrap_or(url);
+            get(&url).await?
+        }
+        Err(error) => return Err(error.into_message()),
+    };
+    let payload = normalize(payload)?;
     let plot = parse_plot(&payload)?;
     if plot.traces.iter().all(|trace| trace.x.is_empty()) {
         return Err("This headphone figure contains no curves.".into());

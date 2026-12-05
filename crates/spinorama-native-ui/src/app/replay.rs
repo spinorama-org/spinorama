@@ -31,6 +31,15 @@ impl Journey {
     }
 
     fn wait(&mut self, label: &str, ready: impl Fn(&SpinoramaApp) -> bool) -> Result<(), String> {
+        self.wait_for(label, Duration::from_secs(8), ready)
+    }
+
+    fn wait_for(
+        &mut self,
+        label: &str,
+        timeout: Duration,
+        ready: impl Fn(&SpinoramaApp) -> bool,
+    ) -> Result<(), String> {
         let start = Instant::now();
         loop {
             self.draw()?;
@@ -41,7 +50,7 @@ impl Journey {
             {
                 return Ok(());
             }
-            if start.elapsed() >= Duration::from_secs(8) {
+            if start.elapsed() >= timeout {
                 return Err(format!("Timed out waiting for {label}"));
             }
             std::thread::sleep(Duration::from_millis(10));
@@ -215,6 +224,35 @@ impl Journey {
         self.draw()
     }
 
+    fn reveal_below(&mut self, id: &str) -> Result<(), String> {
+        for _ in 0..8 {
+            let bounds = self.bounds(id)?;
+            let height = self
+                .context
+                .update_window(self.window.into(), |_, window, _| {
+                    window.viewport_size().height
+                })
+                .map_err(|err| err.to_string())?;
+            if bounds.bottom() <= height {
+                return Ok(());
+            }
+            self.scroll_down()?;
+        }
+        Err(format!("Could not scroll to {id}"))
+    }
+
+    fn replace_field(&mut self, id: &str, value: &str) -> Result<(), String> {
+        self.click(id)?;
+        self.context
+            .update_window(self.window.into(), |_, window, cx| {
+                for key in ["cmd-a", value] {
+                    window.dispatch_keystroke(gpui::Keystroke::parse(key).unwrap(), cx);
+                }
+            })
+            .map_err(|err| err.to_string())?;
+        self.draw()
+    }
+
     fn key(&mut self, key: &str) -> Result<(), String> {
         self.draw()?;
         let keystroke = gpui::Keystroke::parse(key).map_err(|e| e.to_string())?;
@@ -265,7 +303,7 @@ pub(crate) fn run(directory: &Path, scenario: &str, viewport: &str) -> Result<()
         _ => return Err(format!("Unknown replay viewport {viewport}")),
     };
     let public = match scenario {
-        "public" | "stale" | "scroll" | "studio" | "catalog" => true,
+        "public" | "stale" | "scroll" | "studio" | "autoeq" | "catalog" => true,
         "private" | "keyed" => false,
         _ => return Err(format!("Unknown replay scenario {scenario}")),
     };
@@ -304,6 +342,10 @@ pub(crate) fn run(directory: &Path, scenario: &str, viewport: &str) -> Result<()
             measurements[version] = serde_json::json!({"origin":"Vendors-Cambridge Audio",
                 "quality":"high","estimates":{"ref_3dB":f3,"ref_band":1.6}});
         }
+    }
+    if scenario == "autoeq" && viewport == "desktop" {
+        record["Cambridge Audio LR S"]["measurements"]["eac"]["plot_images"]["eq"] =
+            serde_json::json!([]);
     }
     if scenario == "scroll" {
         let template = record["Cambridge Audio LR S"].clone();
@@ -367,19 +409,67 @@ pub(crate) fn run(directory: &Path, scenario: &str, viewport: &str) -> Result<()
     if scenario == "stale" {
         return switch_measurements(&mut ui, directory, index);
     }
+    if scenario == "autoeq" {
+        ui.wait("ready catalogue photo", |app| {
+            matches!(
+                app.browse.pictures.loaded.get("Cambridge Audio LR S"),
+                Some(super::navigation::ProductPicture::Ready { .. })
+            )
+        })?;
+        ui.save(directory, "catalogue-photo")?;
+    }
     ui.click("browse-speaker-0")?;
+    if scenario == "autoeq" {
+        ui.click("product-eq")?;
+        if viewport == "phone" {
+            ui.wait("published EQ variant", |app| {
+                app.selected_version.as_deref() == Some("eac_eq")
+            })?;
+        }
+        ui.click("generate-product-eq")?;
+        ui.reveal_below("autoeq-filter-count")?;
+        ui.replace_field("autoeq-filter-count", "5")?;
+        ui.save(directory, "autoeq-setup")?;
+        ui.reveal_below("confirm-generate-eq")?;
+        ui.click("confirm-generate-eq")?;
+        ui.wait_for("AutoEQ to finish", Duration::from_secs(60), |app| {
+            app.page == Page::EqPreset || (!app.eq.generating && app.eq.generation_status.is_some())
+        })?;
+        ui.window
+            .update(&mut ui.context, |app, _, _| {
+                if app.page != Page::EqPreset
+                    || !app.eq.generated.iter().any(|entry| {
+                        entry.product == "Cambridge Audio LR S"
+                            && entry.preset.peq.len() == 5
+                            && entry.generation.as_ref().is_some_and(|result| {
+                                result.source.contains("eac")
+                                    && result.before.is_finite()
+                                    && result.after.is_finite()
+                                    && result.before != result.after
+                            })
+                            && entry
+                                .preset
+                                .peq
+                                .iter()
+                                .any(|f| f.gain.is_finite() && f.gain.abs() > 0.01)
+                    })
+                {
+                    return Err(format!(
+                        "Expected generated speaker preset, got {:?}",
+                        app.eq.generation_status
+                    ));
+                }
+                Ok(())
+            })
+            .map_err(|e| e.to_string())??;
+        ui.bounds("eq-generation-score")?;
+        return ui.save(directory, "autoeq-preset");
+    }
     if scenario == "studio" {
         ui.click("product-eq")?;
         ui.click("create-speaker-eq")?;
         ui.bounds("edit-eq-curve-trigger")?;
-        ui.click("eq-field-Gain (dB)")?;
-        ui.context
-            .update_window(ui.window.into(), |_, window, cx| {
-                for key in ["cmd-a", "6"] {
-                    window.dispatch_keystroke(gpui::Keystroke::parse(key).unwrap(), cx);
-                }
-            })
-            .map_err(|e| e.to_string())?;
+        ui.replace_field("eq-field-Gain (dB)", "6")?;
         let bypass = ui.bounds("eq-hold-bypass")?.center();
         ui.pointer(bypass, PointerPhase::Down)?;
         ui.bounds("eq-bypassed")?;

@@ -381,6 +381,29 @@ pub(crate) struct GeneratedEq {
     pub(crate) product: String,
     pub(crate) key: String,
     pub(crate) preset: crate::eq::Preset,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) generation: Option<EqGeneration>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub(crate) struct EqGeneration {
+    pub(crate) source: String,
+    pub(crate) objective: String,
+    pub(crate) target: Option<String>,
+    pub(crate) algorithm: String,
+    pub(crate) metric: String,
+    pub(crate) before: f64,
+    pub(crate) after: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) response: Option<EqGenerationResponse>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub(crate) struct EqGenerationResponse {
+    pub(crate) frequencies: Vec<f64>,
+    pub(crate) reference: Vec<f64>,
+    pub(crate) corrected: Vec<f64>,
+    pub(crate) target: Option<Vec<f64>>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]

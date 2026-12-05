@@ -103,6 +103,7 @@ logs
 # Mobile build artifacts
 crates/spinorama-native-ui/ios/lib/
 crates/spinorama-native-ui/ios/Spinorama.xcodeproj/
+crates/spinorama-native-ui/ios/SpinoramaApp/Spinorama.entitlements
 crates/spinorama-native-ui/android/gradle/app/build/
 crates/spinorama-native-ui/android/gradle/build/
 crates/spinorama-native-ui/android/gradle/.gradle/

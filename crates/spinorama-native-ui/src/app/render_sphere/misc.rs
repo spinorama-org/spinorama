@@ -569,65 +569,85 @@ impl SpinoramaApp {
         let range_info = format!(
             "H: [{h_min:.0}°, {h_max:.0}°]  V: [{v_min:.0}°, {v_max:.0}°]  {freq_count} freq points"
         );
-        div()
-            .size_full()
+        let gap = px(ds.spacing.control_gap);
+        let controls = div()
+            .flex_none()
             .flex()
-            .flex_col()
-            .gap(px(ds.spacing.control_gap))
+            .gap(gap)
+            .child(if linked_frequency.is_some() {
+                self.render_globe_frequency(current_freq, frequency_range, cx)
+            } else {
+                div()
+                    .text_size(px(ds.typography.base_size * s))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.text_primary)
+                    .child(freq_display_text)
+            })
             .child(
                 div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(px(ds.spacing.control_gap))
-                    .child(if linked_frequency.is_some() {
-                        self.render_globe_frequency(current_freq, frequency_range, cx)
-                    } else {
-                        div()
-                            .text_size(px(ds.typography.base_size * s))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme.text_primary)
-                            .child(freq_display_text)
-                    })
-                    .child(
-                        div()
-                            .text_size(px(ds.typography.small_size * s))
-                            .text_color(theme.text_muted)
-                            .child(range_info),
-                    )
-                    .child(self.render_camera_controls(OrbitPlot::Globe, cx)),
+                    .text_size(px(ds.typography.small_size * s))
+                    .text_color(theme.text_muted)
+                    .child(range_info),
             )
-            .child(surface_view)
-            .when(display.colorbar, |el| {
-                el.child(
+            .child(self.render_camera_controls(OrbitPlot::Globe, cx));
+        // In short, wide windows, keep inspection controls beside the globe.
+        // Reserve at least as much width for the scene as for the controls.
+        const CONTROLS_WIDTH: f32 = 260.0;
+        let side_controls = self.compact_contour_views()
+            && self.content_width >= CONTROLS_WIDTH * 2.0 + ds.spacing.control_gap;
+        let scale_width = if side_controls {
+            self.content_width - CONTROLS_WIDTH - ds.spacing.control_gap
+        } else {
+            self.content_width
+        };
+        let colorbar = display.colorbar.then(|| {
+            div()
+                .id("sphere-colorbar")
+                .debug_selector(|| "sphere-colorbar".into())
+                .role(Role::Group)
+                .aria_label(if normalized {
+                    "Relative SPL color scale, minus 30 to plus 3 decibels"
+                } else {
+                    "SPL color scale, minus 30 to plus 3 decibels"
+                })
+                .flex_none()
+                .child(render_contour_colorbar(
+                    ColorbarLayout::new(
+                        display,
+                        scale_width,
+                        (scale_width * 0.65).clamp(32.0, 440.0),
+                        label_size,
+                        11.0,
+                        (!normalized).then_some(ds.spacing.control_gap),
+                    ),
+                    true,
+                    if normalized {
+                        ColorbarColors::RelativeContour(colors)
+                    } else {
+                        ColorbarColors::Contour(colors)
+                    },
+                    &theme,
+                ))
+        });
+        let layout = div().size_full().flex().gap(gap);
+        if side_controls {
+            layout
+                .child(
                     div()
-                        .id("sphere-colorbar")
-                        .debug_selector(|| "sphere-colorbar".into())
-                        .role(Role::Group)
-                        .aria_label(if normalized {
-                            "Relative SPL color scale, minus 30 to plus 3 decibels"
-                        } else {
-                            "SPL color scale, minus 30 to plus 3 decibels"
-                        })
-                        .flex_none()
-                        .child(render_contour_colorbar(
-                            ColorbarLayout::new(
-                                display,
-                                self.content_width,
-                                (self.content_width * 0.65).clamp(32.0, 440.0),
-                                label_size,
-                                11.0,
-                                (!normalized).then_some(ds.spacing.control_gap),
-                            ),
-                            true,
-                            if normalized {
-                                ColorbarColors::RelativeContour(colors)
-                            } else {
-                                ColorbarColors::Contour(colors)
-                            },
-                            &theme,
-                        )),
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_w_0()
+                        .child(surface_view)
+                        .children(colorbar),
                 )
-            })
+                .child(controls.flex_col().w(px(CONTROLS_WIDTH)).gap_1())
+        } else {
+            layout
+                .flex_col()
+                .child(controls.flex_wrap().items_center())
+                .child(surface_view)
+                .children(colorbar)
+        }
     }
 }

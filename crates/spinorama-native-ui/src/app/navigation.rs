@@ -480,20 +480,12 @@ impl UniformListDecoration for VisibleProductCards {
 
 /// Website product picture (`pictures/<Brand Model>.webp`).
 pub(super) fn speaker_picture_url(name: &str) -> String {
-    let sanitized: String = name
-        .chars()
-        .map(|ch| {
-            if matches!(ch, '|' | ':' | '<' | '>' | '"' | '\\' | '/' | '?' | '*') {
-                '_'
-            } else {
-                ch
-            }
-        })
-        .collect();
+    // Staged photos retain their punctuation. Replace separators to keep one path component.
+    let filename = name.replace(['/', '\\'], "_");
     format!(
         "{}pictures/{}.webp",
         crate::catalog::SITE,
-        urlencoding::encode(&sanitized)
+        urlencoding::encode(&filename)
     )
 }
 
@@ -1164,6 +1156,12 @@ impl SpinoramaApp {
             }
             Destination::Equalizer(kind) => self.open_eq(kind, None, cx),
         }
+        if matches!(
+            destination,
+            Destination::Page(Page::Browse | Page::HeadphoneBrowse)
+        ) {
+            self.retry_product_pictures(cx);
+        }
     }
 
     fn navigation_selected(&self, destination: Destination) -> bool {
@@ -1668,9 +1666,7 @@ impl SpinoramaApp {
                 } else if keystroke.key == "escape" && app.root_menu_open {
                     app.close_root_menu(window, cx);
                     cx.stop_propagation();
-                } else if keystroke.key == "escape"
-                    && app.palette_open
-                    && super::use_phone_display(app.content_width)
+                } else if keystroke.key == "escape" && app.palette_open && app.uses_mobile_palette()
                 {
                     app.close_command_palette(window, cx);
                     cx.stop_propagation();
@@ -1939,15 +1935,16 @@ impl SpinoramaApp {
         }
         content =
             content.children([SETTINGS, HELP].map(|item| self.navigation_item(item, false, cx)));
-        if !catalogue && self.uses_mobile_palette() {
-            content = content.child(Self::plot_control_action(
-                "search-app",
-                Button::new("search-app", "Search app"),
-                "Search app",
-                cx,
-                |app, window, cx| app.toggle_command_palette(window, cx),
-            ));
-        }
+        content = content.child(Self::plot_control_action(
+            "search-app",
+            Button::new("search-app", "Search app"),
+            "Search app",
+            cx,
+            |app, window, cx| {
+                app.close_root_menu(window, cx);
+                app.toggle_command_palette(window, cx);
+            },
+        ));
         let width = px(self.content_width.min(260.0));
         div()
             .id("root-menu")
@@ -2013,12 +2010,26 @@ impl SpinoramaApp {
     pub(super) const STACK_MEASUREMENT: f32 = 590.0;
     const STACK_SECTIONS: f32 = 820.0;
 
+    fn desktop_search_visible(&self) -> bool {
+        !self.uses_mobile_palette() && self.content_width >= DESKTOP_NAV_MIN_WIDTH
+    }
+
+    fn context_path_width(&self) -> f32 {
+        // Leave room for the shortcut button beside the measurement controls.
+        self.content_width
+            - if self.desktop_search_visible() {
+                72.0
+            } else {
+                0.0
+            }
+    }
+
     pub(super) fn breadcrumb_height(&self) -> f32 {
         if self.uses_context_header() {
             return match self.page {
                 Page::Compare => 2.0 * Self::PATH_ROW,
                 Page::Speaker | Page::GraphGallery | Page::SpeakerInfo
-                    if self.content_width < Self::STACK_SECTIONS =>
+                    if self.context_path_width() < Self::STACK_SECTIONS =>
                 {
                     Self::PATH_ROW
                 }
@@ -2045,16 +2056,26 @@ impl SpinoramaApp {
     }
 
     fn command_search_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
-        let shortcut = if cfg!(target_os = "macos") {
-            "⌘K"
-        } else {
-            "Ctrl+K"
-        };
+        let button =
+            if self.uses_mobile_palette() || cfg!(any(target_os = "ios", target_os = "android")) {
+                Button::new("command-palette-open", "")
+                    .custom_icon_left(
+                        WebsiteIcon::Search
+                            .element(px(18.0))
+                            .text_color(cx.theme().text_primary),
+                    )
+                    .size(ButtonSize::Sm)
+            } else {
+                let shortcut = if cfg!(target_os = "macos") {
+                    "⌘K"
+                } else {
+                    "Ctrl+K"
+                };
+                Button::new("command-palette-open", shortcut).size(ButtonSize::Sm)
+            };
         Self::plot_control_action(
             "command-palette-open",
-            Button::new("command-palette-open", shortcut)
-                .variant(ButtonVariant::Outline)
-                .size(ButtonSize::Sm),
+            button.variant(ButtonVariant::Outline),
             "Search app",
             cx,
             |app, window, cx| app.toggle_command_palette(window, cx),
@@ -2270,6 +2291,14 @@ impl SpinoramaApp {
         }
     }
 
+    pub(super) fn retry_product_pictures(&mut self, cx: &mut Context<Self>) {
+        for target in [ProductGallery::Speakers, ProductGallery::Headphones] {
+            Rc::make_mut(&mut self.product_pictures(target).loaded)
+                .retain(|_, picture| !matches!(picture, ProductPicture::Unavailable));
+        }
+        cx.notify();
+    }
+
     fn product_gallery_active(&self, target: ProductGallery) -> bool {
         match target {
             ProductGallery::Speakers => self.page == Page::Browse,
@@ -2283,25 +2312,27 @@ impl SpinoramaApp {
         names: Vec<String>,
         cx: &mut Context<Self>,
     ) {
-        if !self.product_gallery_active(target) || self.product_pictures(target).visible == names {
+        if !self.product_gallery_active(target) {
             return;
         }
         let cache = self.product_pictures(target);
-        // A 512 × 512 BGRA thumbnail occupies at most 1 MiB before GPU upload.
-        remember_departed(&mut cache.recent, &cache.visible, &names, 32);
-        cache.visible = names;
-        Rc::make_mut(&mut cache.loaded).retain(|name, picture| {
-            if matches!(picture, ProductPicture::Loading)
-                || cache.visible.contains(name)
-                || cache.recent.contains(name)
-            {
-                return true;
-            }
-            if let ProductPicture::Ready { image, .. } = picture {
-                cx.drop_image(image.clone(), None);
-            }
-            false
-        });
+        if cache.visible != names {
+            // A 512 × 512 BGRA thumbnail occupies at most 1 MiB before GPU upload.
+            remember_departed(&mut cache.recent, &cache.visible, &names, 32);
+            cache.visible = names;
+            Rc::make_mut(&mut cache.loaded).retain(|name, picture| {
+                if matches!(picture, ProductPicture::Loading)
+                    || cache.visible.contains(name)
+                    || cache.recent.contains(name)
+                {
+                    return true;
+                }
+                if let ProductPicture::Ready { image, .. } = picture {
+                    cx.drop_image(image.clone(), None);
+                }
+                false
+            });
+        }
         self.load_visible_product_pictures(target, cx);
     }
 
@@ -2396,7 +2427,7 @@ impl SpinoramaApp {
                 } else {
                     "Search the catalog"
                 })
-                .placeholder(self.tr(if self.content_width < 360.0 {
+                .placeholder(self.tr(if super::use_phone_display(self.content_width) {
                     crate::strings::Text::Search
                 } else {
                     crate::strings::Text::SearchByBrandOrModel
@@ -3574,10 +3605,11 @@ impl SpinoramaApp {
             .justify_center()
             .gap(px(4.0))
             .px_2();
+        let path_width = self.context_path_width();
         let compact_product = matches!(
             self.page,
             Page::Speaker | Page::GraphGallery | Page::SpeakerInfo
-        ) && self.content_width < Self::STACK_MEASUREMENT;
+        ) && path_width < Self::STACK_MEASUREMENT;
         let mut first = row()
             .child(self.menu_button(cx))
             .when(!compact_product, |first| {
@@ -3652,20 +3684,20 @@ impl SpinoramaApp {
                                 cx,
                             ),
                         ));
-                let narrow = self.content_width < Self::STACK_MEASUREMENT;
+                let narrow = path_width < Self::STACK_MEASUREMENT;
                 // Reserve the fixed Home trail and section buttons before dividing
                 // the remaining line between the model and its dependent selectors.
                 let measurement_width = if narrow {
-                    self.content_width.min(440.0)
-                } else if self.content_width < Self::STACK_SECTIONS {
-                    ((self.content_width - 180.0) * 0.60).min(390.0)
+                    path_width.min(440.0)
+                } else if path_width < Self::STACK_SECTIONS {
+                    ((path_width - 180.0) * 0.60).min(390.0)
                 } else {
-                    ((self.content_width - 465.0) * 0.62).min(400.0)
+                    ((path_width - 465.0) * 0.62).min(400.0)
                 };
                 if narrow {
                     first = first.child(self.product_measurement_picker(
                         false,
-                        (self.content_width * 0.36).min(180.),
+                        (path_width * 0.36).min(180.),
                         cx,
                     ));
                 } else {
@@ -3683,7 +3715,7 @@ impl SpinoramaApp {
                     self.speaker_section
                 };
                 let sections = self.product_sections(false, section, None, cx);
-                if self.content_width < Self::STACK_SECTIONS {
+                if path_width < Self::STACK_SECTIONS {
                     bar = bar.child(first).child(row().child(sections));
                 } else {
                     bar = bar.child(first.child(Self::path_separator(cx)).child(sections));
@@ -3698,7 +3730,15 @@ impl SpinoramaApp {
             .bg(theme.surface)
             .border_b_1()
             .border_color(theme.border)
-            .child(bar)
+            .child(bar.flex_1().min_w_0())
+            .when(self.desktop_search_visible(), |header| {
+                header.child(
+                    div()
+                        .flex_none()
+                        .pr_2()
+                        .child(self.command_search_button(cx)),
+                )
+            })
     }
 
     pub(super) fn render_navigation(&mut self, cx: &mut Context<Self>) -> Div {
@@ -3818,10 +3858,9 @@ impl SpinoramaApp {
                 matches!(self.page, Page::Speaker | Page::SpeakerInfo),
                 |el| el.children(self.speaker_link_button(compact_plot_toolbar, cx)),
             )
-            .when(
-                !self.uses_mobile_palette() && self.content_width >= DESKTOP_NAV_MIN_WIDTH,
-                |el| el.child(self.command_search_button(cx)),
-            )
+            .when(self.desktop_search_visible(), |el| {
+                el.child(self.command_search_button(cx))
+            })
             .when(product_graph_visible, |el| {
                 el.children(self.display_panel_button(cx))
             })
@@ -4006,6 +4045,111 @@ mod tests {
         cx.simulate_mouse_down(position, MouseButton::Left, Modifiers::default());
         cx.simulate_mouse_up(position, MouseButton::Left, Modifiers::default());
         cx.run_until_parked();
+    }
+
+    #[test]
+    fn product_photo_urls_encode_published_punctuation() {
+        for (name, filename) in [
+            ("7HZ Crinacle Zero: 2", "7HZ%20Crinacle%20Zero%3A%202"),
+            (
+                "TRUTHEAR Crinacle Zero:RED",
+                "TRUTHEAR%20Crinacle%20Zero%3ARED",
+            ),
+            (
+                "Beyerdynamic DT990 Pro (250 ?)",
+                "Beyerdynamic%20DT990%20Pro%20%28250%20%3F%29",
+            ),
+            (
+                "KZ Castor (Harman Target/Silver)",
+                "KZ%20Castor%20%28Harman%20Target_Silver%29",
+            ),
+        ] {
+            assert_eq!(
+                super::speaker_picture_url(name),
+                format!("{}pictures/{filename}.webp", crate::catalog::SITE)
+            );
+        }
+    }
+
+    #[gpui::test]
+    async fn returning_to_the_same_viewport_resumes_and_retries_product_photos(
+        cx: &mut TestAppContext,
+    ) {
+        use super::{ProductGallery, ProductPicture, speaker_picture_url};
+        use gpui::AppContext;
+        use sha2::{Digest, Sha256};
+
+        let temporary = tempfile::tempdir().unwrap();
+        let name = "Still visible";
+        let unavailable = "Initially unavailable";
+        let names: Vec<_> = [unavailable, "Second", "Third", "Fourth", name]
+            .map(str::to_owned)
+            .into();
+        for (target, page) in [
+            (ProductGallery::Speakers, Page::Browse),
+            (ProductGallery::Headphones, Page::HeadphoneBrowse),
+        ] {
+            let local = LocalState::open(Some(temporary.path()));
+            let cache = local.public_asset_directory().unwrap();
+            std::fs::create_dir_all(&cache).unwrap();
+            let path = cache.join(format!(
+                "{:x}.asset",
+                Sha256::digest(speaker_picture_url(name))
+            ));
+            image::RgbaImage::from_pixel(20, 40, image::Rgba([20, 40, 80, 255]))
+                .save_with_format(&path, image::ImageFormat::Png)
+                .unwrap();
+            let recovery = cache.join(format!(
+                "{:x}.asset",
+                Sha256::digest(speaker_picture_url(unavailable))
+            ));
+
+            let app = cx.new(|cx| SpinoramaApp::with_local_state(local, cx));
+            app.update(cx, |app, cx| {
+                app.page = page;
+                app.update_product_visibility(target, names.clone(), cx);
+                app.page = Page::Settings;
+            });
+            cx.run_until_parked();
+            app.update(cx, |app, cx| {
+                assert!(!app.product_pictures(target).loaded.contains_key(name));
+                app.page = page;
+                app.update_product_visibility(target, names.clone(), cx);
+            });
+            cx.run_until_parked();
+            app.update(cx, |app, _| {
+                assert!(matches!(
+                    app.product_pictures(target).loaded.get(name),
+                    Some(ProductPicture::Ready { .. })
+                ));
+            });
+
+            std::fs::copy(path, &recovery).unwrap();
+            app.update(cx, |app, cx| {
+                app.update_product_visibility(target, names.clone(), cx);
+            });
+            cx.run_until_parked();
+            app.update(cx, |app, cx| {
+                assert!(matches!(
+                    app.product_pictures(target).loaded.get(unavailable),
+                    Some(ProductPicture::Unavailable)
+                ));
+                app.retry_product_pictures(cx);
+                assert!(matches!(
+                    app.product_pictures(target).loaded.get(name),
+                    Some(ProductPicture::Ready { .. })
+                ));
+                app.update_product_visibility(target, names.clone(), cx);
+            });
+            cx.run_until_parked();
+            app.update(cx, |app, _| {
+                assert!(matches!(
+                    app.product_pictures(target).loaded.get(unavailable),
+                    Some(ProductPicture::Ready { .. })
+                ));
+            });
+            std::fs::remove_file(recovery).unwrap();
+        }
     }
 
     #[gpui::test]
@@ -4299,6 +4443,23 @@ mod tests {
                 assert_eq!(app.speaker_back, Page::Browse);
             })
             .unwrap();
+        // Opening a measurement keeps both pointer routes to global search available.
+        click(&mut cx, "command-palette-open");
+        window
+            .update(&mut cx, |app, _, _| assert!(app.palette_open))
+            .unwrap();
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        click(&mut cx, "open-root-menu");
+        click(&mut cx, "search-app");
+        window
+            .update(&mut cx, |app, _, _| {
+                assert!(app.palette_open);
+                assert!(!app.root_menu_open);
+            })
+            .unwrap();
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
         click(&mut cx, "breadcrumb-home");
         click(&mut cx, "browse-speaker-0");
         let path = cx.debug_bounds("breadcrumbs").unwrap();

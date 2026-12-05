@@ -161,7 +161,7 @@ impl SpinoramaApp {
         let name = self.selected_speaker.clone()?;
         Some(Self::plot_control_action(
             "create-speaker-eq",
-            Button::new("create-speaker-eq-button", "Create EQ"),
+            Button::new("create-speaker-eq-button", "Manual EQ").variant(ButtonVariant::Secondary),
             "Create speaker EQ",
             cx,
             move |app, window, cx| {

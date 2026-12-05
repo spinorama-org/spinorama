@@ -349,7 +349,8 @@ impl SpinoramaApp {
             .gap_2()
             .child(Self::plot_control_action(
                 "product-presets",
-                Button::new("product-presets-button", "Browse EQ presets"),
+                Button::new("product-presets-button", "Browse EQ presets")
+                    .variant(ButtonVariant::Secondary),
                 "Browse EQ presets",
                 cx,
                 move |app, window, cx| {
@@ -366,21 +367,24 @@ impl SpinoramaApp {
                     Button::new(
                         "generate-product-eq-button",
                         if self.eq.generating {
-                            "Generating EQ…"
+                            "Running AutoEQ…"
                         } else {
-                            "Generate EQ"
+                            "Run AutoEQ"
                         },
                     )
                     .disabled(self.eq.generating),
-                    "Generate EQ",
+                    "Run AutoEQ",
                     cx,
-                    |app, _, cx| app.show_generation_setup(cx),
+                    |app, window, cx| app.show_product_generation_setup(window, cx),
                 ));
                 el
             })
+            .when(kind == EqKind::Speaker, |el| {
+                el.children(self.create_eq_button(cx))
+            })
             .when(!can_generate && !cfg!(target_family = "wasm"), |el| {
                 let requirement = match kind {
-                    EqKind::Speaker => "Open an interactive CEA2034 graph to generate EQ.",
+                    EqKind::Speaker => "Select a measurement and connect to load its CEA2034 data.",
                     EqKind::Headphone => {
                         "Open an interactive reference frequency response to generate EQ."
                     }

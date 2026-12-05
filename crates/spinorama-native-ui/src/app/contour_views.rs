@@ -1057,21 +1057,23 @@ impl SpinoramaApp {
                 )
                 .aria_expanded(false),
             );
-        let switch =
-            if camera_in_header {
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(gap)
-                    .child(switch)
-                    .child(self.render_camera_controls(
+        let switch = if camera_in_header {
+            div()
+                .flex()
+                .items_start()
+                .gap(gap)
+                .child(switch.flex_none())
+                .child(
+                    self.render_camera_controls(
                         super::directivity_controls::OrbitPlot::Surface,
                         cx,
-                    ))
-            } else {
-                switch
-            };
+                    )
+                    .flex_1()
+                    .min_w_0(),
+                )
+        } else {
+            switch
+        };
         let header = if self.has_full_plot_picker() {
             switch
         } else if compact {

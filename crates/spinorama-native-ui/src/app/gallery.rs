@@ -574,23 +574,44 @@ impl SpinoramaApp {
         let theme = cx.theme();
         let design = cx.design();
         let header = self.render_navigation(cx);
-        let editor = (self.speaker_section == super::product_workspace::Section::Eq)
-            .then(|| self.create_eq_button(cx))
-            .flatten();
+        #[cfg(not(target_family = "wasm"))]
+        let setup_open = self.speaker_section == super::product_workspace::Section::Eq
+            && !self.root_menu_open
+            && self.generation_setup_open();
+        #[cfg(target_family = "wasm")]
+        let setup_open = false;
+        let eq_actions = (self.speaker_section == super::product_workspace::Section::Eq
+            && !self.root_menu_open)
+            .then(|| {
+                self.product_eq_actions(
+                    crate::eq::EqKind::Speaker,
+                    self.selected_speaker.clone(),
+                    cx,
+                )
+            });
         let selected = self.selected_published_plot();
         let Some(measurement) = selected.filter(|m| {
-            self.speaker_section != super::product_workspace::Section::Eq
-                || m.version.ends_with("_eq")
+            !setup_open
+                && (self.speaker_section != super::product_workspace::Section::Eq
+                    || m.version.ends_with("_eq"))
         }) else {
-            return div()
-                .size_full()
-                .flex()
-                .flex_col()
-                .child(header)
-                .children(editor)
-                .child(gpui_ui_kit::EmptyState::new(
-                    "No graphs available for this measurement",
-                ));
+            return div().size_full().flex().flex_col().child(header).child(
+                div()
+                    .id("gallery-measurement-actions")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .p(px(design.spacing.card_padding))
+                    .children(eq_actions)
+                    .when(!setup_open, |el| {
+                        el.child(gpui_ui_kit::EmptyState::new(
+                            "No graphs available for this measurement",
+                        ))
+                    }),
+            );
         };
         self.gallery.select(measurement.clone(), cx);
         let gap = design.spacing.control_gap;
@@ -738,6 +759,7 @@ impl SpinoramaApp {
                 .flex_col()
                 .gap(px(design.spacing.control_gap))
                 .p(px(design.spacing.card_padding))
+                .children(eq_actions)
                 .child(
                     div()
                         .flex()
@@ -745,7 +767,6 @@ impl SpinoramaApp {
                         .items_center()
                         .gap_2()
                         .children(group_picker)
-                        .children(editor)
                         .children(columns_picker)
                         .children(preview_display)
                         .when(self.local_state.public_asset_directory().is_some(), |el| {

@@ -17,6 +17,10 @@ pub(crate) struct Published<T> {
 pub(crate) type PlotImage = Published<Arc<Image>>;
 
 const MAX_ASSET_BYTES: u64 = 8 * 1024 * 1024;
+// Keep slow transfers from occupying the shared preview queues indefinitely.
+const ASSET_TIMEOUT_SECONDS: u64 = 15;
+// A development photo can fall back to the published site, then to its manufacturer.
+const MAX_PHOTO_FALLBACKS: usize = 2;
 
 pub(crate) fn dev_asset_url(url: &str) -> Option<String> {
     let site = crate::api::dev_site()?;
@@ -90,12 +94,13 @@ impl PublicAssets {
         url: String,
         parse: fn(&[u8]) -> Result<T, String>,
     ) -> Result<Published<T>, String> {
-        let url = dev_asset_url(&url).unwrap_or(url);
+        let custom = dev_asset_url(&url);
+        let preferred = custom.as_ref().unwrap_or(&url);
         #[cfg(not(target_family = "wasm"))]
         let path = self
             .directory
             .as_ref()
-            .map(|directory| disk::path(directory, &url));
+            .map(|directory| disk::path(directory, preferred));
         #[cfg(not(target_family = "wasm"))]
         let saved = path.as_deref().and_then(|path| disk::read(path, parse));
         #[cfg(target_family = "wasm")]
@@ -110,7 +115,7 @@ impl PublicAssets {
         if !self.online {
             return Err("Open it while connected to save a copy on this device.".into());
         }
-        let result = match crate::public_http::download(url, 15).await {
+        let result = match download_asset(preferred, &url).await {
             Ok(bytes) => parse(&bytes).map(|value| (value, bytes)),
             Err(error) => Err(error),
         };
@@ -132,6 +137,102 @@ impl PublicAssets {
             }),
         }
     }
+}
+
+fn product_photo_path(url: &str) -> Option<&str> {
+    url.strip_prefix(crate::catalog::SITE)?
+        .strip_prefix("pictures/")
+}
+
+fn manufacturer_photo(published: &str) -> Option<&'static str> {
+    let stem = urlencoding::decode(product_photo_path(published)?.strip_suffix(".webp")?).ok()?;
+    Some(match stem.as_ref() {
+        "Aune Audio AR3000" => {
+            "https://api.en.auneaudio.com/storage/v1/object/public/products/plain-images/1792994729122_AR3000_2560_1.jpg"
+        }
+        "Aune Audio AR9000" => {
+            "https://api.en.auneaudio.com/storage/v1/object/public/products/plain-images/1785467631509_aab30f0b206088af39dbdec291c16e897.jpg"
+        }
+        "German Maestro GMP 8.35 D" => {
+            "https://www.german-maestro-shop.de/WebRoot/Store16/Shops/61902279/4924/50AD/5346/6055/042D/C0A8/28BA/4B2C/gmp835dmonitor.jpg"
+        }
+        "KZ Castor (Harman Target_Silver)" => "https://kz-audio.com/images/kz-castor-02-1.webp",
+        "Lily Audio Genesis One (Revised tuning)" => {
+            "https://images.squarespace-cdn.com/content/v1/6880b5a50c0f7912bc81d60c/87a4e2b9-81f4-45f7-b5c6-5c36ce7e6722/Genesis+One+Headphones.JPG?format=500w"
+        }
+        "Neumi BS5P-ARC" => {
+            "https://www.neumitech.com/wp-content/uploads/2024/02/neumi-bs5p-arc-main-2000x1500-1.jpg"
+        }
+        "Qudelix T 71" => {
+            "https://www.qudelix.com/cdn/shop/files/T71IEM3.jpg?v=1720138247&width=512"
+        }
+        "Soundpeats H3" => {
+            "https://soundpeats.com/cdn/shop/files/5_b0259dac-05a9-4cab-9794-be18ad7e9467.jpg?v=1756451879&width=512"
+        }
+        "TINHIFI HUO" => {
+            "https://ueeshop.ly200-cdn.com/u_file/UPAR/UPAR372/2607/06/products/HUO-1-18262611de.jpg"
+        }
+        "Takstar Pro 82" => {
+            "https://takstarmall.com/cdn/shop/products/pro82-3_67d87bee-3305-4b08-b7e9-9836040d63d8_1200x1200.jpg?v=1646377878&width=512"
+        }
+        _ => return None,
+    })
+}
+
+fn photo_fallback<'a>(
+    current: &str,
+    preferred: &str,
+    published: &'a str,
+    status: reqwest::StatusCode,
+) -> Option<&'a str> {
+    if !matches!(
+        status,
+        reqwest::StatusCode::NOT_FOUND | reqwest::StatusCode::GONE
+    ) {
+        return None;
+    }
+    if current == published {
+        return manufacturer_photo(published);
+    }
+    (current == preferred && product_photo_path(published).is_some()).then_some(published)
+}
+
+async fn download_asset(url: &str, published: &str) -> Result<Vec<u8>, String> {
+    if product_photo_path(published).is_none() {
+        return crate::public_http::download(url.to_owned(), ASSET_TIMEOUT_SECONDS).await;
+    }
+    let mut current = url;
+    for _ in 0..MAX_PHOTO_FALLBACKS {
+        match download_photo(current).await {
+            Ok(bytes) => return Ok(bytes),
+            Err(error) => {
+                let Some(next) = error
+                    .status()
+                    .and_then(|status| photo_fallback(current, url, published, status))
+                else {
+                    return Err(error.to_string());
+                };
+                current = next;
+            }
+        }
+    }
+    download_photo(current)
+        .await
+        .map_err(|error| error.to_string())
+}
+
+async fn download_photo(url: &str) -> Result<Vec<u8>, reqwest::Error> {
+    let result = crate::public_http::download_bytes(url, ASSET_TIMEOUT_SECONDS).await;
+    if result.as_ref().is_err_and(|error| {
+        error.status().map_or_else(
+            || error.is_request() || error.is_body() || error.is_decode(),
+            |status| status.is_server_error() || status == reqwest::StatusCode::REQUEST_TIMEOUT,
+        )
+    }) {
+        // Retry once within the same queue slot so failures never restart the queue.
+        return crate::public_http::download_bytes(url, ASSET_TIMEOUT_SECONDS).await;
+    }
+    result
 }
 
 fn picture_format(reader: impl BufRead + Seek) -> Option<ImageFormat> {
@@ -315,5 +416,96 @@ mod disk {
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{manufacturer_photo, photo_fallback};
+    use reqwest::StatusCode;
+
+    fn published_photo(stem: &str) -> String {
+        format!(
+            "{}pictures/{}.webp",
+            crate::catalog::SITE,
+            urlencoding::encode(stem)
+        )
+    }
+
+    #[test]
+    fn absent_product_photos_try_the_published_site_before_the_manufacturer() {
+        let published = published_photo("Neumi BS5P-ARC");
+        let local = "http://localhost:8000/pictures/Neumi%20BS5P-ARC.webp";
+        let manufacturer = manufacturer_photo(&published).unwrap();
+
+        for status in [StatusCode::NOT_FOUND, StatusCode::GONE] {
+            assert_eq!(
+                photo_fallback(local, local, &published, status),
+                Some(published.as_str())
+            );
+            assert_eq!(
+                photo_fallback(&published, local, &published, status),
+                Some(manufacturer)
+            );
+            assert_eq!(
+                photo_fallback(&published, &published, &published, status),
+                Some(manufacturer)
+            );
+            assert_eq!(
+                photo_fallback(manufacturer, local, &published, status),
+                None
+            );
+        }
+
+        for status in [
+            StatusCode::OK,
+            StatusCode::FORBIDDEN,
+            StatusCode::SERVICE_UNAVAILABLE,
+        ] {
+            assert_eq!(photo_fallback(local, local, &published, status), None);
+            assert_eq!(photo_fallback(&published, local, &published, status), None);
+        }
+
+        let unmapped = published_photo("Unknown model");
+        assert_eq!(
+            photo_fallback(&unmapped, local, &unmapped, StatusCode::NOT_FOUND),
+            None
+        );
+        let plot = format!(
+            "{}speakers/Neumi%20BS5P-ARC/Early%20Reflections.webp",
+            crate::catalog::SITE
+        );
+        assert_eq!(
+            photo_fallback(local, local, &plot, StatusCode::NOT_FOUND),
+            None
+        );
+    }
+
+    #[test]
+    fn manufacturer_product_photos_match_published_stems() {
+        for (stem, host) in [
+            ("Aune Audio AR3000", "api.en.auneaudio.com"),
+            ("Aune Audio AR9000", "api.en.auneaudio.com"),
+            ("German Maestro GMP 8.35 D", "www.german-maestro-shop.de"),
+            ("KZ Castor (Harman Target_Silver)", "kz-audio.com"),
+            (
+                "Lily Audio Genesis One (Revised tuning)",
+                "images.squarespace-cdn.com",
+            ),
+            ("Neumi BS5P-ARC", "www.neumitech.com"),
+            ("Qudelix T 71", "www.qudelix.com"),
+            ("Soundpeats H3", "soundpeats.com"),
+            ("TINHIFI HUO", "ueeshop.ly200-cdn.com"),
+            ("Takstar Pro 82", "takstarmall.com"),
+        ] {
+            let url =
+                reqwest::Url::parse(manufacturer_photo(&published_photo(stem)).unwrap()).unwrap();
+            assert_eq!(url.scheme(), "https");
+            assert_eq!(url.host_str(), Some(host));
+        }
+        assert_eq!(
+            manufacturer_photo("https://example.com/pictures/Neumi%20BS5P-ARC.webp"),
+            None
+        );
     }
 }

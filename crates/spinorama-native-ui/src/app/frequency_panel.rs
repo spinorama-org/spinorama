@@ -151,7 +151,9 @@ impl SpinoramaApp {
             |title_row| {
                 let legend = legend_row.map_or(0.0, |height| height + gap);
                 let available = self.content_height - title_row - gap - legend - axis;
-                preferred.min(available).max(MIN_FIELD_HEIGHT)
+                // Compact plots give their axes and legend priority. The plot reduces vertical
+                // tick density as the field shrinks and still needs a nonzero scale range.
+                preferred.min(available).max(1.0)
             },
         );
         FrequencyPanel {

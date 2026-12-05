@@ -37,21 +37,34 @@ pub(crate) fn get(url: impl reqwest::IntoUrl) -> reqwest::RequestBuilder {
 }
 
 pub(crate) async fn download(url: String, timeout_secs: u64) -> Result<Vec<u8>, String> {
-    let response = response(url, timeout_secs).await?;
-    response
-        .error_for_status()
-        .map_err(|error| error.to_string())?
-        .bytes()
+    download_bytes(&url, timeout_secs)
         .await
-        .map(|bytes| bytes.to_vec())
         .map_err(|error| error.to_string())
 }
 
+pub(crate) async fn download_bytes(
+    url: &str,
+    timeout_secs: u64,
+) -> Result<Vec<u8>, reqwest::Error> {
+    send(url, timeout_secs)
+        .await?
+        .error_for_status()?
+        .bytes()
+        .await
+        .map(|bytes| bytes.to_vec())
+}
+
 pub(crate) async fn response(url: String, timeout_secs: u64) -> Result<reqwest::Response, String> {
+    send(&url, timeout_secs)
+        .await
+        .map_err(|error| error.to_string())
+}
+
+async fn send(url: &str, timeout_secs: u64) -> Result<reqwest::Response, reqwest::Error> {
     let request = get(url);
     #[cfg(not(target_family = "wasm"))]
     let request = request.timeout(std::time::Duration::from_secs(timeout_secs));
     #[cfg(target_family = "wasm")]
     let _ = timeout_secs;
-    request.send().await.map_err(|error| error.to_string())
+    request.send().await
 }

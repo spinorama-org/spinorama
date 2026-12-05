@@ -205,7 +205,10 @@ impl SpinoramaApp {
                 .variant(ButtonVariant::Secondary),
             label,
             cx,
-            |app, _, cx| app.refresh_catalog(cx),
+            |app, _, cx| {
+                app.retry_product_pictures(cx);
+                app.refresh_catalog(cx);
+            },
         )
     }
 
