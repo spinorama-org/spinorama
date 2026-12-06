@@ -112,6 +112,7 @@ impl SpinoramaApp {
                     .value(Metric::F3)
                     .or_else(|| summary.value(Metric::Lfx)),
                 sensitivity_db: summary.sensitivity_at_one_meter(),
+                max_spl_db: summary.value(Metric::PeakSpl),
             }),
         ))
     }
@@ -408,17 +409,20 @@ impl SpinoramaApp {
                         .iter()
                         .map(|verdict| div().child(verdict.clone())),
                 )
-                .child(format!("First source to listener: {distance_m:.2} m · estimates based on room and furnishing."))
-                .child("Axial modes")
+                .child(format!(
+                    "First source to listener: {} · estimates based on room and furnishing.",
+                    self.format_room_length(distance_m)
+                ))
+                .child("Room modes (axial, tangential & oblique up to 250 Hz)")
                 .children(
                     analysis
-                        .modes
+                        .detailed_modes
                         .iter()
                         .take(24)
-                        .map(|(frequency, dimension)| {
+                        .map(|(frequency, kind, indices)| {
                             div()
                                 .text_sm()
-                                .child(format!("{frequency:.0} Hz · {dimension}"))
+                                .child(format!("{frequency:.0} Hz · {} {indices}", kind.label()))
                         }),
                 ),
         )

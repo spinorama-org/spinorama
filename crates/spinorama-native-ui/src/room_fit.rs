@@ -26,13 +26,33 @@ pub(crate) struct RoomInput {
 pub(crate) struct SpeakerFit {
     pub(crate) f3_hz: Option<f64>,
     pub(crate) sensitivity_db: Option<f64>,
+    pub(crate) max_spl_db: Option<f64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ModeKind {
+    Axial,
+    Tangential,
+    Oblique,
+}
+
+impl ModeKind {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Axial => "axial",
+            Self::Tangential => "tangential",
+            Self::Oblique => "oblique",
+        }
+    }
 }
 
 pub(crate) struct RoomAnalysis {
     pub(crate) volume_m3: f64,
     pub(crate) schroeder_hz: f64,
-    /// (frequency, dimension) sorted by frequency.
+    /// (frequency, dimension) axial modes sorted by frequency.
     pub(crate) modes: Vec<(f64, &'static str)>,
+    /// Combined axial, tangential, and oblique modes up to 250 Hz sorted by frequency.
+    pub(crate) detailed_modes: Vec<(f64, ModeKind, String)>,
     #[cfg(test)]
     pub(crate) pile_ups: Vec<String>,
     #[cfg(test)]
@@ -69,6 +89,44 @@ pub(crate) fn analyze(room: RoomInput, speaker: SpeakerFit) -> RoomAnalysis {
     axial_modes(room.width_m, "width", &mut modes);
     axial_modes(room.height_m, "height", &mut modes);
     modes.sort_by(|a, b| a.0.total_cmp(&b.0));
+
+    let mut detailed_modes = Vec::new();
+    let max_n = |d: f64| -> u32 {
+        if d <= 0.0 {
+            0
+        } else {
+            ((2.0 * d * 250.0 / SPEED_OF_SOUND).floor() as u32).min(8)
+        }
+    };
+    let (nl, nw, nh) = (
+        max_n(room.length_m),
+        max_n(room.width_m),
+        max_n(room.height_m),
+    );
+    for l in 0..=nl {
+        for w in 0..=nw {
+            for h in 0..=nh {
+                let nonzero = u8::from(l > 0) + u8::from(w > 0) + u8::from(h > 0);
+                if nonzero == 0 {
+                    continue;
+                }
+                let term = (f64::from(l) / room.length_m).powi(2)
+                    + (f64::from(w) / room.width_m).powi(2)
+                    + (f64::from(h) / room.height_m).powi(2);
+                let f = 0.5 * SPEED_OF_SOUND * term.sqrt();
+                if f > 250.0 {
+                    continue;
+                }
+                let kind = match nonzero {
+                    1 => ModeKind::Axial,
+                    2 => ModeKind::Tangential,
+                    _ => ModeKind::Oblique,
+                };
+                detailed_modes.push((f, kind, format!("({l},{w},{h})")));
+            }
+        }
+    }
+    detailed_modes.sort_by(|a, b| a.0.total_cmp(&b.0));
 
     let mut pile_ups = Vec::new();
     for pair in modes.windows(2) {
@@ -113,12 +171,20 @@ pub(crate) fn analyze(room: RoomInput, speaker: SpeakerFit) -> RoomAnalysis {
             pile_ups.join(", ")
         ));
     }
-    if let (Some(spl), Some(watts)) = (spl_at_seat_1w, watts_for_peaks) {
+    if let Some(max_spl) = speaker.max_spl_db {
+        let seat_max = max_spl - 20.0 * room.distance_m.max(0.1).log10() + 3.0;
+        verdicts.push(format!(
+            "Estimated stereo pair max output at {:.1} m is ~{seat_max:.0} dB SPL \
+             (from {max_spl:.0} dB @ 1 m spec, +3 dB pair gain).",
+            room.distance_m
+        ));
+    } else if let (Some(spl), Some(watts)) = (spl_at_seat_1w, watts_for_peaks) {
         verdicts.push(format!(
             "At {:.1} m the direct sound is {spl:.0} dB with 1 W; \
              reference-level peaks ({PEAK_TARGET_DB:.0} dB) need about {watts:.0} W \
-             (2.83 V sensitivity, 8 ohm assumption).",
-            room.distance_m
+             per channel (2.83 V sensitivity, 8 ohm assumption; ~{:.0} W/ch for a stereo pair).",
+            room.distance_m,
+            watts * 0.5
         ));
         if watts > 250.0 {
             verdicts.push(
@@ -133,6 +199,7 @@ pub(crate) fn analyze(room: RoomInput, speaker: SpeakerFit) -> RoomAnalysis {
         volume_m3: volume,
         schroeder_hz: schroeder,
         modes,
+        detailed_modes,
         #[cfg(test)]
         pile_ups,
         #[cfg(test)]
@@ -190,6 +257,7 @@ mod tests {
             SpeakerFit {
                 f3_hz: Some(40.0),
                 sensitivity_db: Some(86.0),
+                max_spl_db: None,
             },
         );
         assert!((near.spl_at_seat_1w.unwrap() - 86.0).abs() < 0.01);
@@ -203,9 +271,33 @@ mod tests {
             SpeakerFit {
                 f3_hz: Some(40.0),
                 sensitivity_db: Some(86.0),
+                max_spl_db: None,
             },
         );
         // 4x distance: -12 dB.
         assert!((far.spl_at_seat_1w.unwrap() - 74.0).abs() < 0.1);
+    }
+
+    #[test]
+    fn tangential_and_oblique_modes_are_computed_and_sorted() {
+        let analysis = analyze(room(5.0, 4.0, 2.5), SpeakerFit::default());
+        assert!(
+            analysis
+                .detailed_modes
+                .iter()
+                .any(|(_, k, _)| *k == super::ModeKind::Tangential)
+        );
+        assert!(
+            analysis
+                .detailed_modes
+                .iter()
+                .any(|(_, k, _)| *k == super::ModeKind::Oblique)
+        );
+        assert!(
+            analysis
+                .detailed_modes
+                .windows(2)
+                .all(|w| w[0].0 <= w[1].0)
+        );
     }
 }

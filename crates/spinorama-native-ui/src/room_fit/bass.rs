@@ -3,8 +3,10 @@ use super::SPEED_OF_SOUND;
 use serde::{Deserialize, Serialize};
 use std::f64::consts::TAU;
 
-pub(crate) const GRID: usize = 16;
+pub(crate) const GRID: usize = 24;
 pub(crate) const SAMPLES: usize = 81;
+#[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+const SONIUM_TIMEOUT_SECS: u64 = 20;
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 pub(crate) struct Scene {
@@ -51,11 +53,11 @@ impl Scene {
         let reflection = (1. - self.absorption()).sqrt();
         let mut images = Vec::new();
         for source in self.sources() {
-            for i in -3_i32..=3 {
-                for j in -3_i32..=3 {
-                    for k in -3_i32..=3 {
+            for i in -4_i32..=4 {
+                for j in -4_i32..=4 {
+                    for k in -4_i32..=4 {
                         let order = i.abs() + j.abs() + k.abs();
-                        if order > 3 {
+                        if order > 4 {
                             continue;
                         }
                         let n = [i, j, k];
@@ -110,22 +112,59 @@ impl Scene {
 
     #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
     pub fn sonium(&self, python: std::ffi::OsString) -> Result<BassResponse, String> {
-        let request = serde_json::json!({"scene":self,"sources":self.sources(),"absorption":self.absorption(),"grid":GRID,"samples":SAMPLES});
-        let result = std::process::Command::new(python)
+        use std::io::Read;
+        use std::process::Stdio;
+        use std::time::{Duration, Instant};
+
+        let request = serde_json::json!({
+            "scene": self,
+            "sources": self.sources(),
+            "absorption": self.absorption(),
+            "grid": GRID,
+            "samples": SAMPLES
+        });
+        let mut child = std::process::Command::new(&python)
             .arg("-I")
             .arg("-c")
             .arg(include_str!("sonium_response.py"))
             .arg(request.to_string())
-            .output()
-            .map_err(|e| format!("Could not start Sonium: {e}"))?;
-        if !result.status.success() {
-            return Err(String::from_utf8_lossy(&result.stderr)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("Could not start Sonium ({:?}): {e}", python))?;
+
+        let deadline = Instant::now() + Duration::from_secs(SONIUM_TIMEOUT_SECS);
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break status,
+                Ok(None) if Instant::now() >= deadline => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(format!(
+                        "Sonium solver timed out after {SONIUM_TIMEOUT_SECS} s"
+                    ));
+                }
+                Ok(None) => std::thread::sleep(Duration::from_millis(50)),
+                Err(e) => return Err(format!("Failed waiting for Sonium: {e}")),
+            }
+        };
+
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        if let Some(mut out) = child.stdout.take() {
+            let _ = out.read_to_end(&mut stdout);
+        }
+        if let Some(mut err) = child.stderr.take() {
+            let _ = err.read_to_end(&mut stderr);
+        }
+        if !status.success() {
+            return Err(String::from_utf8_lossy(&stderr)
                 .lines()
                 .last()
                 .unwrap_or("Sonium solver failed")
                 .to_string());
         }
-        let output: BassResponse = serde_json::from_slice(&result.stdout)
+        let output: BassResponse = serde_json::from_slice(&stdout)
             .map_err(|e| format!("Invalid Sonium response: {e}"))?;
         if output.field.len() != GRID * GRID
             || output.seat_db.len() != SAMPLES

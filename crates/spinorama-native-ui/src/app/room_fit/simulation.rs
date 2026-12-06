@@ -220,7 +220,7 @@ fn room_view(
                         let offset = projection.screen(p) - position;
                         (m, offset, f32::from(offset.x).hypot(f32::from(offset.y)))
                     })
-                    .filter(|(_, _, distance)| *distance <= 16.)
+                    .filter(|(_, _, distance)| *distance <= 24.)
                     .min_by(|a, b| a.2.total_cmp(&b.2));
                 let Some((marker, offset, _)) = hit else {
                     return false;
@@ -324,6 +324,14 @@ impl SpinoramaApp {
         }
     }
 
+    pub(super) fn format_room_length(&self, metres: f64) -> String {
+        if self.local_state.values().units == crate::preferences::Units::Imperial {
+            format!("{:.1} ft", metres * 3.280_84)
+        } else {
+            format!("{metres:.2} m")
+        }
+    }
+
     pub(super) fn render_bass_simulation(
         &mut self,
         room: RoomInput,
@@ -350,21 +358,23 @@ impl SpinoramaApp {
                 value
             }
         };
-        let engine = "Third-order image sources";
+        let engine = "Fourth-order image sources (24×24 grid)";
         #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
         let (result, engine, solver) = {
             let mut engine = engine;
             let mut result = preview;
             let mut solver = div();
-            if let Some((key, done)) = &ui.solver
-                && *key == scene
-            {
-                match done {
-                    Ok(r) => {
-                        result = r.clone();
-                        engine = "Sonium fast-hybrid";
+            if let Some((key, done)) = &ui.solver {
+                if *key == scene {
+                    match done {
+                        Ok(r) => {
+                            result = r.clone();
+                            engine = "Sonium fast-hybrid";
+                        }
+                        Err(e) => solver = solver.child(format!("Sonium unavailable · {e}. Set SPINORAMA_SONIUM_PYTHON to a Python environment with sonium-py installed.")),
                     }
-                    Err(e) => solver = solver.child(format!("Sonium unavailable · {e}. Set SPINORAMA_SONIUM_PYTHON to a Python environment with sonium-py installed.")),
+                } else if done.is_ok() {
+                    solver = solver.child("Geometry changed — click Run Sonium to refresh.");
                 }
             }
             let running = ui.pending.is_some();
@@ -380,7 +390,17 @@ impl SpinoramaApp {
                     }
                     app.room_fit_ui.bass.pending = Some(scene);
                     let python = std::env::var_os("SPINORAMA_SONIUM_PYTHON")
-                        .unwrap_or_else(|| "python3".into());
+                        .or_else(|| {
+                            let venv = std::path::Path::new(".venv/bin/python");
+                            venv.exists().then(|| venv.as_os_str().to_os_string())
+                        })
+                        .unwrap_or_else(|| {
+                            if cfg!(target_os = "windows") {
+                                "python".into()
+                            } else {
+                                "python3".into()
+                            }
+                        });
                     let task = cx
                         .background_executor()
                         .spawn(async move { scene.sonium(python) });
@@ -400,6 +420,14 @@ impl SpinoramaApp {
         };
         #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
         let (result, solver) = (preview, div());
+        let imperial = self.local_state.values().units == crate::preferences::Units::Imperial;
+        let fmt_pos = |m: f64| {
+            if imperial {
+                format!("{:.1} ft", m * 3.280_84)
+            } else {
+                format!("{m:.2} m")
+            }
+        };
         let mut controls = div().flex().flex_wrap().gap_3();
         for (is_seat, position, title) in
             [(false, ui.source, "Subwoofer"), (true, ui.seat, "Listener")]
@@ -410,7 +438,7 @@ impl SpinoramaApp {
                     .child(
                         div()
                             .text_xs()
-                            .child(format!("{label}  {:.2} m", position[i] * dims[i])),
+                            .child(format!("{label}  {}", fmt_pos(position[i] * dims[i]))),
                     )
                     .child(
                         Slider::new(format!("bass-{title}-{i}"))
@@ -469,8 +497,9 @@ impl SpinoramaApp {
             .min_w_0()
             .flex_1()
             .child(format!(
-                "Ear-height slice · {:.0} Hz · {:.2} m above floor",
-                scene.hz, scene.seat[2]
+                "Ear-height slice · {:.0} Hz · {} above floor",
+                scene.hz,
+                fmt_pos(scene.seat[2])
             ))
             .child(room_view(scene, result, cx.theme().text_secondary, cx))
             .child(
