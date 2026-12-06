@@ -38,10 +38,17 @@ try:
         c_cea2034,
         c_score_peq_approx,
     )
-except ImportError:
-    from spinorama.compute_scores_cython.compute_scores_cython import (  # type: ignore[no-redef]
-        c_cea2034,
-        c_score_peq_approx,
-    )
+except ImportError as rust_err:
+    try:
+        from spinorama.compute_scores_cython.compute_scores_cython import (  # type: ignore[no-redef]
+            c_cea2034,
+            c_score_peq_approx,
+        )
+    except ImportError as cython_err:
+        raise ImportError(
+            "Native score extension not found (neither compute_scores_rust nor "
+            "compute_scores_cython is built). Run 'just python-reference' to compile it."
+        ) from cython_err
+    _ = rust_err
 
 __all__ = ["c_cea2034", "c_score_peq_approx"]

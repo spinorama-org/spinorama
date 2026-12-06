@@ -21,8 +21,7 @@ use crate::figures::{Figure, FigureKind};
 /// is the cleanest rendering boundary available; this constant matches
 /// the path used by `scripts/render_images_gpui.py`. Override with
 /// `--render-images-bin` or the `SPINORAMA_RENDER_IMAGES` env var.
-pub const DEFAULT_RENDER_IMAGES_BIN: &str =
-    "/Volumes/home_tmp/src/gpui-toolkit/target/release/spinorama-render-images";
+pub const DEFAULT_RENDER_IMAGES_BIN: &str = "target/release/spinorama-render-images";
 
 /// Writes one file when its content differs from what is on disk.
 ///

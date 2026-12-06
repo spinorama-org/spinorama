@@ -239,6 +239,21 @@ impl SpinoramaApp {
         &mut self,
         update: impl FnOnce(&mut Preferences) -> Result<(), String>,
     ) {
+        self.apply_plot_preferences(false, update);
+    }
+
+    pub(super) fn reset_plot_preferences(
+        &mut self,
+        update: impl FnOnce(&mut Preferences) -> Result<(), String>,
+    ) {
+        self.apply_plot_preferences(true, update);
+    }
+
+    fn apply_plot_preferences(
+        &mut self,
+        recover_corrupt: bool,
+        update: impl FnOnce(&mut Preferences) -> Result<(), String>,
+    ) {
         let similar_graph = self.similar.graph;
         let speaker_family = self.speaker_plot_family();
         let speaker_defaults_before = self.plot_defaults(speaker_family);
@@ -249,7 +264,11 @@ impl SpinoramaApp {
         let similar_before = self
             .graph_defaults(similar_graph)
             .without_paired_arrangement();
-        self.settings.notice = self.local_state.update(update).err();
+        self.settings.notice = if recover_corrupt {
+            self.local_state.update_or_recover_corrupt(update).err()
+        } else {
+            self.local_state.update(update).err()
+        };
         if self.settings.notice.is_none() {
             if let Some(options) = self.local_state.values().graph_options {
                 self.graph_options = options;

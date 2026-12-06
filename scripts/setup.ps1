@@ -110,7 +110,7 @@ if ($InstallOnly) { return }
 # Read the same asset versions as the Unix script and HTML generator.
 $Versions = @{}
 Get-Content (Join-Path $PSScriptRoot "update_3rdparties.sh") | ForEach-Object {
-    if ($_ -match '^(HANDLEBARS|BULMA|FUSE)=(.+)$') { $Versions[$Matches[1]] = $Matches[2] }
+    if ($_ -match '^(HANDLEBARS|BULMA|FUSE|PLOTLY)=(.+)$') { $Versions[$Matches[1]] = $Matches[2] }
 }
 New-Item -ItemType Directory -Force -Path "dist/js3rd", "dist/css", "dist/json" | Out-Null
 Copy-Item "node_modules/handlebars/dist/handlebars.min.js" "dist/js3rd/handlebars-$($Versions['HANDLEBARS']).min.js" -Force

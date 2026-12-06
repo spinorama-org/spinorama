@@ -18,11 +18,23 @@ pub fn interpolate_spl_at_frequency(
     curves
         .iter()
         .map(|curve| {
-            let spl = interpolate_frequency_value(
-                curve.freq.as_slice().unwrap(),
-                curve.spl.as_slice().unwrap(),
-                target_freq,
-            );
+            let freq_owned;
+            let freq = match curve.freq.as_slice() {
+                Some(slice) => slice,
+                None => {
+                    freq_owned = curve.freq.to_vec();
+                    freq_owned.as_slice()
+                }
+            };
+            let spl_owned;
+            let spl_slice = match curve.spl.as_slice() {
+                Some(slice) => slice,
+                None => {
+                    spl_owned = curve.spl.to_vec();
+                    spl_owned.as_slice()
+                }
+            };
+            let spl = interpolate_frequency_value(freq, spl_slice, target_freq);
             (curve.angle, spl)
         })
         .collect()

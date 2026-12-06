@@ -678,6 +678,37 @@ impl LocalState {
         self.load_error = None;
         Ok(())
     }
+
+    /// Update preferences, allowing recovery when the file on disk is corrupt JSON
+    /// (by backing it up to `.corrupt.bak` before writing) while still refusing to
+    /// overwrite a valid preferences file from a newer app version.
+    pub(crate) fn update_or_recover_corrupt(
+        &mut self,
+        update: impl FnOnce(&mut Preferences) -> Result<(), String>,
+    ) -> Result<(), String> {
+        #[cfg(not(target_family = "wasm"))]
+        let _lock = self.storage.lock()?;
+        let mut next = match self.storage.read() {
+            Ok(Some(existing)) => existing,
+            Ok(None) => self.preferences.clone(),
+            Err(error) if error.starts_with("This app cannot read preferences version ") => {
+                return Err(error);
+            }
+            Err(_) => {
+                #[cfg(not(target_family = "wasm"))]
+                if let Storage::File(path) = &self.storage {
+                    let backup = path.with_extension("corrupt.bak");
+                    let _ = std::fs::copy(path, backup);
+                }
+                self.preferences.clone()
+            }
+        };
+        update(&mut next)?;
+        self.storage.write(&next)?;
+        self.preferences = next;
+        self.load_error = None;
+        Ok(())
+    }
 }
 
 impl Storage {

@@ -41,19 +41,46 @@
         setTimeout(() => splash.remove(), 300);
       }
 
-      function showError() {
-        splash.textContent = 'Spinorama could not start.';
+      function showError(message) {
+        splash.style.pointerEvents = 'auto';
+        splash.innerHTML = '';
+        const text = document.createElement('div');
+        text.style.maxWidth = '420px';
+        text.style.textAlign = 'center';
+        text.textContent = message || 'Spinorama could not start.';
+        const link = document.createElement('a');
+        link.href = 'https://www.spinorama.org/';
+        link.textContent = 'Open standard Spinorama website';
+        link.style.color = '#b6a4ef';
+        splash.append(text, link);
       }
 
       ready.observe(root, { attributeFilter: ['data-gpui-ready'] });
       try {
-        const { default: init } = await import('./spinorama.js');
-        await init();
-        showApp();
+        if (!('gpu' in navigator)) {
+          clearTimeout(timeout);
+          ready.disconnect();
+          showError('This browser does not support WebGPU, which is required by the Spinorama WebAssembly viewer.');
+        } else if (!window.crossOriginIsolated) {
+          clearTimeout(timeout);
+          ready.disconnect();
+          showError('Shared memory (COOP/COEP headers) is required to run the Spinorama WebAssembly viewer.');
+        } else {
+          const adapter = await navigator.gpu.requestAdapter();
+          if (!adapter) {
+            clearTimeout(timeout);
+            ready.disconnect();
+            showError('No compatible WebGPU adapter was found on this device.');
+          } else {
+            const { default: init } = await import('./spinorama.js');
+            await init();
+            showApp();
+          }
+        }
       } catch (error) {
         clearTimeout(timeout);
         ready.disconnect();
-        showError();
+        showError('Spinorama could not start in this browser.');
         console.error(error);
       }
     </script>

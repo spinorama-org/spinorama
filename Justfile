@@ -15,7 +15,7 @@ target_dir := absolute_path(CARGO_TARGET_DIR)
 NATIVE_TARGET_DIR := target_dir
 export GPUI_TOOLKIT_DIR := env("GPUI_TOOLKIT_DIR", clean(root / "../../gpui-toolkit"))
 export RENDER_TARGET_DIR := env("RENDER_TARGET_DIR", GPUI_TOOLKIT_DIR / "target")
-export RENDER_IMAGES_BIN := env("RENDER_IMAGES_BIN", RENDER_TARGET_DIR / "release/spinorama-render-images")
+export RENDER_IMAGES_BIN := env("RENDER_IMAGES_BIN", target_dir / "release/spinorama-render-images")
 export GENERATE_GRAPH_BIN := env("GENERATE_GRAPH_BIN", target_dir / "release/generate-graph")
 export GENERATE_META_BIN := env("GENERATE_META_BIN", target_dir / "release/generate-meta")
 export GENERATE_HEADPHONE_META_BIN := env("GENERATE_HEADPHONE_META_BIN", target_dir / "release/generate-headphone-meta")
@@ -92,7 +92,7 @@ python-reference:
 # Type-check the whole Rust workspace.
 [group('build')]
 workspace-check:
-    "$CARGO" check --workspace
+    "$CARGO" check --locked --workspace
 
 # Check formatting of the whole Rust workspace.
 [group('build')]
@@ -102,22 +102,22 @@ workspace-fmt:
 # Lint the whole Rust workspace and deny warnings.
 [group('lint')]
 workspace-clippy:
-    "$CARGO" clippy --workspace --all-targets -- -D warnings
+    "$CARGO" clippy --locked --workspace --all-targets -- -D warnings
 
 # Run all Rust workspace tests.
 [group('test')]
 workspace-test:
-    "$CARGO" test --workspace
+    "$CARGO" test --locked --workspace
 
 # Build all release binaries of the Rust workspace.
 [group('build')]
 workspace-build:
-    "$CARGO" build --release --workspace
+    "$CARGO" build --locked --release --workspace
 
-# Build the macOS release GPUI image renderer from GPUI_TOOLKIT_DIR.
+# Build the macOS release GPUI image renderer from this workspace.
 [group('build')]
 renderer-build:
-    CARGO_TARGET_DIR="$RENDER_TARGET_DIR" "$CARGO" build --release --manifest-path "$GPUI_TOOLKIT_DIR/Cargo.toml" -p gpui-spinorama --bin spinorama-render-images --features capture-bench
+    "$CARGO" build --locked --release -p spinorama-native-ui --bin spinorama-render-images --features capture-bench
 
 # Generate private graph payloads; optional SPEAKER and VERSION filters.
 [group('generate')]
@@ -507,7 +507,6 @@ _update workflow *args:
     if [[ $workflow == website || -z ${THEPYTHON:-} ]]; then
         if [[ -x .venv312/bin/python ]]; then THEPYTHON=.venv312/bin/python
         elif [[ -x .venv/bin/python ]]; then THEPYTHON=.venv/bin/python
-        elif [[ $workflow == website ]]; then THEPYTHON=python3.14
         else THEPYTHON=python3
         fi
     fi
@@ -519,7 +518,7 @@ _update workflow *args:
     if [[ $workflow == website ]]; then
         step 'Checking speaker metadata' "$release/generate-graph" --metadata-dir datas/measurements --check-meta
         ./scripts/update_pictures.sh
-        step 'Generating speaker graphs' python3 scripts/website_speaker_graphs.py "$release/generate-graph" \
+        step 'Generating speaker graphs' "$THEPYTHON" scripts/website_speaker_graphs.py "$release/generate-graph" \
             --metadata-dir datas/measurements --data-dir . "${force[@]}" "${limit[@]}" --render-png --render-webp
         "$release/generate-meta" --metadata-dir datas/measurements --output-dir dist/json --public-plot-dir dist/speakers
         step 'Computing headphone EQ' "$release/generate-peq-headphone" --batch "${force[@]}"
@@ -553,11 +552,15 @@ _update workflow *args:
     fi
     step 'Building HTML' "$THEPYTHON" ./scripts/generate_html.py "${html[@]}"
     if [[ $workflow == website ]]; then
-        step 'Building manual' quarto render manual --to html
-    else
-        if ((check_html)); then ./scripts/check_html.sh; fi
-        "$THEPYTHON" ./scripts/check_public_dist.py ./dist
+        if command -v quarto >/dev/null 2>&1; then
+            step 'Building manual' quarto render manual --to html
+        else
+            echo "WARNING: quarto not found on PATH; skipping manual build." >&2
+        fi
+    elif ((check_html)); then
+        ./scripts/check_html.sh
     fi
+    "$THEPYTHON" ./scripts/check_public_dist.py ./dist
     if ((!deploy)); then elapsed "Skipping deployment to $site"
     elif [[ $site == prod ]]; then ./scripts/update_prod_ovh.sh
     else ./scripts/update_dev.sh

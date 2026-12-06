@@ -342,7 +342,7 @@ impl SpinoramaApp {
                             checked,
                             cx,
                             move |app, value, _cx| {
-                                let _ = app.local_state.update(|preferences| {
+                                if let Err(error) = app.local_state.update(|preferences| {
                                     if value {
                                         if !preferences.followed_brands.contains(&toggle_brand) {
                                             preferences.followed_brands.push(toggle_brand.clone());
@@ -351,7 +351,9 @@ impl SpinoramaApp {
                                         preferences.followed_brands.retain(|b| b != &toggle_brand);
                                     }
                                     Ok(())
-                                });
+                                }) {
+                                    app.settings.notice = Some(error);
+                                }
                             },
                         )
                     }),
@@ -1196,7 +1198,7 @@ impl SpinoramaApp {
                 .child(Button::new("settings-confirm-reset", "Reset app settings")
                     .variant(ButtonVariant::Destructive)
                     .on_click_event(cx.listener(|app, _, _, cx| {
-                        app.update_plot_preferences(|preferences| {
+                        app.reset_plot_preferences(|preferences| {
                             preferences.appearance = Some(Appearance::System);
                             preferences.theme = None;
                             preferences.language = None;

@@ -50,6 +50,7 @@ pub(crate) struct RoomAnalysis {
     pub(crate) volume_m3: f64,
     pub(crate) schroeder_hz: f64,
     /// (frequency, dimension) axial modes sorted by frequency.
+    #[cfg(test)]
     pub(crate) modes: Vec<(f64, &'static str)>,
     /// Combined axial, tangential, and oblique modes up to 250 Hz sorted by frequency.
     pub(crate) detailed_modes: Vec<(f64, ModeKind, String)>,
@@ -198,6 +199,7 @@ pub(crate) fn analyze(room: RoomInput, speaker: SpeakerFit) -> RoomAnalysis {
     RoomAnalysis {
         volume_m3: volume,
         schroeder_hz: schroeder,
+        #[cfg(test)]
         modes,
         detailed_modes,
         #[cfg(test)]

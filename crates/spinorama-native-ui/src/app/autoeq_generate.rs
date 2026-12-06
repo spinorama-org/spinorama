@@ -42,7 +42,7 @@ fn objective_label(loss: LossType) -> &'static str {
         LossType::SpeakerFlatAsymmetric => "Reduce peaks in the room response",
         LossType::HeadphoneScore => "Harman target preference",
         LossType::HeadphoneFlat => "Match the headphone target",
-        _ => unreachable!("unsupported native EQ objective: {loss:?}"),
+        _ => "Custom AutoEQ objective",
     }
 }
 
