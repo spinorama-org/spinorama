@@ -8,7 +8,10 @@ use gpui::prelude::*;
 use gpui::{Context, Div, Stateful, div, px};
 use gpui_design::DesignExt;
 use gpui_ui_kit::theme::ThemeExt;
-use gpui_ui_kit::{Button, ButtonSize, ButtonVariant, Input, SearchBar};
+use gpui_ui_kit::{
+    Button, ButtonSize, ButtonVariant, Input, SearchBar, StepIndicator, StepIndicatorSize,
+    StepItem, StepItemStatus,
+};
 
 use super::navigation::{Page, dismiss_text_input};
 use super::spinorama_app::SpinoramaApp;
@@ -221,6 +224,21 @@ impl SpinoramaApp {
     pub(super) fn render_room_fit(&mut self, cx: &mut Context<Self>) -> Div {
         let theme = cx.theme();
         let step = self.room_fit_ui.step;
+        let app = cx.entity().downgrade();
+        let step_items = ["Room", "Seat & speaker", "Results"]
+            .into_iter()
+            .enumerate()
+            .map(|(index, label)| {
+                let status = if index < step {
+                    StepItemStatus::Completed
+                } else if index == step {
+                    StepItemStatus::Active
+                } else {
+                    StepItemStatus::NotVisited
+                };
+                StepItem::new(label).status(status)
+            })
+            .collect();
         let mut body = div()
             .id("room-fit-body")
             .flex_1()
@@ -231,14 +249,16 @@ impl SpinoramaApp {
             .flex_col()
             .gap_3()
             .child(
-                div()
-                    .text_sm()
-                    .text_color(theme.text_secondary)
-                    .child(format!(
-                        "Step {} of 3: {}",
-                        step + 1,
-                        ["Room", "Seat and speaker", "Results"][step.min(2)]
-                    )),
+                StepIndicator::new("room-fit-steps", step_items)
+                    .size(StepIndicatorSize::Sm)
+                    .on_click(move |target, _, cx| {
+                        let _ = app.update(cx, |app, cx| {
+                            if target < app.room_fit_ui.step {
+                                app.room_fit_ui.step = target;
+                                cx.notify();
+                            }
+                        });
+                    }),
             );
         body = match step {
             0 => body
@@ -269,29 +289,18 @@ impl SpinoramaApp {
                             |ui, v| ui.height = v,
                         )),
                 )
-                .child(div().child("Furnishing"))
-                .child(div().flex().flex_wrap().gap_2().children(
-                    FURNISHINGS.iter().enumerate().map(|(index, (label, _))| {
-                        let selected = self.room_fit_ui.furnishing == index;
-                        let id = [
-                            "room-fit-furnishing-0",
-                            "room-fit-furnishing-1",
-                            "room-fit-furnishing-2",
-                        ][index];
-                        Self::plot_control(
-                            id,
-                            Button::new(format!("{id}-btn"), *label)
-                                .size(ButtonSize::Sm)
-                                .variant(if selected {
-                                    ButtonVariant::Primary
-                                } else {
-                                    ButtonVariant::Secondary
-                                }),
-                            label.to_owned(),
-                            cx,
-                            move |app| app.room_fit_ui.furnishing = index,
-                        )
-                    }),
+                .child(div().text_sm().text_color(theme.text_secondary).child("Furnishing"))
+                .child(self.section_switcher(
+                    "room-fit-furnishing",
+                    "Room furnishing",
+                    [
+                        (0usize, "room-fit-furnishing-0", FURNISHINGS[0].0),
+                        (1usize, "room-fit-furnishing-1", FURNISHINGS[1].0),
+                        (2usize, "room-fit-furnishing-2", FURNISHINGS[2].0),
+                    ],
+                    self.room_fit_ui.furnishing.min(2),
+                    cx,
+                    |app, index, _, _| app.room_fit_ui.furnishing = index,
                 )),
             1 => body
                 .child(self.room_fit_input(
@@ -312,10 +321,7 @@ impl SpinoramaApp {
             ]
             .into_iter()
             .all(|value| parse(value).is_some_and(|v| (0.5..=30.).contains(&v))),
-            1 => {
-                parse(&self.room_fit_ui.distance).is_some()
-                    && self.room_fit_ui.speaker_query.trim().is_empty()
-            }
+            1 => parse(&self.room_fit_ui.distance).is_some(),
             _ => false,
         };
         let next_label = if step == 0 { "Next" } else { "Show results" };
@@ -347,6 +353,15 @@ impl SpinoramaApp {
                             app.room_fit_ui.step = (app.room_fit_ui.step + 1).min(2);
                         }
                     },
+                ))
+            })
+            .when(step == 2, |el| {
+                el.child(Self::plot_control(
+                    "room-fit-restart",
+                    Button::new("room-fit-restart-btn", "Edit room").size(ButtonSize::Sm),
+                    "Edit room dimensions",
+                    cx,
+                    |app| app.room_fit_ui.step = 0,
                 ))
             });
         div()

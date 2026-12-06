@@ -547,6 +547,7 @@ impl GenerationSetup {
         let number = |value: &str, label: &str| {
             value
                 .trim()
+                .replace(',', ".")
                 .parse::<f64>()
                 .ok()
                 .filter(|n| n.is_finite())

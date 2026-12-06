@@ -3992,7 +3992,12 @@ impl SpinoramaApp {
         let trailing_context_menu = self.desktop_rail_visible
             && matches!(
                 self.page,
-                Page::Speaker | Page::GraphGallery | Page::SpeakerInfo | Page::Similar
+                Page::Speaker
+                    | Page::GraphGallery
+                    | Page::SpeakerInfo
+                    | Page::HeadphoneDetail
+                    | Page::Compare
+                    | Page::Similar
             );
         let mut first = row()
             .when(!self.desktop_rail_visible, |first| {

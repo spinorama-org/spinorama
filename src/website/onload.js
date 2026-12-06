@@ -160,10 +160,19 @@ window.onload = () => {
 
     document.addEventListener('keydown', (event) => {
         const e = event || window.event;
-        if (e.keyCode === 27) {
-            // Escape key
-            document.querySelectorAll('.modal').forEach((modal) => modal.remove('is-active'));
+        if (e.key === 'Escape' || e.keyCode === 27) {
+            // Escape key: close active modals and dropdowns without removing DOM nodes
+            document.querySelectorAll('.modal.is-active').forEach((modal) => modal.classList.remove('is-active'));
+            document.querySelectorAll('.dropdown.is-active').forEach((dropdown) => dropdown.classList.remove('is-active'));
         }
+    });
+
+    document.addEventListener('click', (event) => {
+        document.querySelectorAll('.dropdown.is-active').forEach((dropdown) => {
+            if (!dropdown.contains(event.target)) {
+                dropdown.classList.remove('is-active');
+            }
+        });
     });
 
     if (window.trustedTypes && window.trustedTypes.createPolicy && !window.trustedTypes.defaultPolicy) {

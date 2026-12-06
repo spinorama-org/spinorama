@@ -166,6 +166,13 @@ impl SpinoramaApp {
                     Self::export_chart_image,
                 )))
                 .child(Self::plot_control_action(
+                    "close-data-export",
+                    Button::new("close-data-export-button", "Done").variant(ButtonVariant::Ghost),
+                    "Close export options",
+                    cx,
+                    |app, _, _| app.data_export_open = false,
+                ))
+                .child(Self::plot_control_action(
                     "export-measurement-terms",
                     Button::new("export-measurement-terms", "Measurement terms")
                         .variant(ButtonVariant::Ghost),

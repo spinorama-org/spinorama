@@ -340,6 +340,20 @@ impl SpinoramaApp {
             .flex()
             .flex_col()
             .gap_2()
+            .child(
+                gpui_ui_kit::StepIndicator::new(
+                    "import-measurement-steps",
+                    vec![
+                        gpui_ui_kit::StepItem::new("Choose file")
+                            .status(gpui_ui_kit::StepItemStatus::Completed),
+                        gpui_ui_kit::StepItem::new("Review & save")
+                            .status(gpui_ui_kit::StepItemStatus::Active),
+                        gpui_ui_kit::StepItem::new("Analyze & EQ")
+                            .status(gpui_ui_kit::StepItemStatus::NotVisited),
+                    ],
+                )
+                .size(gpui_ui_kit::StepIndicatorSize::Sm),
+            )
             .child(div().font_weight(FontWeight::BOLD).child("Import preview"))
             .child(self.local_name_input("import-measurement-name", preview.entry.name.clone(), cx))
             .child(format!(

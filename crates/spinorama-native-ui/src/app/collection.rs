@@ -242,24 +242,18 @@ impl SpinoramaApp {
             .flex()
             .flex_col()
             .gap_2()
-            .child(
-                div().flex().flex_wrap().gap_2().children(
-                    [
-                        ("collection-all", "All", None),
-                        ("collection-wanted", "Wishlist", Some(false)),
-                        ("collection-owned", "Owned", Some(true)),
-                    ]
-                    .map(|(id, label, value)| {
-                        Self::plot_control(
-                            id,
-                            Button::new(id, label).selected(filter == value),
-                            label,
-                            cx,
-                            move |app| app.collection_ui.filter = value,
-                        )
-                    }),
-                ),
-            )
+            .child(self.section_switcher(
+                "collection-filter",
+                "Filter collection",
+                [
+                    (None, "collection-all", "All"),
+                    (Some(false), "collection-wanted", "Wishlist"),
+                    (Some(true), "collection-owned", "Owned"),
+                ],
+                filter,
+                cx,
+                |app, value, _, _| app.collection_ui.filter = value,
+            ))
             .child(self.collection_notice(None, cx));
         if !entries
             .iter()
