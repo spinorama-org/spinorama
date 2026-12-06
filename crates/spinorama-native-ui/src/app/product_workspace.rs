@@ -31,7 +31,13 @@ impl SpinoramaApp {
         cx: &mut Context<Self>,
     ) -> Div {
         let details = self.tr(crate::strings::Text::Details);
-        let sections = [
+        let has_eq_pair = headphones
+            || selected == Section::GraphEq
+            || self.selected_published_plot().is_some_and(|measurement| {
+                self.speaker_gallery_pair(&measurement.speaker, &measurement.version)
+                    .is_some()
+            });
+        let mut sections = vec![
             if headphones {
                 (Section::Summary, "product-summary", "Summary")
             } else {
@@ -39,13 +45,13 @@ impl SpinoramaApp {
             },
             (Section::Graphs, "product-graphs", "Graphs"),
             (Section::Eq, "product-eq", "EQ"),
-            if headphones {
-                (Section::Details, "open-speaker-info", details)
-            } else {
-                (Section::GraphEq, "product-graph-eq", "Graph vs EQ")
-            },
-        ]
-        .into_iter();
+        ];
+        if headphones {
+            sections.push((Section::Details, "open-speaker-info", details));
+        } else if has_eq_pair {
+            sections.push((Section::GraphEq, "product-graph-eq", "Graph vs EQ"));
+        }
+        let sections = sections.into_iter();
         if let Some(width) = picker_width {
             return div().child(
                 self.choose(

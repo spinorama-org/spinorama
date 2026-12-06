@@ -10,6 +10,9 @@
   hp_type   = meta[headphone].get('type')
   hp_source = meta[headphone].get('connectivity_source')
   hp_path = '/headphones/{} {}/'.format(hp_brand, hp_model)
+  _measurement_links = context.get('measurement_links', {})
+  _default_link = _measurement_links.get(default)
+  _default_href = _default_link[1] if _default_link else None
 %>
 
 <%def name="headphone_header(measurement)">
@@ -124,6 +127,18 @@ Links to other reviews: <a href="${review}">${key} review</a>
 </li>
 % endif
 </%def>
+
+% if g_key != default and _default_href:
+<article class="message is-warning">
+  <h2 class="message-header">
+    <span>Notice</span>
+  </h2>
+  <div class="message-body">
+    You are viewing a secondary measurement for this headphone (measurement rigs and conditions may differ).
+    <a href="${_default_href | h}">Open the default measurement</a>.
+  </div>
+</article>
+% endif
 
 <article class="message is-info">
   <h2 class="message-header">

@@ -417,7 +417,7 @@ impl SpinoramaApp {
                 // The published page can carry a per-measurement license absent from metadata.json.
                 let url = crate::links::speaker_url(&measurement, None);
                 div().child(
-                    Button::new("speaker-published-license", "License on website")
+                    Button::new("speaker-published-license", "CC BY-NC-SA 4.0 (default)")
                         .variant(ButtonVariant::Ghost)
                         .size(ButtonSize::Sm)
                         .on_click(move |_, cx| crate::links::open_website(&url, cx)),

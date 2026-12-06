@@ -454,7 +454,10 @@ impl SpinoramaApp {
 
     pub(super) fn graph_eq_gallery(&mut self, cx: &mut Context<Self>) -> Div {
         let body = div().flex_1().min_h_0().flex().flex_col().p_3();
-        let empty = || gpui_ui_kit::EmptyState::new("No paired EQ graphs for this measurement");
+        let empty = || {
+            gpui_ui_kit::EmptyState::new("No paired EQ graphs for this measurement")
+                .description("Switch to the EQ tab or run AutoEQ to generate a correction preset for this speaker.")
+        };
         let Some(pair) = self
             .selected_speaker
             .as_deref()
