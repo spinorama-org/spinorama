@@ -1274,92 +1274,124 @@ impl SpinoramaApp {
                         }
                     })
                 };
+                let compact_table = self.content_width < 560.0;
                 let mut table = gpui_ui_kit::Table::new("headphone-results", page_slice)
-                    .aria_label("Headphone ranking")
-                    .column(
+                    .aria_label("Headphone ranking");
+                if !compact_table {
+                    table = table.column(
                         gpui_ui_kit::table::Column::new("rank", "#")
                             .width(px(44.0))
                             .cell_render(move |_, index, _, _| {
                                 format!("{}", index_offset + index + 1)
                             }),
-                    )
-                    .column(
-                        gpui_ui_kit::table::Column::new("brand", "Name")
-                            .min_width(px(180.0))
-                            .cell_render(
-                                move |row: &(String, String, String, String, String),
-                                      index,
-                                      _,
-                                      _| {
-                                    let global = index_offset + index;
-                                    let name = row.0.clone();
-                                    let open = open_entity.clone();
-                                    div()
-                                        .id(gpui::ElementId::NamedInteger(
-                                            "headphone-result-cell".into(),
-                                            global as u64,
-                                        ))
-                                        .debug_selector(move || {
-                                            format!("headphone-result-{global}")
-                                        })
-                                        .child(
-                                            Button::new(
-                                                gpui::ElementId::NamedInteger(
-                                                    "headphone-result".into(),
-                                                    global as u64,
-                                                ),
-                                                row.0.clone(),
-                                            )
-                                            .variant(ButtonVariant::Ghost)
-                                            .full_width(true)
-                                            .on_click(
-                                                move |_, cx| {
-                                                    let _ = open.update(cx, |app, cx| {
-                                                        app.open_headphone(name.clone(), cx);
-                                                    });
-                                                },
+                    );
+                }
+                table = table.column(
+                    gpui_ui_kit::table::Column::new("brand", "Name")
+                        .min_width(px(if compact_table { 160.0 } else { 180.0 }))
+                        .cell_render(
+                            move |row: &(String, String, String, String, String),
+                                  index,
+                                  _,
+                                  _| {
+                                let global = index_offset + index;
+                                let name = row.0.clone();
+                                let open = open_entity.clone();
+                                let label = if compact_table {
+                                    format!("{}. {}", global + 1, row.0)
+                                } else {
+                                    row.0.clone()
+                                };
+                                div()
+                                    .id(gpui::ElementId::NamedInteger(
+                                        "headphone-result-cell".into(),
+                                        global as u64,
+                                    ))
+                                    .debug_selector(move || {
+                                        format!("headphone-result-{global}")
+                                    })
+                                    .child(
+                                        Button::new(
+                                            gpui::ElementId::NamedInteger(
+                                                "headphone-result".into(),
+                                                global as u64,
                                             ),
+                                            label,
                                         )
-                                        .into_any_element()
-                                },
-                            ),
-                    )
-                    .column(
-                        gpui_ui_kit::table::Column::new("shape", "Shape")
-                            .width(px(110.0))
+                                        .variant(ButtonVariant::Ghost)
+                                        .full_width(true)
+                                        .on_click(
+                                            move |_, cx| {
+                                                let _ = open.update(cx, |app, cx| {
+                                                    app.open_headphone(name.clone(), cx);
+                                                });
+                                            },
+                                        ),
+                                    )
+                                    .into_any_element()
+                            },
+                        ),
+                );
+                if compact_table {
+                    let active_sort = search.filters.sort;
+                    let (col_id, col_label) = match active_sort {
+                        Sort::ScoreEq => ("eq", "w/EQ"),
+                        Sort::Price => ("price", "Price"),
+                        _ => ("score", "Score"),
+                    };
+                    table = table.column(
+                        gpui_ui_kit::table::Column::new(col_id, col_label)
+                            .width(px(84.0))
                             .cell_render(
-                                |row: &(String, String, String, String, String), _, _, _| {
-                                    row.1.clone()
+                                move |row: &(String, String, String, String, String), _, _, _| {
+                                    match active_sort {
+                                        Sort::ScoreEq => row.3.clone(),
+                                        Sort::Price => row.4.clone(),
+                                        _ => row.2.clone(),
+                                    }
                                 },
                             ),
-                    )
-                    .column(
-                        gpui_ui_kit::table::Column::new("score", "Score")
-                            .width(px(64.0))
-                            .cell_render(
-                                |row: &(String, String, String, String, String), _, _, _| {
-                                    row.2.clone()
-                                },
-                            ),
-                    )
-                    .column(
-                        gpui_ui_kit::table::Column::new("eq", "w/EQ")
-                            .width(px(64.0))
-                            .cell_render(
-                                |row: &(String, String, String, String, String), _, _, _| {
-                                    row.3.clone()
-                                },
-                            ),
-                    )
-                    .column(
-                        gpui_ui_kit::table::Column::new("price", "Price")
-                            .width(px(72.0))
-                            .cell_render(
-                                |row: &(String, String, String, String, String), _, _, _| {
-                                    row.4.clone()
-                                },
-                            ),
-                    )
+                    );
+                } else {
+                    table = table
+                        .column(
+                            gpui_ui_kit::table::Column::new("shape", "Shape")
+                                .width(px(110.0))
+                                .cell_render(
+                                    |row: &(String, String, String, String, String), _, _, _| {
+                                        row.1.clone()
+                                    },
+                                ),
+                        )
+                        .column(
+                            gpui_ui_kit::table::Column::new("score", "Score")
+                                .width(px(64.0))
+                                .cell_render(
+                                    |row: &(String, String, String, String, String), _, _, _| {
+                                        row.2.clone()
+                                    },
+                                ),
+                        )
+                        .column(
+                            gpui_ui_kit::table::Column::new("eq", "w/EQ")
+                                .width(px(64.0))
+                                .cell_render(
+                                    |row: &(String, String, String, String, String), _, _, _| {
+                                        row.3.clone()
+                                    },
+                                ),
+                        )
+                        .column(
+                            gpui_ui_kit::table::Column::new("price", "Price")
+                                .width(px(72.0))
+                                .cell_render(
+                                    |row: &(String, String, String, String, String), _, _, _| {
+                                        row.4.clone()
+                                    },
+                                ),
+                        );
+                }
+                table = table
                     .pagination(gpui_ui_kit::table::PaginationState {
                         current_page: page - 1,
                         page_size: HEADPHONE_PAGE_SIZE,

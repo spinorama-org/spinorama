@@ -707,9 +707,9 @@ impl SpinoramaApp {
     }
 
     pub(super) fn form_width(&self, cx: &gpui::App) -> f32 {
-        if self.page == Page::Browse {
-            // Browse forms are rendered inside an anchored panel.
-            0.0
+        if matches!(self.page, Page::Browse | Page::Ranking) {
+            // Browse/Ranking forms are rendered inside a max-600px anchored panel on desktop.
+            self.content_width.min(600.0)
         } else if self.page == Page::Settings && !super::use_phone_display(self.content_width) {
             self.content_width
                 - super::settings::SETTINGS_INDEX_WIDTH

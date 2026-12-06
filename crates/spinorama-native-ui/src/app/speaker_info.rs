@@ -666,7 +666,7 @@ impl SpinoramaApp {
         } else {
             panel_width
         };
-        let two_columns = specs.is_some() && panel_width >= 1024.;
+        let two_columns = specs.is_some() && panel_width >= 720.;
         let block_width = if two_columns {
             (panel_width - 12.) / 2.
         } else {

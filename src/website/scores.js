@@ -116,7 +116,7 @@ function getContext(key, index, value) {
     };
 }
 
-const speakerContainer = document.querySelector('[data-num="0"');
+const speakerContainer = document.querySelector('[data-num="0"]');
 
 function headFragment() {
     const head = new DocumentFragment();

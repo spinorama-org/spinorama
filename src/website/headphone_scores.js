@@ -38,7 +38,7 @@ const columnSortMap = [
 ];
 
 let currentMetadata = null;
-const container = document.querySelector('[data-num="0"');
+const container = document.querySelector('[data-num="0"]');
 
 function getHeadphoneMetadata() {
     const url = urlSite + 'json/headphone_metadata.json';
@@ -94,7 +94,7 @@ function buildHeader() {
     header.className = 'cell is-col-span-11';
 
     const row = document.createElement('div');
-    row.className = 'columns is-mobile is-vcentered m-0 p-0 has-background-info-light';
+    row.className = 'columns is-mobile is-vcentered m-0 p-0 has-background-light';
 
     for (const col of columnSortMap) {
         const colDiv = document.createElement('div');

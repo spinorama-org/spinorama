@@ -293,9 +293,9 @@ impl SpinoramaApp {
                 .absolute()
                 .left(relative(*x))
                 .top(relative(*y))
-                .ml(px(-9.))
-                .mt(px(-9.))
-                .size(px(18.))
+                .ml(px(-11.))
+                .mt(px(-11.))
+                .size(px(22.))
                 .rounded_full()
                 .bg(if i == draft.band {
                     cx.theme().accent
@@ -332,7 +332,7 @@ impl SpinoramaApp {
                             ) - pointer;
                             (i, offset, f32::from(offset.x).hypot(f32::from(offset.y)))
                         })
-                        .filter(|(_, _, distance)| *distance <= 16.)
+                        .filter(|(_, _, distance)| *distance <= 24.)
                         .min_by(|a, b| {
                             a.2.total_cmp(&b.2)
                                 .then_with(|| (b.0 == d.band).cmp(&(a.0 == d.band)))
