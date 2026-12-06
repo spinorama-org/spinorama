@@ -330,6 +330,17 @@ pub fn graph_for_measurement(measurement: &str) -> Option<&'static GraphDef> {
     GRAPH_CATALOG.iter().find(|g| g.measurement == measurement)
 }
 
+/// Looks up a catalog entry by exact label first, then by measurement name.
+///
+/// This distinguishes 3D contour views (whose `label` ends in `" 3D"` while
+/// sharing the 2D contour `measurement` payload) from 2D contour views.
+pub fn graph_for_name(name: &str) -> Option<&'static GraphDef> {
+    GRAPH_CATALOG
+        .iter()
+        .find(|g| g.label == name)
+        .or_else(|| graph_for_measurement(name))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -370,5 +381,37 @@ mod tests {
             Some(GraphRenderer::Subplot)
         );
         assert!(GRAPH_CATALOG.len() >= 40);
+    }
+
+    #[test]
+    fn graph_for_name_distinguishes_3d_contour_labels_from_2d_contours() {
+        for (name, expected_measurement) in [
+            ("SPL Horizontal Contour 3D", "SPL Horizontal Contour"),
+            (
+                "SPL Horizontal Contour Normalized 3D",
+                "SPL Horizontal Contour Normalized",
+            ),
+            ("SPL Vertical Contour 3D", "SPL Vertical Contour"),
+            (
+                "SPL Vertical Contour Normalized 3D",
+                "SPL Vertical Contour Normalized",
+            ),
+        ] {
+            let def = graph_for_name(name).expect("3D contour label should resolve");
+            assert_eq!(def.renderer, GraphRenderer::Surface3d, "{name}");
+            assert_eq!(def.measurement, expected_measurement, "{name}");
+        }
+        assert_eq!(
+            graph_for_name("SPL Horizontal Contour").map(|d| d.renderer),
+            Some(GraphRenderer::Contour)
+        );
+        assert_eq!(
+            graph_for_name("SPL Horizontal Globe").map(|d| d.renderer),
+            Some(GraphRenderer::Sphere)
+        );
+        assert_eq!(
+            graph_for_name("SPL Horizontal Radar").map(|d| d.renderer),
+            Some(GraphRenderer::PolarChart)
+        );
     }
 }

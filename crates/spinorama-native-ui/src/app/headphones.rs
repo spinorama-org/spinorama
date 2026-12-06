@@ -411,6 +411,9 @@ impl SpinoramaApp {
     }
 
     pub(super) fn open_headphones(&mut self, page: Page, cx: &mut Context<Self>) {
+        if self.page != page {
+            self.record_history();
+        }
         self.close_analysis_select();
         if page == Page::HeadphoneBrowse {
             self.show_catalog_kind(Some(super::navigation::ProductGallery::Headphones), cx);
@@ -459,6 +462,7 @@ impl SpinoramaApp {
     }
 
     pub(super) fn open_headphone(&mut self, name: String, cx: &mut Context<Self>) {
+        self.record_history();
         let Some(record) = self
             .headphones
             .catalog
@@ -2072,9 +2076,15 @@ impl SpinoramaApp {
                 .gap_2()
                 .child(Spinner::new().size(SpinnerSize::Sm))
                 .child("Loading plot…"),
-            Plot::Interactive(plot) => {
-                self.render_interactive_headphone_plot(plot, &graph, compact, cx)
-            }
+            Plot::Interactive(plot) => div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(self.render_graph_options_row(
+                    crate::types::OptionMenuKind::GenericFreq,
+                    cx,
+                ))
+                .child(self.render_interactive_headphone_plot(plot, &graph, compact, cx)),
             Plot::Picture(image) => {
                 let caption = if image.saved {
                     "Saved measurement image"

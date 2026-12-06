@@ -85,6 +85,7 @@ impl SpinoramaApp {
     }
 
     pub(super) fn open_help(&mut self, cx: &mut Context<Self>) {
+        self.record_history();
         self.show_help(None, cx);
     }
 

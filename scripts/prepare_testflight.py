@@ -47,7 +47,7 @@ def distribution_profile(path: Path) -> AppStoreProfile:
         msg = "TestFlight requires an iOS App Store Connect distribution profile."
         raise ValueError(msg)
     (team,) = profile["TeamIdentifier"]
-    return AppStoreProfile(str(uuid.UUID(profile["UUID"])).upper(), team, identifier)
+    return AppStoreProfile(str(uuid.UUID(profile["UUID"])), team, identifier)
 
 
 def install_profile(path: Path, profile_id: str) -> None:
@@ -144,6 +144,9 @@ def prepare(profile_path: Path | None, build: str) -> None:
         )
     )
     export = directory / "export"
+    # Xcode's exportArchive invokes /usr/bin/rsync -E, which spawns `rsync` from PATH.
+    # Put /usr/bin first so Homebrew's rsync (which rejects --extended-attributes) is not picked up.
+    export_env = {**os.environ, "PATH": f"/usr/bin:{os.environ.get('PATH', '')}"}
     subprocess.run(
         [
             "xcodebuild",
@@ -155,6 +158,7 @@ def prepare(profile_path: Path | None, build: str) -> None:
             "-exportPath",
             export,
         ],
+        env=export_env,
         check=True,
     )
     (ipa,) = export.glob("*.ipa")

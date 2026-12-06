@@ -94,6 +94,7 @@ impl SpinoramaApp {
     }
 
     pub(super) fn open_local_measurement(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.record_history();
         self.local_measurement = LocalMeasurementUi {
             index: Some(index),
             ..Default::default()

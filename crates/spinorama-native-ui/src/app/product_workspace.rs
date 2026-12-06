@@ -85,6 +85,7 @@ impl SpinoramaApp {
         self.graph_dropdown_open = false;
         self.product_chart_expanded = false;
         self.gallery_return = false;
+        self.record_history();
         self.subplot_expanded = false;
         self.close_contour_values();
         self.data_export_open = false;

@@ -380,7 +380,13 @@ impl SpinoramaApp {
                     .text_sm()
                     .text_color(theme.text_secondary)
                     .child(measurements),
-            );
+            )
+            .when(preview.result.as_ref().is_some_and(Result::is_ok), |el| {
+                el.child(self.render_graph_options_row(
+                    Self::option_menu_kind_for_graph(preview.request.graph),
+                    cx,
+                ))
+            });
         match &preview.result {
             None => panel.child(
                 div()
@@ -465,6 +471,25 @@ impl SpinoramaApp {
                             )),
                     )
                     .child(plot_picture(image.value.clone(), width).max_h(px(available_height)))
+            }
+            Some(Ok(Comparison::PairedData(plots))) => {
+                let options = self.graph_defaults(preview.request.graph);
+                panel.child(super::compare::paired_data_views(
+                    &preview.request,
+                    plots,
+                    width,
+                    PairLayout::Preview(available_height),
+                    options,
+                    super::compare::SurfaceOptions {
+                        wireframe: self.surface_wireframe,
+                        isolines: self.surface_isolines,
+                        show_grid: self.surface_show_grid,
+                        opacity: self.surface_opacity,
+                    },
+                    self.compare.surface_state.clone(),
+                    &self.compare.surface_elements,
+                    cx,
+                ))
             }
             Some(Ok(Comparison::Pair(images))) => {
                 let axes = match images {

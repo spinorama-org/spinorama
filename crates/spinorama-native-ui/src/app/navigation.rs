@@ -618,6 +618,16 @@ const CATALOG_CARD_WIDTH: f32 = 300.0;
 const CATALOG_CARD_DETAILS_HEIGHT: f32 = 306.0;
 const CATALOG_SPEC_LINE_HEIGHT: f32 = 22.0;
 
+fn price_tier(price: f64) -> &'static str {
+    if price <= 200.0 {
+        "$"
+    } else if price <= 500.0 {
+        "$$"
+    } else {
+        "$$$"
+    }
+}
+
 fn catalog_value(prefix: &str, value: &str, unit: &str, color: Option<Rgba>) -> StyledText {
     StyledText::new(format!("{prefix}{value}{unit}")).with_highlights([(
         prefix.len()..prefix.len() + value.len(),
@@ -712,7 +722,7 @@ fn catalog_card(
                     ),
             );
     }
-    let spec = |id: &'static str, icon: WebsiteIcon, color: Rgba, text: StyledText| {
+    let spec_row = |id: &'static str, leading: AnyElement, text: StyledText| {
         div()
             .h(px(CATALOG_SPEC_LINE_HEIGHT))
             .flex_none()
@@ -721,7 +731,7 @@ fn catalog_card(
             .gap(px(4.))
             .text_sm()
             .line_height(px(CATALOG_SPEC_LINE_HEIGHT))
-            .child(icon.element(px(20.0)).flex_none().text_color(color))
+            .child(leading)
             .child(
                 div()
                     .id(format!("{id}-text-{index}"))
@@ -730,6 +740,9 @@ fn catalog_card(
                     .truncate()
                     .child(text),
             )
+    };
+    let spec = |id: &'static str, icon: WebsiteIcon, color: Rgba, text: StyledText| {
+        spec_row(id, icon.element(px(20.0)).flex_none().text_color(color).into_any_element(), text)
     };
     let power = match row.power.as_str() {
         "active" => "Active",
@@ -795,10 +808,20 @@ fn catalog_card(
                         .border_color(theme.border)
                         .flex_none()
                         .children(row.price.map(|price| {
-                            spec(
+                            let tier = div()
+                                .min_w(px(20.0))
+                                .flex_none()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme.text_secondary)
+                                .child(price_tier(price))
+                                .into_any_element();
+                            spec_row(
                                 "catalog-price",
-                                WebsiteIcon::DollarSign,
-                                theme.text_secondary,
+                                tier,
                                 catalog_value("Price: ", &format!("USD {price:.0}"), "", None),
                             )
                         }))
@@ -1127,6 +1150,7 @@ impl SpinoramaApp {
             cx.notify();
             return;
         }
+        self.record_history();
         self.discard_filter_drafts();
         dismiss_text_input(window, cx);
         self.close_analysis_select();
@@ -1545,6 +1569,7 @@ impl SpinoramaApp {
     }
 
     pub(super) fn open_saved_category(&mut self, category: SavedCategory) {
+        self.record_history();
         self.saved_category = category;
         self.page = Page::Saved;
     }
@@ -1850,6 +1875,18 @@ impl SpinoramaApp {
             .on_key_down(cx.listener(|app, event: &gpui::KeyDownEvent, window, cx| {
                 let keystroke = &event.keystroke;
                 let chord = keystroke.modifiers.platform || keystroke.modifiers.control;
+                let text_input_focused =
+                    app.graph_search.is_some() || app.measurement_query.is_some() || app.palette_open;
+                if let Some(direction) =
+                    super::history::history_shortcut(keystroke, text_input_focused)
+                {
+                    match direction {
+                        super::history::HistoryShortcut::Back => app.history_back(window, cx),
+                        super::history::HistoryShortcut::Forward => app.history_forward(window, cx),
+                    }
+                    cx.stop_propagation();
+                    return;
+                }
                 if app.graph_search.is_some() {
                     if keystroke.key == "escape" {
                         app.close_graph_search(window, cx);
@@ -2341,6 +2378,7 @@ impl SpinoramaApp {
     }
 
     fn open_speaker(&mut self, name: String, cx: &mut Context<Self>) {
+        self.record_history();
         if self
             .browse_catalog()
             .is_some_and(|catalog| catalog.default_measurement(&name).is_some())
@@ -3892,6 +3930,7 @@ impl SpinoramaApp {
     }
 
     fn open_crumb(&mut self, target: CrumbTarget, window: &mut Window, cx: &mut Context<Self>) {
+        self.record_history();
         dismiss_text_input(window, cx);
         self.close_analysis_select();
         self.close_display_panel();
@@ -3982,6 +4021,29 @@ impl SpinoramaApp {
                         .border_color(theme.border)
                         .mx_1(),
                 )
+            })
+            .when(self.desktop_rail_visible, |first| {
+                first
+                    .child(Self::plot_control_action(
+                        "history-back",
+                        Button::new("history-back", "‹")
+                            .variant(ButtonVariant::Ghost)
+                            .size(ButtonSize::Sm)
+                            .disabled(!self.history.can_go_back()),
+                        "Go back in history",
+                        cx,
+                        Self::history_back,
+                    ))
+                    .child(Self::plot_control_action(
+                        "history-forward",
+                        Button::new("history-forward", "›")
+                            .variant(ButtonVariant::Ghost)
+                            .size(ButtonSize::Sm)
+                            .disabled(!self.history.can_go_forward()),
+                        "Go forward in history",
+                        cx,
+                        Self::history_forward,
+                    ))
             })
             .child(Self::icon_control_action(
                 "breadcrumb-home",

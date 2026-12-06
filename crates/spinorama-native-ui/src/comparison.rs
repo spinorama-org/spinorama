@@ -1,4 +1,4 @@
-use crate::api::parse_plot;
+use crate::api::{ContourPlotData, contour_plot_data, parse_plot};
 use crate::catalog::{Catalog, MeasurementRef, SITE};
 use crate::public_assets::{PlotImage, PublicAssets};
 use crate::render::frequency_domains;
@@ -6,7 +6,7 @@ use crate::types::graph_options::{is_trend_trace, is_zone_trace};
 use crate::types::{
     Annotation, AxisLayout, Colormap, GenericTrace, GraphDef, GraphDisplayOptions, GraphPalette,
     GraphRenderer, LegendLabels, PlotData, PlotLayout, PlotTextSize, SplRangeOption, TraceKind,
-    TraceMode, apply_display_options,
+    TraceMode, apply_display_options, graph_for_name,
 };
 use d3rs::color::D3Color;
 use serde::{Deserialize, Serialize};
@@ -320,8 +320,15 @@ impl PictureOptions {
     }
 }
 
+pub(crate) enum PairedPlot {
+    Contour(ContourPlotData),
+    Polar(Box<PlotData>),
+    Frequency(Box<PlotData>),
+}
+
 pub(crate) enum Comparison {
     Curves(Box<[PlotData; 2]>),
+    PairedData(Box<[Option<PairedPlot>; 2]>),
     Overlay(PlotImage),
     Pair(PairedPictures),
 }
@@ -548,16 +555,59 @@ impl Request {
                 let (left, right) = tokio::join!(left, right);
                 #[cfg(target_family = "wasm")]
                 let (left, right) = (left.await, right.await);
-                if let (Ok(left), Ok(right)) = (left, right)
-                    && compatible(&left, &right, self.graph)
-                {
-                    return Ok(Comparison::Curves(Box::new([left, right])));
+                match (left, right) {
+                    (Ok(left), Ok(right)) if compatible(&left, &right, self.graph) => {
+                        return Ok(Comparison::Curves(Box::new([left, right])));
+                    }
+                    (left, right) if left.is_ok() || right.is_ok() => {
+                        return Ok(Comparison::PairedData(Box::new([
+                            left.ok().map(|plot| PairedPlot::Frequency(Box::new(plot))),
+                            right.ok().map(|plot| PairedPlot::Frequency(Box::new(plot))),
+                        ])));
+                    }
+                    _ => {}
                 }
             }
             if pictures.presentation == Presentation::Overlay
                 && let Some(image) = self.load_overlay(assets, pictures).await
             {
                 return Ok(Comparison::Overlay(image));
+            }
+        } else if assets.online
+            && let Some(def) = graph_for_name(self.graph)
+        {
+            match def.renderer {
+                GraphRenderer::Contour | GraphRenderer::Surface3d | GraphRenderer::Sphere => {
+                    let left = load_contour(a, def.measurement, pictures.public_figures[0]);
+                    let right = load_contour(b, def.measurement, pictures.public_figures[1]);
+                    #[cfg(not(target_family = "wasm"))]
+                    let (left, right) = tokio::join!(left, right);
+                    #[cfg(target_family = "wasm")]
+                    let (left, right) = (left.await, right.await);
+                    if left.is_ok() || right.is_ok() {
+                        return Ok(Comparison::PairedData(Box::new([
+                            left.ok().map(PairedPlot::Contour),
+                            right.ok().map(PairedPlot::Contour),
+                        ])));
+                    }
+                }
+                GraphRenderer::PolarChart => {
+                    let left = load_plot(a, def.measurement, pictures.public_figures[0]);
+                    let right = load_plot(b, def.measurement, pictures.public_figures[1]);
+                    #[cfg(not(target_family = "wasm"))]
+                    let (left, right) = tokio::join!(left, right);
+                    #[cfg(target_family = "wasm")]
+                    let (left, right) = (left.await, right.await);
+                    let left = left.ok().filter(|plot| !plot.traces.is_empty());
+                    let right = right.ok().filter(|plot| !plot.traces.is_empty());
+                    if left.is_some() || right.is_some() {
+                        return Ok(Comparison::PairedData(Box::new([
+                            left.map(|plot| PairedPlot::Polar(Box::new(plot))),
+                            right.map(|plot| PairedPlot::Polar(Box::new(plot))),
+                        ])));
+                    }
+                }
+                _ => {}
             }
         }
         if supports_shared_axes(self.graph)
@@ -782,6 +832,22 @@ async fn load_plot(
     parse_plot(&payload)
 }
 
+async fn load_contour(
+    measurement: &MeasurementRef,
+    graph: &str,
+    public: bool,
+) -> Result<ContourPlotData, String> {
+    let payload = crate::api::SpeakerPlots {
+        speaker: &measurement.speaker,
+        version: &measurement.version,
+        online: true,
+        public_source: public.then_some(measurement),
+    }
+    .measurement(graph)
+    .await?;
+    contour_plot_data(&payload)
+}
+
 fn compatible(left: &PlotData, right: &PlotData, graph: &str) -> bool {
     let Some(def) = crate::types::graph_for_measurement(graph) else {
         return false;
@@ -835,7 +901,7 @@ fn axis_quantity(title: &str, default: &str) -> String {
         "spl" | "spl (db spl)" | "sound pressure level (db)" => "spl (db)".into(),
         "di" | "directivity index" | "directivity index (db)" => "di (db)".into(),
         "phase" | "phase (°)" | "phase (degrees)" => "phase (deg)".into(),
-        "angle" | "angle (deg)" | "angle (degrees)" => "angle (°)".into(),
+        "angle" | "angle (deg)" | "angle (degrees)" | "deg" | "degrees" => "angle (°)".into(),
         _ => label,
     }
 }

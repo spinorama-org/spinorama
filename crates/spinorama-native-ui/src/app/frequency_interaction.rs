@@ -342,7 +342,7 @@ impl SpinoramaApp {
         }
     }
 
-    fn active_inspection_mut(&mut self) -> &mut FrequencyInspection {
+    pub(super) fn active_inspection_mut(&mut self) -> &mut FrequencyInspection {
         match self.page {
             Page::Compare => &mut self.compare.inspection,
             Page::HeadphoneDetail => &mut self.headphones.inspection,
@@ -350,7 +350,7 @@ impl SpinoramaApp {
         }
     }
 
-    fn inspection_available(&self) -> bool {
+    pub(super) fn inspection_available(&self) -> bool {
         self.supports_frequency_inspection()
             || self.comparison_interactive()
             || self.headphone_frequency_active()
@@ -464,7 +464,7 @@ impl SpinoramaApp {
                 .is_some_and(|probe| probe.values_open)
     }
 
-    fn select_frequency(&mut self, fraction: f64) {
+    pub(super) fn select_frequency(&mut self, fraction: f64) {
         let Some(view) = self.frequency_viewport() else {
             return;
         };

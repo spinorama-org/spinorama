@@ -1,5 +1,7 @@
 use super::SpinoramaApp;
 use super::catalogs::CatalogFreshness;
+use super::contour_views::{self, ContourColors};
+use super::directivity_controls;
 use super::frequency_interaction::{
     FrequencyField, FrequencyInspection, chart_notes, has_chart_notes,
 };
@@ -9,29 +11,37 @@ use super::saved_views::{SavedKind, SavedViews};
 use super::text_input::with_software_keyboard;
 use crate::catalog::{Catalog, MeasurementRef};
 use crate::comparison::{
-    self, Comparison, ComparisonChart, DIFFERENCE_GRAPH, PairedPictures, PictureOptions,
-    Presentation, Request,
+    self, Comparison, ComparisonChart, DIFFERENCE_GRAPH, PairedPictures, PairedPlot,
+    PictureOptions, Presentation, Request,
 };
 use crate::links::{self, LinkAction};
 use crate::preferences::{ComparisonView, PlotOverrides, SavedComparison};
 use crate::render::{
     FrequencyCursor, frequency_domains, interactive_frequency_axis_height, legend::LegendLayout,
-    primary_frequency_title, render_frequency_chart, secondary_frequency_title,
+    plot_text::render_axis, primary_frequency_title, render_frequency_chart,
+    render_generic_freq_chart, render_generic_polar, secondary_frequency_title,
 };
 use crate::types::{
-    GraphDisplayOptions, LegendPosition, LoadState, PairedArrangement, PlotData, SplRangeOption,
-    graph_for_measurement,
+    GraphDisplayOptions, GraphRenderer, LegendPosition, LoadState, PairedArrangement, PlotData,
+    SplRangeOption, apply_display_options, graph_for_measurement, graph_for_name,
 };
+use crate::utils::ChartTheme;
+use d3rs::axis::AxisConfig;
+use d3rs::gpu3d::{Surface3DConfig, Surface3DElement, Surface3DState, SurfacePlotType};
+use d3rs::scale::LinearScale;
 use gpui::prelude::*;
 use gpui::{
-    AccessibleAction, App, Context, Div, ElementId, FontWeight, Rgba, Role, ScrollHandle, Stateful,
-    Task, WeakEntity, div, point, px, uniform_list,
+    AccessibleAction, AnyElement, App, Context, Div, ElementId, FontWeight, Hsla, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, PathBuilder, PinchEvent, RenderImage,
+    Rgba, Role, ScrollDelta, ScrollHandle, ScrollWheelEvent, Stateful, Task, TouchPhase,
+    WeakEntity, canvas, div, img, point, px, uniform_list,
 };
 use gpui_design::DesignExt;
 use gpui_ui_kit::Select;
 use gpui_ui_kit::theme::{ThemeExt, ThemeVariant};
 use gpui_ui_kit::{Button, ButtonSize, ButtonVariant, Input, SelectOption, Spinner, SpinnerSize};
 use std::cell::{RefCell, RefMut};
+use std::sync::Arc;
 use std::{collections::HashSet, rc::Rc};
 
 // Keep the visible graph list & live options beside the comparison plot on desktop.
@@ -42,7 +52,7 @@ const COMPARE_CONTROL_ROW: f32 = 38.0;
 const COMPARE_LABEL_ROW: f32 = 20.0;
 
 pub(super) struct Compare {
-    selections: [Option<MeasurementRef>; 2],
+    pub(super) selections: [Option<MeasurementRef>; 2],
     pub(super) graph: &'static str,
     load_task: Option<Task<()>>,
     result: Option<Result<Comparison, String>>,
@@ -50,7 +60,9 @@ pub(super) struct Compare {
     pub(super) inspection: FrequencyInspection,
     pub(super) hidden: HashSet<String>,
     prepared: RefCell<Option<([GraphDisplayOptions; 2], ComparisonChart)>>,
-    presentation: Presentation,
+    pub(super) surface_state: Rc<RefCell<Surface3DState>>,
+    pub(super) surface_elements: RefCell<[Option<Surface3DElement>; 2]>,
+    pub(super) presentation: Presentation,
     pub(super) difference_open: bool,
     pub(super) display: PlotOverrides,
     pub(super) side_display: [PlotOverrides; 2],
@@ -112,6 +124,8 @@ impl Compare {
             inspection: FrequencyInspection::new(cx),
             hidden: HashSet::new(),
             prepared: RefCell::new(None),
+            surface_state: Rc::new(RefCell::new(Surface3DState::new(5.0, 45.0, 30.0))),
+            surface_elements: RefCell::new([None, None]),
             presentation: Presentation::default(),
             difference_open: false,
             display: PlotOverrides::default(),
@@ -153,6 +167,10 @@ impl Compare {
         })
     }
 
+    pub(super) fn invalidate_prepared(&self) {
+        self.prepared.borrow_mut().take();
+    }
+
     pub(super) fn clear_result(&mut self) {
         self.generation = self.generation.wrapping_add(1);
         self.load_task = None;
@@ -160,6 +178,7 @@ impl Compare {
         self.inspection.reset_view();
         self.hidden.clear();
         self.prepared.get_mut().take();
+        self.surface_elements.get_mut().fill(None);
         self.difference_open = false;
         self.copied = false;
         self.link_error = None;
@@ -222,7 +241,10 @@ impl SpinoramaApp {
     }
 
     pub(super) fn comparison_has_paired_pictures(&self) -> bool {
-        matches!(self.compare.result, Some(Ok(Comparison::Pair(_))))
+        matches!(
+            self.compare.result,
+            Some(Ok(Comparison::Pair(_) | Comparison::PairedData(_)))
+        )
     }
 
     pub(super) fn comparison_curve_list(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
@@ -432,7 +454,11 @@ impl SpinoramaApp {
     }
 
     pub(super) fn invalidate_comparison_display(&mut self) {
-        if !matches!(&self.compare.result, Some(Ok(Comparison::Curves(_)))) {
+        self.compare.invalidate_prepared();
+        if matches!(
+            &self.compare.result,
+            Some(Ok(Comparison::Overlay(_) | Comparison::Pair(_)))
+        ) {
             self.compare.clear_result();
         }
     }
@@ -455,13 +481,17 @@ impl SpinoramaApp {
     ) {
         let previous = self.comparison_options();
         self.compare.display = display;
+        self.compare.invalidate_prepared();
         let current = self.comparison_options();
         if previous.group_delay != current.group_delay {
             self.compare.inspection.set_notes_open(false);
             self.compare.difference_open = false;
         }
         if previous.without_paired_arrangement() != current.without_paired_arrangement()
-            && !matches!(&self.compare.result, Some(Ok(Comparison::Curves(_))))
+            && matches!(
+                &self.compare.result,
+                Some(Ok(Comparison::Overlay(_) | Comparison::Pair(_)))
+            )
         {
             self.load_comparison(cx);
         }
@@ -477,18 +507,6 @@ impl SpinoramaApp {
         }
     }
 
-    pub(super) fn speaker_compare_button(&self, cx: &mut Context<Self>) -> Button {
-        Button::new(
-            "compare-current-speaker",
-            self.tr(if super::use_phone_display(self.content_width) {
-                crate::strings::Text::Compare
-            } else {
-                crate::strings::Text::CompareThisMeasurement
-            }),
-        )
-        .on_click_event(cx.listener(|app, _, _, cx| app.compare_current_speaker(cx)))
-    }
-
     pub(super) fn compare_current_speaker(&mut self, cx: &mut Context<Self>) {
         self.compare.selections[0] = self
             .browse_catalog()
@@ -498,6 +516,9 @@ impl SpinoramaApp {
     }
 
     pub(super) fn open_explore(&mut self, page: Page, cx: &mut Context<Self>) {
+        if self.page != page {
+            self.record_history();
+        }
         if page == Page::Similar {
             if self.page != Page::Similar {
                 self.similar.back = self.page;
@@ -714,6 +735,7 @@ impl SpinoramaApp {
     }
 
     pub(super) fn open_measurement_comparison(&mut self, request: Request, cx: &mut Context<Self>) {
+        self.record_history();
         self.compare.return_to = self.page;
         self.page = Page::Compare;
         self.open_comparison_request(request, Presentation::default(), None, cx);
@@ -879,6 +901,7 @@ impl SpinoramaApp {
     fn set_comparison_graph(&mut self, graph: &'static str, cx: &mut Context<Self>) {
         self.compare.picker = None;
         if self.compare.graph != graph {
+            self.record_history();
             let prev_family = Self::graph_plot_family(self.compare.graph);
             let next_family = Self::graph_plot_family(graph);
             self.compare.graph = graph;
@@ -981,7 +1004,16 @@ impl SpinoramaApp {
                     .children(entries.map(|(index, entry)| {
                         let selected = entry.matches(current);
                         let target = entry.resolve(normalized);
-                        let is_image_only = !comparison::supports_overlay(target);
+                        let is_image_only = !comparison::supports_overlay(target)
+                            && !graph_for_name(target).is_some_and(|def| {
+                                matches!(
+                                    def.renderer,
+                                    GraphRenderer::Contour
+                                        | GraphRenderer::Surface3d
+                                        | GraphRenderer::Sphere
+                                        | GraphRenderer::PolarChart
+                                )
+                            });
                         div()
                             .id(("compare-graph-item", index))
                             .debug_selector(move || format!("compare-graph-item-{index}"))
@@ -1584,6 +1616,7 @@ impl SpinoramaApp {
         self.compare.picker = None;
         match picker {
             Picker::Speaker(side) => {
+                self.record_history();
                 self.compare.selections[side] = self
                     .catalog
                     .as_ref()
@@ -1595,7 +1628,10 @@ impl SpinoramaApp {
                     self.select_speaker(name, cx);
                 }
             }
-            Picker::Reference => self.similar.select_reference(name),
+            Picker::Reference => {
+                self.record_history();
+                self.similar.select_reference(name);
+            }
             _ => {}
         }
         cx.notify();
@@ -2059,6 +2095,7 @@ impl SpinoramaApp {
                     }
                 }
                 MeasurementTarget::Compare(side) => {
+                    self.record_history();
                     self.compare.selections[side] = Some(next);
                     self.load_comparison(cx);
                 }
@@ -2085,6 +2122,12 @@ impl SpinoramaApp {
                 |el| el.flex_1().min_h_0(),
             )
             .gap(px(gap))
+            .when(self.comparison_display_available(), |el| {
+                el.child(self.render_graph_options_row(
+                    Self::option_menu_kind_for_graph(request.graph),
+                    cx,
+                ))
+            })
             .when(picture_layout, |el| {
                 el.child(
                     div()
@@ -2182,6 +2225,29 @@ impl SpinoramaApp {
                         (image_height - labels_height - gap - caption_extra).max(1.),
                     )))
             }
+            Some(Ok(Comparison::PairedData(plots))) => {
+                let options = self.comparison_options();
+                panel.child(paired_data_views(
+                    &request,
+                    plots,
+                    width,
+                    if expanded {
+                        PairLayout::Expanded(image_height)
+                    } else {
+                        PairLayout::Inline(image_height)
+                    },
+                    options,
+                    SurfaceOptions {
+                        wireframe: self.surface_wireframe,
+                        isolines: self.surface_isolines,
+                        show_grid: self.surface_show_grid,
+                        opacity: self.surface_opacity,
+                    },
+                    self.compare.surface_state.clone(),
+                    &self.compare.surface_elements,
+                    cx,
+                ))
+            }
             Some(Ok(Comparison::Pair(images))) => {
                 let overlay_missing =
                     picture_layout && self.compare.presentation == Presentation::Overlay;
@@ -2219,13 +2285,18 @@ impl SpinoramaApp {
     }
 
     fn select_comparison_layout(&mut self, presentation: Presentation, cx: &mut Context<Self>) {
-        let was_difference = std::mem::take(&mut self.compare.difference_open);
+        let was_difference = self.compare.difference_open;
         if self.compare.presentation == presentation && !was_difference {
             return;
         }
+        self.record_history();
+        self.compare.difference_open = false;
         self.compare.presentation = presentation;
         self.compare.copied = false;
-        if matches!(self.compare.result, Some(Ok(Comparison::Curves(_)))) {
+        if matches!(
+            self.compare.result,
+            Some(Ok(Comparison::Curves(_) | Comparison::PairedData(_)))
+        ) {
             self.compare.inspection.clear_plot_fields();
         } else {
             self.load_comparison(cx);
@@ -2936,6 +3007,564 @@ pub(super) enum PairLayout {
     Inline(f32),
     Preview(f32),
     Expanded(f32),
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct SurfaceOptions {
+    pub(super) wireframe: bool,
+    pub(super) isolines: bool,
+    pub(super) show_grid: bool,
+    pub(super) opacity: f32,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn paired_data_views(
+    request: &Request,
+    plots: &[Option<PairedPlot>; 2],
+    width: f32,
+    layout: PairLayout,
+    options: GraphDisplayOptions,
+    surface: SurfaceOptions,
+    surface_state: Rc<RefCell<Surface3DState>>,
+    surface_elements: &RefCell<[Option<Surface3DElement>; 2]>,
+    cx: &mut Context<SpinoramaApp>,
+) -> Div {
+    let (wide, pane_width) = comparison_columns(
+        width,
+        matches!(layout, PairLayout::Expanded(_)),
+        options.paired_arrangement,
+    );
+    let expanded = matches!(layout, PairLayout::Expanded(_));
+    let height = match layout {
+        PairLayout::Inline(h) | PairLayout::Preview(h) | PairLayout::Expanded(h) => h,
+    };
+    let per_pane = if !wide && expanded {
+        (height - PAIR_GAP) * 0.5
+    } else {
+        height
+    };
+    let plot_height = (per_pane - COMPARE_CONTROL_ROW - COMPARE_LABEL_ROW - 16.).max(200.0);
+    let def = graph_for_name(request.graph);
+    let theme = cx.theme();
+    let bg = theme.surface;
+
+    div()
+        .flex()
+        .gap(px(PAIR_GAP))
+        .when(!wide, |el| el.flex_col())
+        .children(
+            plots
+                .iter()
+                .zip(&request.measurements)
+                .enumerate()
+                .map(|(index, (plot, measurement))| {
+                    let (side, id) =
+                        [("A", "compare-data-a"), ("B", "compare-data-b")][index];
+                    let identity =
+                        format!("{side} · {} · {}", measurement.speaker, measurement.label());
+                    let header = div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .child(
+                            div()
+                                .min_w_0()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .when(expanded, |el| el.text_sm().truncate())
+                                .child(identity.clone()),
+                        );
+
+                    let content: AnyElement = match (plot, def.map(|d| d.renderer)) {
+                        (Some(PairedPlot::Contour(grid)), Some(GraphRenderer::Surface3d)) => {
+                            let config = Surface3DConfig::new()
+                                .colormap(options.contour_palette.surface_colormap())
+                                .color_bands(if options.contour_bands {
+                                    contour_views::CONTOUR_BAND_COUNT
+                                } else {
+                                    0
+                                })
+                                .wireframe(surface.wireframe)
+                                .isolines(surface.isolines)
+                                .show_grid(surface.show_grid)
+                                .opacity(surface.opacity)
+                                .background_color(bg.r, bg.g, bg.b)
+                                .axis_text_scale(options.text_size.scale())
+                                .show_colorbar(options.colorbar)
+                                .plot_type(SurfacePlotType::Cartesian)
+                                .camera_position(5.0, 45.0, 30.0);
+                            let mut elements = surface_elements.borrow_mut();
+                            let element = if let Some(existing) = elements[index].as_mut() {
+                                existing.set_config(config);
+                                existing.clone()
+                            } else {
+                                let data = super::contour_surface_data(grid, None);
+                                let created = Surface3DElement::new(data, config)
+                                    .with_state(surface_state.clone());
+                                elements[index] = Some(created.clone());
+                                created
+                            };
+                            let down_state = surface_state.clone();
+                            let up_state = surface_state.clone();
+                            let move_state = surface_state.clone();
+                            let scroll_state = surface_state.clone();
+                            let pinch_state = surface_state.clone();
+                            div()
+                                .id(("compare-surface-3d", index))
+                                .debug_selector(move || format!("compare-surface-3d-{index}"))
+                                .w_full()
+                                .h(px(plot_height))
+                                .bg(bg)
+                                .overflow_hidden()
+                                .child(element)
+                                .capture_pinch(cx.listener(
+                                    move |_app, event: &PinchEvent, _, cx| {
+                                        let factor = 1.0 + event.delta;
+                                        if event.phase == TouchPhase::Moved {
+                                            let mut state = pinch_state.borrow_mut();
+                                            state.dragging = false;
+                                            state.last_mouse = None;
+                                            directivity_controls::zoom_orbit(&mut state, factor);
+                                            cx.stop_propagation();
+                                            cx.notify();
+                                        }
+                                    },
+                                ))
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |_app, event: &MouseDownEvent, _, cx| {
+                                        let mut state = down_state.borrow_mut();
+                                        state.dragging = true;
+                                        state.last_mouse = Some(event.position);
+                                        cx.notify();
+                                    }),
+                                )
+                                .on_mouse_up(
+                                    MouseButton::Left,
+                                    cx.listener(move |_app, _: &MouseUpEvent, _, cx| {
+                                        let mut state = up_state.borrow_mut();
+                                        state.dragging = false;
+                                        state.last_mouse = None;
+                                        cx.notify();
+                                    }),
+                                )
+                                .on_mouse_move(cx.listener(
+                                    move |_app, event: &MouseMoveEvent, _, cx| {
+                                        let mut state = move_state.borrow_mut();
+                                        if state.dragging
+                                            && let Some(from) =
+                                                state.last_mouse.replace(event.position)
+                                        {
+                                            directivity_controls::rotate_orbit(
+                                                &mut state,
+                                                from,
+                                                event.position,
+                                            );
+                                            cx.notify();
+                                        }
+                                    },
+                                ))
+                                .on_scroll_wheel(cx.listener(
+                                    move |_app, event: &ScrollWheelEvent, _, cx| {
+                                        let mut state = scroll_state.borrow_mut();
+                                        let delta = match event.delta {
+                                            ScrollDelta::Lines(lines) => lines.y * 0.5,
+                                            ScrollDelta::Pixels(pixels) => {
+                                                let py: f32 = pixels.y.into();
+                                                py * 0.01
+                                            }
+                                        };
+                                        state.controls.zoom(delta);
+                                        state.update_camera();
+                                        cx.notify();
+                                    },
+                                ))
+                                .into_any_element()
+                        }
+                        (Some(PairedPlot::Contour(grid)), Some(GraphRenderer::Contour)) => {
+                            render_paired_contour_2d(grid, pane_width, plot_height, options, &theme)
+                                .into_any_element()
+                        }
+                        (Some(PairedPlot::Contour(grid)), Some(GraphRenderer::Sphere)) => {
+                            render_paired_globe(grid, pane_width, plot_height, options, &theme)
+                                .into_any_element()
+                        }
+                        (Some(PairedPlot::Frequency(plot)), _) => {
+                            if let Some(def) = def {
+                                let mut styled = apply_display_options(plot, &options);
+                                crate::render::adapt_plot_colors(
+                                    &mut styled,
+                                    options.palette,
+                                    &theme,
+                                );
+                                let hidden = HashSet::new();
+                                render_generic_freq_chart(
+                                    &styled,
+                                    def,
+                                    &hidden,
+                                    pane_width,
+                                    plot_height,
+                                    &theme,
+                                    &options,
+                                )
+                                .into_any_element()
+                            } else {
+                                div()
+                                    .text_sm()
+                                    .text_color(theme.text_secondary)
+                                    .child("No measurement data available for this graph.")
+                                    .into_any_element()
+                            }
+                        }
+                        (Some(PairedPlot::Polar(plot)), _) => {
+                            let mut styled = apply_display_options(plot, &options);
+                            crate::render::adapt_plot_colors(&mut styled, options.palette, &theme);
+                            let hidden = HashSet::new();
+                            let size = pane_width.min(plot_height);
+                            div()
+                                .flex()
+                                .justify_center()
+                                .child(render_generic_polar(
+                                    &styled,
+                                    &hidden,
+                                    size,
+                                    &theme,
+                                    Some(&options),
+                                ))
+                                .into_any_element()
+                        }
+                        _ => div()
+                            .id(("missing-comparison-data", index))
+                            .role(Role::Group)
+                            .text_sm()
+                            .text_color(theme.text_secondary)
+                            .child("No measurement data available for this graph.")
+                            .into_any_element(),
+                    };
+
+                    div()
+                        .id(id)
+                        .debug_selector(move || id.into())
+                        .role(Role::Group)
+                        .aria_label(identity)
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(header)
+                        .child(content)
+                }),
+        )
+}
+
+fn render_paired_colorbar(
+    options: GraphDisplayOptions,
+    bar_width: f32,
+    theme: &gpui_ui_kit::theme::Theme,
+) -> Div {
+    let color_scale = options.contour_palette.color_scale();
+    let steps = 44usize;
+    let bar_width = bar_width.clamp(120.0, 320.0);
+    let label_size = (10.0 * options.text_size.scale()).clamp(9.0, 14.0);
+    div()
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap_1()
+        .child(
+            div()
+                .flex()
+                .w(px(bar_width))
+                .h(px(10.0))
+                .rounded_sm()
+                .overflow_hidden()
+                .border_1()
+                .border_color(theme.border)
+                .children((0..steps).map(|i| {
+                    let t = i as f64 / (steps - 1) as f64;
+                    let color = color_scale(t).to_rgba();
+                    div().flex_1().h_full().bg(color)
+                })),
+        )
+        .child(
+            div()
+                .w(px(bar_width))
+                .flex()
+                .justify_between()
+                .text_size(px(label_size))
+                .text_color(theme.text_secondary)
+                .child("-30 dB")
+                .child("-15 dB")
+                .child("0 dB")
+                .child("+3 dB"),
+        )
+}
+
+fn render_paired_contour_2d(
+    grid: &crate::api::ContourPlotData,
+    width: f32,
+    height: f32,
+    options: GraphDisplayOptions,
+    theme: &gpui_ui_kit::theme::Theme,
+) -> Div {
+    if grid.freq_count == 0 || grid.angle_count == 0 {
+        return div()
+            .text_sm()
+            .text_color(theme.text_secondary)
+            .child("No contour data available for this measurement.");
+    }
+    let colors = ContourColors {
+        palette: options.contour_palette,
+        bands: options.contour_bands,
+    };
+    let Some(rgba) = contour_views::preview_raster(grid, colors, false) else {
+        return div()
+            .text_sm()
+            .text_color(theme.text_secondary)
+            .child("No contour data available for this measurement.");
+    };
+    let image = Arc::new(RenderImage::new(vec![image::Frame::new(rgba)]));
+    let axis_theme = ChartTheme::from_theme(theme);
+    let scale = options.text_size.scale();
+    let label_sz = (10.5 * scale).clamp(9.0, 14.0);
+    let title_sz = (11.5 * scale).clamp(10.0, 15.0);
+
+    let freq_min = grid.freq.iter().copied().fold(f64::INFINITY, f64::min).max(20.0);
+    let freq_max = grid.freq.iter().copied().fold(f64::NEG_INFINITY, f64::max).min(20_000.0);
+    let log_freq_min = freq_min.ln();
+    let log_freq_max = freq_max.max(freq_min * 1.01).ln();
+
+    let angle_min = grid.angles.iter().copied().fold(f64::INFINITY, f64::min);
+    let angle_max = grid.angles.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+
+    let freq_ticks: Vec<f64> = [20.0_f64, 50.0, 100.0, 200.0, 500.0, 1000.0, 2000.0, 5000.0, 10_000.0, 20_000.0]
+        .into_iter()
+        .filter(|&f| f >= freq_min * 0.99 && f <= freq_max * 1.01)
+        .map(f64::ln)
+        .collect();
+    let angle_ticks: Vec<f64> = (-180..=180)
+        .step_by(60)
+        .map(f64::from)
+        .filter(|&a| a >= angle_min && a <= angle_max)
+        .collect();
+
+    let y_axis = AxisConfig::left()
+        .with_tick_values(angle_ticks)
+        .with_formatter(|a| format!("{a:.0}°"))
+        .with_title("Angle (°)")
+        .with_label_font_size(label_sz)
+        .with_title_font_size(title_sz);
+    let x_axis = AxisConfig::bottom()
+        .with_tick_values(freq_ticks)
+        .with_formatter(|log_f| {
+            let f = log_f.exp();
+            if f >= 1000.0 {
+                format!("{:.0}k", f / 1000.0)
+            } else {
+                format!("{f:.0}")
+            }
+        })
+        .with_title("Frequency (Hz)")
+        .with_label_font_size(label_sz)
+        .with_title_font_size(title_sz);
+
+    let colorbar_h = if options.colorbar { 30.0 } else { 0.0 };
+    let y_axis_w = y_axis.total_size();
+    let x_axis_h = x_axis.total_size();
+    let field_w = (width - y_axis_w).max(120.0);
+    let field_h = (height - x_axis_h - colorbar_h - 8.0)
+        .min(field_w / 1.55)
+        .max(120.0);
+
+    let x_scale = LinearScale::new()
+        .domain(log_freq_min, log_freq_max)
+        .range(0.0, f64::from(field_w));
+    let y_scale = LinearScale::new()
+        .domain(angle_min, angle_max)
+        .range(f64::from(field_h), 0.0);
+
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap_1()
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .flex()
+                        .items_start()
+                        .child(render_axis(&y_scale, &y_axis, field_h, &axis_theme))
+                        .child(
+                            div()
+                                .w(px(field_w))
+                                .h(px(field_h))
+                                .border_1()
+                                .border_color(theme.border)
+                                .overflow_hidden()
+                                .child(
+                                    img(image)
+                                        .w(px(field_w))
+                                        .h(px(field_h))
+                                        .object_fit(ObjectFit::Fill),
+                                ),
+                        ),
+                )
+                .child(
+                    div()
+                        .pl(px(y_axis_w))
+                        .child(render_axis(&x_scale, &x_axis, field_w, &axis_theme)),
+                ),
+        )
+        .when(options.colorbar, |el| {
+            el.child(render_paired_colorbar(options, field_w * 0.75, theme))
+        })
+}
+
+fn render_paired_globe(
+    grid: &crate::api::ContourPlotData,
+    width: f32,
+    height: f32,
+    options: GraphDisplayOptions,
+    theme: &gpui_ui_kit::theme::Theme,
+) -> Div {
+    let colors = ContourColors {
+        palette: options.contour_palette,
+        bands: options.contour_bands,
+    };
+    let Some(rgba) = contour_views::preview_raster(grid, colors, true) else {
+        return div()
+            .text_sm()
+            .text_color(theme.text_secondary)
+            .child("No globe data available for this measurement.");
+    };
+    let image = Arc::new(RenderImage::new(vec![image::Frame::new(rgba)]));
+    let colorbar_h = if options.colorbar { 30.0 } else { 0.0 };
+    let label_margin = 20.0;
+    let size = width
+        .min(height - colorbar_h - 8.0)
+        .max(140.0);
+    let disc = (size - 2.0 * label_margin).max(100.0);
+    let label_size = (10.0 * options.text_size.scale()).clamp(9.0, 13.0);
+    let grid_color = Hsla::from(theme.border);
+
+    let freq_min = grid.freq.iter().copied().fold(f64::INFINITY, f64::min).max(20.0);
+    let freq_max = grid.freq.iter().copied().fold(f64::NEG_INFINITY, f64::max).min(20_000.0);
+    let log_min = freq_min.ln();
+    let log_max = freq_max.max(freq_min * 1.01).ln();
+    let radius = disc * 0.5;
+    let radii: Vec<f32> = [100.0_f64, 1000.0, 10_000.0]
+        .into_iter()
+        .filter(|&f| f > freq_min && f < freq_max)
+        .map(|f| (((f.ln() - log_min) / (log_max - log_min)) as f32) * radius)
+        .collect();
+
+    let overlay = canvas(
+        move |_bounds, _window, _cx| radii.clone(),
+        move |bounds, radii, window, _cx| {
+            let cx_f: f32 = f32::from(bounds.origin.x) + disc * 0.5;
+            let cy_f: f32 = f32::from(bounds.origin.y) + disc * 0.5;
+            for r in radii.into_iter().chain(std::iter::once(radius)) {
+                let mut builder = PathBuilder::stroke(px(1.0));
+                let segments = 72;
+                for i in 0..=segments {
+                    let theta = (i as f32 / segments as f32) * std::f32::consts::TAU;
+                    let pt = point(px(cx_f + r * theta.cos()), px(cy_f + r * theta.sin()));
+                    if i == 0 {
+                        builder.move_to(pt);
+                    } else {
+                        builder.line_to(pt);
+                    }
+                }
+                if let Ok(path) = builder.build() {
+                    window.paint_path(path, grid_color);
+                }
+            }
+            for step in 0..12 {
+                let theta = (step as f32 * 30.0).to_radians();
+                let mut builder = PathBuilder::stroke(px(1.0));
+                builder.move_to(point(px(cx_f), px(cy_f)));
+                builder.line_to(point(
+                    px(cx_f + radius * theta.cos()),
+                    px(cy_f + radius * theta.sin()),
+                ));
+                if let Ok(path) = builder.build() {
+                    window.paint_path(path, grid_color);
+                }
+            }
+        },
+    )
+    .size(px(disc));
+
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap_1()
+        .child(
+            div()
+                .relative()
+                .w(px(size))
+                .h(px(size))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    div()
+                        .relative()
+                        .w(px(disc))
+                        .h(px(disc))
+                        .child(
+                            img(image)
+                                .w(px(disc))
+                                .h(px(disc))
+                                .object_fit(ObjectFit::Contain),
+                        )
+                        .when(options.grid, |el| {
+                            el.child(div().absolute().inset_0().child(overlay))
+                        }),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .top(px(2.0))
+                        .text_size(px(label_size))
+                        .text_color(theme.text_secondary)
+                        .child("0°"),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .bottom(px(2.0))
+                        .text_size(px(label_size))
+                        .text_color(theme.text_secondary)
+                        .child("±180°"),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .right(px(2.0))
+                        .text_size(px(label_size))
+                        .text_color(theme.text_secondary)
+                        .child("+90°"),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .left(px(2.0))
+                        .text_size(px(label_size))
+                        .text_color(theme.text_secondary)
+                        .child("-90°"),
+                ),
+        )
+        .when(options.colorbar, |el| {
+            el.child(render_paired_colorbar(options, disc * 0.8, theme))
+        })
 }
 
 pub(super) fn paired_pictures(

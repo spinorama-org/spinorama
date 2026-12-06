@@ -17,6 +17,8 @@ export GPUI_TOOLKIT_DIR := env("GPUI_TOOLKIT_DIR", clean(root / "../../gpui-tool
 export RENDER_TARGET_DIR := env("RENDER_TARGET_DIR", GPUI_TOOLKIT_DIR / "target")
 export RENDER_IMAGES_BIN := env("RENDER_IMAGES_BIN", RENDER_TARGET_DIR / "release/spinorama-render-images")
 export GENERATE_GRAPH_BIN := env("GENERATE_GRAPH_BIN", target_dir / "release/generate-graph")
+export GENERATE_META_BIN := env("GENERATE_META_BIN", target_dir / "release/generate-meta")
+export GENERATE_HEADPHONE_META_BIN := env("GENERATE_HEADPHONE_META_BIN", target_dir / "release/generate-headphone-meta")
 export METADATA_DIR := env("METADATA_DIR", "datas/measurements")
 export MEASUREMENTS_ROOT := env("MEASUREMENTS_ROOT", "datas/measurements")
 export JOBS := env("JOBS", "1")
@@ -65,6 +67,9 @@ setup:
 [group('install')]
 install-js:
     "$NPM" ci
+
+_ensure-js:
+    @test -d node_modules || {{ quote(just_executable()) }} --justfile {{ quote(justfile()) }} install-js
 
 # Build the optional Python annotation wheel with Maturin.
 [group('build')]
@@ -124,10 +129,15 @@ graphs: workspace-build
 images: workspace-build renderer-build
     "$GENERATE_GRAPH_BIN" --metadata-dir "$METADATA_DIR" --measurements-root "$MEASUREMENTS_ROOT" {{ speaker_arg }} {{ version_arg }} --jobs "$JOBS" --render-images-bin "$RENDER_IMAGES_BIN" --render-png --render-webp --force
 
+# Generate speaker and headphone JSON metadata catalogues.
+[group('generate')]
+metadata: workspace-build
+    if [ -d dist/speakers ]; then "$GENERATE_META_BIN" --metadata-dir "$METADATA_DIR" --measurements-root "$MEASUREMENTS_ROOT" --output-dir dist/json --public-plot-dir dist/speakers; else "$GENERATE_META_BIN" --metadata-dir "$METADATA_DIR" --measurements-root "$MEASUREMENTS_ROOT" --output-dir dist/json; fi
+    "$GENERATE_HEADPHONE_META_BIN" --datas-dir ./datas --output-dir dist/json
+
 # Regenerate graphs for the first 20 speakers on the local home page.
 [group('generate')]
-images-dev: workspace-build renderer-build
-    @"$PYTHON" -c 'import os, sys; p="dist/json/metadata.json"; os.path.isfile(p) or sys.exit("Missing " + p + "; run just build-dev first")'
+images-dev: metadata renderer-build
     node scripts/generate_dev_graphs.mjs "dist/json/metadata.json" "$GENERATE_GRAPH_BIN" "$MEASUREMENTS_ROOT" "$RENDER_IMAGES_BIN" "$JOBS" "$DEV_GRAPH_COUNT"
 
 # Validate speaker metadata with the Rust generator.
@@ -216,24 +226,39 @@ native-ui-check-mobile:
 pictures:
     sh scripts/update_pictures.sh
 
+# Copy third-party JavaScript libraries and compile Bulma CSS into dist.
+[group('generate')]
+third-party: _ensure-js
+    sh scripts/update_3rdparties.sh
+
+# Generate SVG symbols and brand/reviewer filter partials into build/website.
+[group('generate')]
+website-partials: metadata
+    mkdir -p build/website
+    "$PYTHON" scripts/svg2symbols.py > build/website/symbols.html.tmp && mv build/website/symbols.html.tmp build/website/symbols.html
+    sh scripts/update_brands.sh || { rm -f build/website/brands.html; exit 1; }
+    "$PYTHON" scripts/update_reviewers.py dist/json/metadata.json > build/website/reviewers.html.tmp && mv build/website/reviewers.html.tmp build/website/reviewers.html
+
+_website-deps: pictures third-party metadata website-partials
+
 # Build the complete optimized production website.
 [group('generate')]
-build: pictures
+build: _website-deps
     "$PYTHON" scripts/generate_html.py --optim
 
 # Build fast local assets and reuse existing speaker pages.
 [group('generate')]
-build-dev: pictures
+build-dev: _website-deps
     "$PYTHON" scripts/generate_html.py --dev --sitedev="$DEV_URL" --skip-speakers
 
 # Build the complete local website, including speaker pages.
 [group('generate')]
-build-dev-full: pictures
+build-dev-full: _website-deps
     "$PYTHON" scripts/generate_html.py --dev --sitedev="$DEV_URL"
 
 # Build optimized assets for dev.spinorama.org deployment.
 [group('generate')]
-build-dev-site: pictures
+build-dev-site: _website-deps
     "$PYTHON" scripts/generate_html.py --dev --optim --sitedev="$DEPLOY_DEV_URL"
 
 # Rebuild Rust binaries, renderer, graph images, and the complete local site.
@@ -270,16 +295,18 @@ deploy-binaries-all:
 stage-api-prod:
     bash scripts/update_api_ovh.sh
 
+_ensure-dist:
+    @test -f dist/index.html || {{ quote(just_executable()) }} --justfile {{ quote(justfile()) }} build-dev
+
 # Serve dist with CORS and disabled caching on DEV_HOST:DEV_PORT.
 [group('deploy')]
-serve:
-    @test -d dist || { echo "dist is missing; run 'just build-dev' first"; exit 1; }
+serve: _ensure-dist
     @echo "Serving $PWD/dist at $DEV_URL"
     @cd dist && "$PYTHON" {{ quote(root / "scripts/debug_server.py") }} --ip="$DEV_HOST" --port="$DEV_PORT"
 
 # Serve existing graphs with the local API and live graph preference scripts.
 [group('deploy')]
-graph-dev: workspace-build
+graph-dev: workspace-build _ensure-dist
     @test -d dist-private/speakers || { echo "Graph traces missing; run just graphs first"; exit 1; }
     @cd dist && SPINORAMA_COMPARE_MAX_RENDERS_PER_MIN="$GRAPH_DEV_RENDER_LIMIT" "$PYTHON" {{ quote(root / "scripts/debug_server.py") }} --ip="$DEV_HOST" --port="$DEV_PORT" --graph-api={{ quote(target_dir / "release/spinorama-api") }}
 
@@ -322,12 +349,12 @@ test-python:
 
 # Run the frontend Vitest suite once.
 [group('test')]
-test-js:
+test-js: _ensure-js
     "$NPM" test -- --run
 
 # Run Vitest browser checks against dev; override SPINORAMA_TEST_URL for another site.
 [group('test')]
-test-dev:
+test-dev: _ensure-js
     "$NPM" run test:dev
 
 # Open the editor for per-speaker TOML metadata; optional SPEAKER.
@@ -350,10 +377,14 @@ lint-python:
 lint-python-strict:
     "$PYTHON" -m ruff check $PYTHON_LINT_PATHS
 
+# Run JavaScript lint checks.
+[group('lint')]
+lint-js: _ensure-js
+    "$NPM" run lint
+
 # Run Rust, Python, and JavaScript lint checks.
 [group('lint')]
-lint: workspace-fmt workspace-clippy lint-python
-    "$NPM" run lint
+lint: workspace-fmt workspace-clippy lint-python lint-js
 
 # Run Rust, Python, and frontend checks.
 [group('test')]

@@ -88,6 +88,7 @@ mod graph_eq;
 mod headphone_plot;
 mod headphone_target;
 mod headphones;
+mod history;
 mod icons;
 mod link_screen;
 mod local_measurement;

@@ -234,6 +234,7 @@ pub struct SpinoramaApp {
     pub(super) browse: SpeakerListState,
     pub(super) gallery: Gallery,
     pub(super) compare: Compare,
+    pub(super) history: super::history::NavigationHistory,
     pub(super) similar: Similar,
     pub(super) analysis: Analysis,
     pub(super) eq: Equalizer,
@@ -575,6 +576,7 @@ impl SpinoramaApp {
             },
             gallery: Gallery::default(),
             compare: Compare::new(cx),
+            history: super::history::NavigationHistory::default(),
             similar: Similar::default(),
             analysis: Analysis::default(),
             eq: {
@@ -802,6 +804,9 @@ impl SpinoramaApp {
     }
 
     pub(super) fn select_speaker(&mut self, speaker: String, cx: &mut Context<Self>) {
+        if self.selected_speaker.as_deref() != Some(speaker.as_str()) {
+            self.record_history();
+        }
         let published = self
             .browse_catalog()
             .and_then(|catalog| catalog.default_measurement(&speaker));
@@ -1568,6 +1573,9 @@ impl SpinoramaApp {
     }
 
     pub(super) fn select_measurement_version(&mut self, version: &str, cx: &mut Context<Self>) {
+        if self.selected_version.as_deref() != Some(version) {
+            self.record_history();
+        }
         self.version_dropdown_open = false;
         let measurement = self.selected_speaker.as_deref().and_then(|speaker| {
             self.browse_catalog()?
@@ -1905,29 +1913,58 @@ impl SpinoramaApp {
                     && super::frequency_interaction::has_chart_notes(&plot.layout.annotations)
             });
         let showing_notes = has_notes && self.chart_notes_open();
-        let inspect = (!showing_notes)
-            .then(|| self.frequency_inspect_actions(cx))
-            .flatten();
-        let notes =
-            has_notes.then(|| Self::chart_notes_button("generic-notes-toggle", showing_notes, cx));
-        let actions = (inspect.is_some() || notes.is_some() || can_show_delay_below).then(|| {
-            div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap_1()
-                .children(inspect)
-                .children(notes)
-                .when(can_show_delay_below, |el| {
-                    el.child(Self::plot_toggle(
-                        "delay-below-spl",
-                        "Delay below SPL",
-                        self.show_delay_below,
-                        cx,
-                        |app, checked, _| app.show_delay_below = checked,
-                    ))
-                })
-        });
+        let actions = if self.page == Page::Speaker && !self.chart_only {
+            let active_inspect = (!showing_notes && self.active_frequency_cursor().is_some())
+                .then(|| self.frequency_inspect_actions(cx))
+                .flatten();
+            Some(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_1()
+                    .children(active_inspect)
+                    .child(self.speaker_graph_actions_dropdown(has_notes, showing_notes, cx))
+                    .when(can_show_delay_below, |el| {
+                        el.child(Self::plot_toggle(
+                            "delay-below-spl",
+                            "Delay below SPL",
+                            self.show_delay_below,
+                            cx,
+                            |app, checked, _| app.show_delay_below = checked,
+                        ))
+                    }),
+            )
+        } else {
+            let inspect = (!showing_notes)
+                .then(|| self.frequency_inspect_actions(cx))
+                .flatten();
+            let notes =
+                has_notes.then(|| Self::chart_notes_button("generic-notes-toggle", showing_notes, cx));
+            (inspect.is_some() || notes.is_some() || can_show_delay_below).then(|| {
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_1()
+                    .children(inspect)
+                    .children(notes)
+                    .when(can_show_delay_below, |el| {
+                        el.child(Self::plot_toggle(
+                            "delay-below-spl",
+                            "Delay below SPL",
+                            self.show_delay_below,
+                            cx,
+                            |app, checked, _| app.show_delay_below = checked,
+                        ))
+                    })
+            })
+        };
+        let title = if self.page == Page::Speaker && !self.chart_only {
+            self.speaker_graph_title(def.label)
+        } else {
+            title
+        };
         let show_title = !(super::use_phone_display(self.content_width) && toolbar_picker);
         let header = if compact {
             div()
@@ -1943,20 +1980,36 @@ impl SpinoramaApp {
                     )
                 })
                 .children(actions)
+        } else if show_title {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(ds.spacing.control_gap))
+                .child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .child(
+                            div()
+                                .min_w_0()
+                                .text_size(px(ds.typography.large_size * s))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(theme.text_primary)
+                                .child(title),
+                        )
+                        .children(actions),
+                )
+                .when(!toolbar_picker && !self.is_native_speaker_detail(), |el| {
+                    el.child(self.render_graph_dropdown(cx))
+                })
         } else {
             div()
                 .flex()
                 .flex_col()
                 .gap(px(ds.spacing.control_gap))
-                .when(show_title, |el| {
-                    el.child(
-                        div()
-                            .text_size(px(ds.typography.large_size * s))
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(theme.text_primary)
-                            .child(title),
-                    )
-                })
                 .children(actions)
                 .when(!toolbar_picker && !self.is_native_speaker_detail(), |el| {
                     el.child(self.render_graph_dropdown(cx))
@@ -2652,6 +2705,9 @@ impl SpinoramaApp {
                     if native {
                         app.show_speaker_graph(index, cx);
                     } else {
+                        if app.selected_graph_index != index {
+                            app.record_history();
+                        }
                         app.selected_graph_index = index;
                         app.view_display = PlotOverrides::default();
                         app.hidden_generic_traces.clear();

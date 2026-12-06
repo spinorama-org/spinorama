@@ -64,13 +64,128 @@ use gpui_ui_kit::{Button, ButtonVariant};
 
 #[derive(Clone, Copy, PartialEq)]
 enum GraphAction {
+    Compare,
     Export,
-    Credit,
     Gallery,
     Pin,
+    Inspect,
+    ChartNotes,
 }
 
 impl SpinoramaApp {
+    /// Graph title: `measurement - speaker - origin [- license]` (omitting unknown license).
+    pub(super) fn speaker_graph_title(&self, measurement: &str) -> String {
+        if let Some(override_title) = &self.title_override {
+            return override_title.clone();
+        }
+        let speaker = self.selected_speaker.as_deref().unwrap_or("Unknown");
+        let mut parts = vec![measurement.to_owned(), speaker.to_owned()];
+        if let Some(catalog) = self.browse_catalog()
+            && let Some(selected) = self.current_catalog_measurement(catalog)
+        {
+            let origin = selected
+                .origin
+                .strip_prefix("Vendors-")
+                .unwrap_or(&selected.origin);
+            if !origin.is_empty() {
+                parts.push(origin.to_owned());
+            }
+            if let Some(details) =
+                catalog.measurement_summary(&selected.speaker, Some(&selected.version))
+                && let Some(license) = details.license()
+            {
+                let license = license.trim();
+                if !license.is_empty() && !license.eq_ignore_ascii_case("unknown") {
+                    parts.push(license.to_owned());
+                }
+            }
+        }
+        parts.join(" - ")
+    }
+
+    /// Unified graph actions dropdown (Compare, Export, Gallery, Pin, Inspect, Chart notes)
+    /// placed on the right side of the graph title row.
+    pub(super) fn speaker_graph_actions_dropdown(
+        &self,
+        has_notes: bool,
+        showing_notes: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let pin = self
+            .speaker_graph_index()
+            .map(|index| GraphPin::new(&GRAPH_CATALOG[index]));
+        let pinned = pin
+            .as_ref()
+            .is_some_and(|name| self.local_state.values().pinned_graphs.contains(name));
+        let mut actions = vec![(
+            GraphAction::Compare,
+            self.tr(crate::strings::Text::CompareThisMeasurement).into(),
+        )];
+        if self.has_curve_data() {
+            actions.push((GraphAction::Export, "Export".into()));
+        }
+        if self.selected_published_plot().is_some() {
+            actions.push((GraphAction::Gallery, "Graph gallery".into()));
+        }
+        if pin.is_some() {
+            actions.push((
+                GraphAction::Pin,
+                if pinned { "Unpin graph" } else { "Pin graph" }.into(),
+            ));
+        }
+        if !showing_notes && self.inspection_available() {
+            let label = if self.active_frequency_cursor().is_some() {
+                "Close inspection"
+            } else {
+                "Inspect"
+            };
+            actions.push((GraphAction::Inspect, label.into()));
+        }
+        if has_notes {
+            let label = if showing_notes {
+                "Show plot"
+            } else {
+                "Chart notes"
+            };
+            actions.push((GraphAction::ChartNotes, label.into()));
+        }
+        self.choice_picker(
+            "speaker-graph-actions",
+            None,
+            None,
+            actions,
+            cx,
+            move |app, action, _, cx| match action {
+                GraphAction::Compare => app.compare_current_speaker(cx),
+                GraphAction::Export => app.data_export_open = !app.data_export_open,
+                GraphAction::Gallery => app.open_gallery(cx),
+                GraphAction::Pin => {
+                    if let Some(pin) = &pin {
+                        app.change_graph_pins(
+                            |p| toggle_pin(&mut p.pinned_graphs, pin.clone()),
+                            cx,
+                        );
+                    }
+                }
+                GraphAction::Inspect => {
+                    if app.active_frequency_cursor().is_some() {
+                        app.active_inspection_mut().reset();
+                    } else {
+                        app.select_frequency(0.5);
+                    }
+                }
+                GraphAction::ChartNotes => {
+                    app.active_inspection_mut().set_notes_open(!showing_notes);
+                }
+            },
+        )
+        .placeholder("Actions")
+        .aria_label("Graph actions")
+        .width(120.)
+        .size(gpui_ui_kit::SelectSize::Sm)
+        .into_any_element()
+    }
+
     pub(super) fn plot_defaults(&self, family: PlotFamily) -> GraphDisplayOptions {
         self.local_state
             .values()
@@ -86,7 +201,8 @@ impl SpinoramaApp {
     }
 
     pub(super) fn graph_plot_family(measurement: &str) -> PlotFamily {
-        graph_for_measurement(measurement).map_or(PlotFamily::Frequency, PlotFamily::for_graph)
+        crate::types::graph_for_name(measurement)
+            .map_or(PlotFamily::Frequency, PlotFamily::for_graph)
     }
 
     pub(super) fn speaker_plot_family(&self) -> PlotFamily {
@@ -144,10 +260,16 @@ impl SpinoramaApp {
                 speaker_defaults_before,
                 self.plot_defaults(speaker_family),
             ));
-            self.compare.display.clear_matching(PlotOverrides::between(
+            let compare_changed = PlotOverrides::between(
                 compare_defaults_before,
                 self.comparison_defaults(self.compare.graph),
-            ));
+            );
+            self.compare.display.clear_matching(compare_changed);
+            for side in &mut self.compare.side_display {
+                side.clear_matching(compare_changed);
+            }
+            self.compare.invalidate_prepared();
+            self.contour_geometry_cache.borrow_mut().take();
             self.headphones.display.clear_matching(PlotOverrides::between(
                 headphone_defaults_before,
                 self.plot_defaults(PlotFamily::Headphone),
@@ -237,6 +359,9 @@ impl SpinoramaApp {
     }
 
     pub(super) fn show_speaker_graph(&mut self, index: usize, cx: &mut Context<Self>) {
+        if self.selected_graph_index != index || self.page != super::navigation::Page::Speaker {
+            self.record_history();
+        }
         if self.select_speaker_graph(index) {
             self.load_speaker_data(cx);
         }
@@ -358,10 +483,6 @@ impl SpinoramaApp {
 
     pub(super) fn render_speaker_graphs(&mut self, cx: &mut Context<Self>) -> Div {
         let current = self.speaker_graph_index();
-        let pin = current.map(|index| GraphPin::new(&GRAPH_CATALOG[index]));
-        let pinned = pin
-            .as_ref()
-            .is_some_and(|pin| self.local_state.values().pinned_graphs.contains(pin));
         let available = self.speaker_graph_choices();
         let quick_links: Vec<_> = self
             .local_state
@@ -385,120 +506,38 @@ impl SpinoramaApp {
                 .aria_selected(selected)
             })
             .collect();
-        let phone = super::use_phone_display(self.content_width);
-        let mut actions = Vec::new();
-        if self.has_curve_data() {
-            actions.push((GraphAction::Export, "Export".into()));
+        let show_export = self.has_curve_data() && self.data_export_open;
+        let show_picker = !self.has_full_plot_picker();
+        let show_fallback_actions = self.pictures_only();
+        let has_content = !quick_links.is_empty()
+            || show_export
+            || show_picker
+            || show_fallback_actions
+            || self.settings.notice.is_some();
+        if !has_content {
+            return div();
         }
-        if self.selected_published_plot().is_some() {
-            actions.push((GraphAction::Credit, "Measurement credit".into()));
-            actions.push((GraphAction::Gallery, "Graph gallery".into()));
-        }
-        if pin.is_some() {
-            actions.push((
-                GraphAction::Pin,
-                if pinned { "Unpin graph" } else { "Pin graph" }.into(),
-            ));
-        }
-        let mobile_pin = pin.clone();
         div()
             .flex()
             .flex_col()
             .gap_2()
-            .pb_3()
+            .pb_2()
             .when(!quick_links.is_empty(), |el| {
                 el.child(div().flex().flex_wrap().gap_2().children(quick_links))
             })
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap_2()
-                    .child(self.speaker_compare_button(cx))
-                    .when(phone && !actions.is_empty(), |el| {
-                        el.child(
-                            self.choice_picker(
-                                "speaker-graph-actions",
-                                None,
-                                None,
-                                actions,
-                                cx,
-                                move |app, action, _, cx| match action {
-                                    GraphAction::Export => {
-                                        app.data_export_open = !app.data_export_open
-                                    }
-                                    GraphAction::Credit => app.select_product_section(
-                                        false,
-                                        super::product_workspace::Section::Details,
-                                        cx,
-                                    ),
-                                    GraphAction::Gallery => app.open_gallery(cx),
-                                    GraphAction::Pin => {
-                                        if let Some(pin) = &mobile_pin {
-                                            app.change_graph_pins(
-                                                |p| toggle_pin(&mut p.pinned_graphs, pin.clone()),
-                                                cx,
-                                            );
-                                        }
-                                    }
-                                },
-                            )
-                            .placeholder("Actions")
-                            .aria_label("Graph actions")
-                            .width(104.)
-                            .size(gpui_ui_kit::SelectSize::Sm),
-                        )
-                    })
-                    .when(
-                        self.has_curve_data() && (!phone || self.data_export_open),
-                        |el| el.child(self.data_export_controls(cx)),
-                    )
-                    .when(!self.has_full_plot_picker(), |el| {
-                        el.child(self.render_graph_dropdown(cx))
-                    })
-                    .when(!phone && self.selected_published_plot().is_some(), |el| {
-                        el.child(Self::plot_control_action(
-                            "speaker-measurement-credit",
-                            Button::new("speaker-measurement-credit", "Measurement credit")
-                                .variant(ButtonVariant::Secondary),
-                            "Measurement credit and license",
-                            cx,
-                            |app, _, cx| {
-                                app.select_product_section(
-                                    false,
-                                    super::product_workspace::Section::Details,
-                                    cx,
-                                )
-                            },
-                        ))
-                        .child(Self::plot_control_action(
-                            "open-graph-gallery",
-                            Button::new("open-graph-gallery", "Graph gallery")
-                                .variant(ButtonVariant::Secondary),
-                            "Graph gallery",
-                            cx,
-                            |app, _, cx| app.open_gallery(cx),
-                        ))
-                    })
-                    .when_some(pin.filter(|_| !phone), |el, pin| {
-                        let label = if pinned { "Unpin graph" } else { "Pin graph" };
-                        el.child(Self::plot_control_action(
-                            "toggle-graph-pin",
-                            Button::new("toggle-graph-pin", label)
-                                .variant(ButtonVariant::Secondary),
-                            label,
-                            cx,
-                            move |app, _, cx| {
-                                app.change_graph_pins(
-                                    |preferences| {
-                                        toggle_pin(&mut preferences.pinned_graphs, pin.clone())
-                                    },
-                                    cx,
-                                );
-                            },
-                        ))
-                    }),
-            )
+            .when(show_export || show_picker || show_fallback_actions, |el| {
+                el.child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap_2()
+                        .when(show_fallback_actions, |el| {
+                            el.child(self.speaker_graph_actions_dropdown(false, false, cx))
+                        })
+                        .when(show_export, |el| el.child(self.data_export_controls(cx)))
+                        .when(show_picker, |el| el.child(self.render_graph_dropdown(cx))),
+                )
+            })
             .when_some(self.settings.notice.clone(), |el, notice| {
                 el.child(
                     div()

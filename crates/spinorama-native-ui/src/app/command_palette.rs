@@ -172,7 +172,10 @@ impl SpinoramaApp {
             self.open_headphone(name.to_owned(), cx);
         } else {
             match id {
-                "page:browse" => self.page = Page::Browse,
+                "page:browse" => {
+                    self.record_history();
+                    self.page = Page::Browse;
+                }
                 "page:compare" => self.open_explore(Page::Compare, cx),
                 "page:similar" => self.open_explore(Page::Similar, cx),
                 "page:ranking" => self.open_explore(Page::Ranking, cx),
@@ -186,10 +189,16 @@ impl SpinoramaApp {
                     let product = self.headphones.selected_name();
                     self.open_eq(EqKind::Headphone, product, cx);
                 }
-                "page:settings" => self.page = Page::Settings,
+                "page:settings" => {
+                    self.record_history();
+                    self.page = Page::Settings;
+                }
                 "page:saved" => self.open_saved_category(SavedCategory::Products),
                 "page:room-fit" => self.open_room_fit(cx),
-                "page:explore" => self.page = Page::Explore,
+                "page:explore" => {
+                    self.record_history();
+                    self.page = Page::Explore;
+                }
                 "action:import" => self.import_measurement(cx),
                 _ => {}
             }

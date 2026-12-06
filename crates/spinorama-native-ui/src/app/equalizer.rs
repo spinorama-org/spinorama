@@ -229,6 +229,7 @@ impl SpinoramaApp {
         product: Option<String>,
         cx: &mut Context<Self>,
     ) {
+        self.record_history();
         self.close_analysis_select();
         self.eq.kind = kind;
         self.eq.back = Some(self.page);

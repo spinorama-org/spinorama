@@ -198,8 +198,7 @@ impl SpinoramaApp {
         } else {
             "Vertical"
         };
-        let speaker = self.selected_speaker.as_deref().unwrap_or("Unknown");
-        let title = format!("{direction} SPL - {speaker}");
+        let title = self.speaker_graph_title(&format!("{direction} SPL"));
         let header = self.frequency_header(&panel, title, None, false, cx);
         if self.frequency_values_open() {
             return self.render_frequency_values(header, plot_curves.iter(), cx);

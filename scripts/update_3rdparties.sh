@@ -20,7 +20,7 @@ mkdir -p ${ASSETS} ${ASSETS_JS} ${ASSETS_CSS} ${ASSETS_JSON}
 cp node_modules/handlebars/dist/handlebars.min.js "${ASSETS_JS}/handlebars-${HANDLEBARS}.min.js"
 
 # BULMA: compile from SCSS to include both light and dark themes
-npx --no-install sass --load-path=node_modules src/website/bulma4spin.scss dist/css/bulma-${BULMA}.min.css --style=compressed --no-source-map
+./node_modules/.bin/sass --load-path=node_modules src/website/bulma4spin.scss dist/css/bulma-${BULMA}.min.css --style=compressed --no-source-map
 
 # FUSE.JS
 cp node_modules/fuse.js/dist/fuse.min.mjs ${ASSETS_JS}/fuse-${FUSE}.min.mjs

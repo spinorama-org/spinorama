@@ -63,21 +63,37 @@ impl SpinoramaApp {
         cx: &mut Context<Self>,
     ) -> Div {
         let theme = cx.theme();
-        let inspect = (!showing_notes)
-            .then(|| self.frequency_inspect_actions(cx))
-            .flatten();
-        let actions = if let Some(inspect) = inspect {
+        let actions = if self.page == Page::Speaker && !self.chart_only {
+            let has_notes = extra.is_some();
+            let active_inspect = (!showing_notes && self.active_frequency_cursor().is_some())
+                .then(|| self.frequency_inspect_actions(cx))
+                .flatten();
             Some(
                 div()
                     .flex()
                     .items_center()
                     .gap_1()
-                    .child(inspect)
-                    .children(extra)
+                    .children(active_inspect)
+                    .child(self.speaker_graph_actions_dropdown(has_notes, showing_notes, cx))
                     .into_any_element(),
             )
         } else {
-            extra
+            let inspect = (!showing_notes)
+                .then(|| self.frequency_inspect_actions(cx))
+                .flatten();
+            if let Some(inspect) = inspect {
+                Some(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .child(inspect)
+                        .children(extra)
+                        .into_any_element(),
+                )
+            } else {
+                extra
+            }
         };
         panel.header(title, actions, &theme)
     }

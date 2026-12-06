@@ -261,12 +261,7 @@ impl SpinoramaApp {
                 solved
             });
         }
-        let title = self.title_override.clone().unwrap_or_else(|| {
-            format!(
-                "CEA2034 - {}",
-                self.selected_speaker.as_deref().unwrap_or("Unknown")
-            )
-        });
+        let title = self.speaker_graph_title("CEA2034");
         let has_notes =
             !self.chart_only && frequency_interaction::has_chart_notes(&cea_annotations);
         let showing_notes = has_notes && self.chart_notes_open();

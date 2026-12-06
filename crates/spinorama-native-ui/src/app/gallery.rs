@@ -297,6 +297,7 @@ impl SpinoramaApp {
     }
 
     pub(super) fn open_full_plot(&mut self) {
+        self.record_history();
         if self.page == Page::GraphGallery {
             self.gallery_return = true;
         }

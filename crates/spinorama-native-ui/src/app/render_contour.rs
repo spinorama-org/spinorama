@@ -18,7 +18,7 @@ impl SpinoramaApp {
             );
         }
 
-        let speaker_name = self.selected_speaker.as_deref().unwrap_or("Unknown");
+        let _speaker_name = self.selected_speaker.as_deref().unwrap_or("Unknown");
         let directivity_mode = self.contour_mode_directivity;
 
         // Pre-render the contour plots (render mode and colormap
@@ -65,9 +65,9 @@ impl SpinoramaApp {
                     .text_size(px(ds.typography.large_size * s))
                     .font_weight(FontWeight::BOLD)
                     .text_color(theme.text_primary)
-                    .child(self.title_override.clone().unwrap_or_else(|| {
-                        format!("{} Contour Plots - {speaker_name}", self.contour_plane_label)
-                    })),
+                    .child(
+                        self.speaker_graph_title(&format!("{} Contour", self.contour_plane_label)),
+                    ),
             )
             // SPL Horizontal Contour (new format, -180 to +180)
             .when_some(spl_contour, |el, contour_div| el.child(contour_div))
