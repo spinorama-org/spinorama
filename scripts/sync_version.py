@@ -1,0 +1,90 @@
+#!/usr/bin/env python3
+"""Synchronize or verify native app versions from workspace Cargo.toml."""
+
+import argparse
+import json
+import pathlib
+import re
+import sys
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+CARGO_TOML = ROOT / "Cargo.toml"
+IOS_PROJECT = ROOT / "crates/spinorama-native-ui/ios/project.yml"
+ANDROID_GRADLE = ROOT / "crates/spinorama-native-ui/android/gradle/app/build.gradle.kts"
+WINDOWS_NSI = ROOT / "crates/spinorama-native-ui/windows/installer.nsi"
+APP_MANIFEST = ROOT / "conf/native-app-v1.json"
+
+
+def read_workspace_version() -> str:
+    text = CARGO_TOML.read_text(encoding="utf-8")
+    section = False
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("["):
+            section = stripped == "[workspace.package]"
+            continue
+        if section:
+            match = re.match(r'^version\s*=\s*"([^"]+)"$', stripped)
+            if match:
+                return match.group(1)
+    raise SystemExit("Could not find [workspace.package].version in Cargo.toml")
+
+
+def sync_regex(path: pathlib.Path, pattern: str, replacement: str, check: bool) -> bool:
+    original = path.read_text(encoding="utf-8")
+    updated, count = re.subn(pattern, replacement, original, count=1, flags=re.MULTILINE)
+    if count != 1:
+        raise SystemExit(f"Expected 1 version match in {path}, found {count}")
+    if updated == original:
+        return True
+    if check:
+        print(f"Version drift in {path.relative_to(ROOT)}", file=sys.stderr)
+        return False
+    path.write_text(updated, encoding="utf-8")
+    return True
+
+
+def sync_manifest(version: str, check: bool) -> bool:
+    data = json.loads(APP_MANIFEST.read_text(encoding="utf-8"))
+    expected = {
+        "schema": 1,
+        "latest_version": version,
+        "min_supported_version": data.get("min_supported_version", "0.2.0"),
+        "release_notes_url": f"https://github.com/spinorama-org/spinorama/releases/tag/v{version}",
+        "downloads": {
+            "macos": f"https://github.com/spinorama-org/spinorama/releases/download/v{version}/Spinorama-{version}-arm64.dmg",
+            "windows": f"https://github.com/spinorama-org/spinorama/releases/download/v{version}/Spinorama-Setup-{version}-x86_64.exe",
+            "linux_deb": f"https://github.com/spinorama-org/spinorama/releases/download/v{version}/spinorama_{version}_amd64.deb",
+            "android_apk": f"https://github.com/spinorama-org/spinorama/releases/download/v{version}/Spinorama-{version}-arm64-v8a.apk",
+        },
+    }
+    if data == expected:
+        return True
+    if check:
+        print(f"Version drift in {APP_MANIFEST.relative_to(ROOT)}", file=sys.stderr)
+        return False
+    APP_MANIFEST.write_text(json.dumps(expected, indent=2) + "\n", encoding="utf-8")
+    return True
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--check", action="store_true", help="Fail if any target drifts from Cargo.toml")
+    args = parser.parse_args()
+
+    version = read_workspace_version()
+    ok = True
+    ok &= sync_regex(IOS_PROJECT, r'(MARKETING_VERSION:\s*)"[^"]+"', rf'\1"{version}"', args.check)
+    ok &= sync_regex(ANDROID_GRADLE, r'(versionName\s*=\s*)"[^"]+"', rf'\1"{version}"', args.check)
+    ok &= sync_regex(WINDOWS_NSI, r'(!define\s+VERSION\s+)"[^"]+"', rf'\1"{version}"', args.check)
+    ok &= sync_manifest(version, args.check)
+
+    if not ok:
+        print(f"Run 'python3 scripts/sync_version.py' to align all targets to {version}.", file=sys.stderr)
+        return 1
+    print(f"All native targets match workspace version {version}.")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

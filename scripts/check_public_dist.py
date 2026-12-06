@@ -311,8 +311,35 @@ def speaker_graph_files_exist(catalogue, root):
     return True
 
 
+def valid_app_release_manifest(path):
+    try:
+        with path.open("rb") as stream:
+            raw = stream.read(4097)
+        if len(raw) > 4096:
+            return False
+        data = json.loads(raw)
+        if not isinstance(data, dict) or data.get("schema") != 1:
+            return False
+        for key in ("latest_version", "min_supported_version", "release_notes_url"):
+            if not isinstance(data.get(key), str) or not data[key]:
+                return False
+        if not data["release_notes_url"].startswith("https://"):
+            return False
+        downloads = data.get("downloads", {})
+        if not isinstance(downloads, dict):
+            return False
+        return all(
+            isinstance(k, str) and isinstance(v, str) and v.startswith("https://")
+            for k, v in downloads.items()
+        )
+    except (OSError, ValueError, RecursionError):
+        return False
+
+
 def valid_json(path, relative):
     name = relative.as_posix()
+    if name == "json/native-app-v1.json":
+        return valid_app_release_manifest(path)
     if name == f"json/{CATALOGUE_MANIFEST}":
         try:
             with path.open("rb") as stream:

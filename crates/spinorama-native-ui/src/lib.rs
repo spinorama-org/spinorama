@@ -13,6 +13,8 @@ use gpui_miniapp::{MiniApp, MiniAppConfig};
 mod analytics;
 pub mod api;
 mod app;
+#[allow(dead_code)]
+mod app_update;
 #[cfg(all(target_os = "macos", feature = "capture-bench"))]
 mod capture_bench;
 mod catalog;

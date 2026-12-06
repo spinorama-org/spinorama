@@ -2,6 +2,9 @@ Unicode true
 
 !include "x64.nsh"
 
+!ifndef VERSION
+  !define VERSION "0.2.1"
+!endif
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\Spinorama"
 !define PROTOCOL_KEY "Software\Classes\spinorama"
 !define OPEN_COMMAND '"$INSTDIR\spinorama.exe" --open "%1"'
@@ -33,6 +36,8 @@ Section "Spinorama"
 
     CreateShortCut "$SMPROGRAMS\Spinorama.lnk" "$INSTDIR\spinorama.exe" "" "$INSTDIR\Spinorama.ico"
     WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayName" "Spinorama"
+    WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayVersion" "${VERSION}"
+    WriteRegStr HKCU "${UNINSTALL_KEY}" "Publisher" "Spinorama"
     WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayIcon" "$INSTDIR\Spinorama.ico"
     WriteRegStr HKCU "${UNINSTALL_KEY}" "InstallLocation" "$INSTDIR"
     WriteRegStr HKCU "${UNINSTALL_KEY}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
