@@ -3,7 +3,7 @@
 
 use super::navigation::Page;
 use super::spinorama_app::SpinoramaApp;
-use crate::data_export::{CurveSeries, file_stem, to_csv, to_json};
+use crate::data_export::{CurveSeries, file_stem};
 use crate::types::{GraphDef, GraphDisplayOptions, GraphRenderer, PlotData, PlotSection};
 use gpui::{Context, Div, Role, Window, div, prelude::*};
 use gpui_ui_kit::{Button, ButtonVariant, theme::ThemeExt};
@@ -121,43 +121,53 @@ impl SpinoramaApp {
                 .aria_expanded(open),
             )
             .when(open, |el| {
-                let image_available = !self.displays_restricted_measurement()
-                    && self.chart_image_source().is_some();
-                el.children(
-                    [
-                        (
-                            "export-data-csv",
-                            "CSV",
-                            "Export numerical samples as CSV",
-                            Some(DataFormat::Csv),
-                        ),
-                        (
-                            "export-data-json",
-                            "JSON",
-                            "Export numerical samples as JSON",
-                            Some(DataFormat::Json),
-                        ),
-                        (
-                            "export-data-pdf",
-                            "PDF report",
-                            "Export a measurement report as PDF",
-                            None,
-                        ),
-                    ]
-                    .map(|(id, title, label, format)| {
-                        Self::plot_control_action(
-                            id,
-                            Button::new(format!("{id}-button"), title)
-                                .variant(ButtonVariant::Secondary),
-                            label,
-                            cx,
-                            move |app, window, cx| match format {
-                                Some(format) => app.export_current_data(format, window, cx),
-                                None => app.export_pdf_report(window, cx),
-                            },
-                        )
-                    }),
-                )
+                let restricted = self.displays_restricted_measurement();
+                let image_available = !restricted && self.chart_image_source().is_some();
+                el.when(restricted, |el| {
+                    el.child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.text_secondary)
+                            .child("Export is disabled for licence-restricted measurements."),
+                    )
+                })
+                .when(!restricted, |el| {
+                    el.children(
+                        [
+                            (
+                                "export-data-csv",
+                                "CSV",
+                                "Export numerical samples as CSV",
+                                Some(DataFormat::Csv),
+                            ),
+                            (
+                                "export-data-json",
+                                "JSON",
+                                "Export numerical samples as JSON",
+                                Some(DataFormat::Json),
+                            ),
+                            (
+                                "export-data-pdf",
+                                "PDF report",
+                                "Export a measurement report as PDF",
+                                None,
+                            ),
+                        ]
+                        .map(|(id, title, label, format)| {
+                            Self::plot_control_action(
+                                id,
+                                Button::new(format!("{id}-button"), title)
+                                    .variant(ButtonVariant::Secondary),
+                                label,
+                                cx,
+                                move |app, window, cx| match format {
+                                    Some(format) => app.export_current_data(format, window, cx),
+                                    None => app.export_pdf_report(window, cx),
+                                },
+                            )
+                        }),
+                    )
+                })
                 .when(image_available, |el| el.child(Self::plot_control_action(
                     "export-chart-image",
                     Button::new("export-chart-image", "Chart SVG").variant(ButtonVariant::Secondary),
@@ -323,14 +333,22 @@ impl SpinoramaApp {
     }
 
     pub(super) fn export_pdf_report(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.displays_restricted_measurement() {
+            return;
+        }
         let Some((title, series)) = self.current_curve_series() else {
             return;
         };
+        let (source, license) = self.current_attribution();
         let points: usize = series.iter().map(|curve| curve.x.len()).sum();
-        let facts = vec![
+        let mut facts = vec![
             ("Curves".to_owned(), series.len().to_string()),
             ("Samples".to_owned(), points.to_string()),
         ];
+        if let Some(src) = source {
+            facts.push(("Measured by".to_owned(), src));
+        }
+        facts.push(("License".to_owned(), license));
         let contents = crate::pdf_report::measurement_report(&title, &facts, &series);
         let filename = format!("{}.pdf", file_stem(&title));
         let task = crate::eq_export::export_bytes(cx, filename, contents, "PDF report saved.");
@@ -356,12 +374,26 @@ impl SpinoramaApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.displays_restricted_measurement() {
+            return;
+        }
         let Some((title, series)) = self.current_curve_series() else {
             return;
         };
+        let (source, license) = self.current_attribution();
+        let attribution = crate::data_export::ExportAttribution {
+            source: source.as_deref(),
+            license: &license,
+        };
         let (extension, contents) = match format {
-            DataFormat::Csv => ("csv", to_csv(&series)),
-            DataFormat::Json => ("json", to_json(&title, &series)),
+            DataFormat::Csv => (
+                "csv",
+                crate::data_export::to_csv_with_attribution(&title, &series, &attribution),
+            ),
+            DataFormat::Json => (
+                "json",
+                crate::data_export::to_json_with_attribution(&title, &series, &attribution),
+            ),
         };
         let filename = format!("{}.{}", file_stem(&title), extension);
         let task = crate::eq_export::export_text(cx, filename, contents, "Data file saved.");
@@ -623,6 +655,11 @@ fn chart_svg(
             svg_text(label)
         );
     }
+    let _ = write!(
+        svg,
+        "<text fill=\"{ink}\" fill-opacity=\"0.7\" font-family=\"sans-serif\" font-size=\"10\" x=\"12\" y=\"{}\">Data: spinorama.org · CC BY-NC-SA 4.0 unless otherwise stated</text>",
+        height - 4.0
+    );
     svg.push_str("</svg>");
     svg.into_bytes()
 }

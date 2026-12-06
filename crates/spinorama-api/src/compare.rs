@@ -2500,14 +2500,25 @@ fn source_label(origin: &str, version: &str) -> String {
         ("erinsaudiocorner", "Erin's Audio Corner"),
         ("princeton", "Princeton 3D3A"),
         ("3d3a", "Princeton 3D3A"),
+        ("miscsr", "Sound & Recording"),
+        ("miscpp", "Production Partner"),
+        ("miscarchimago", "Archimago"),
+        ("miscnapilopez", "Napilopez"),
+        ("miscspeakerdata2034", "SpeakerData2034"),
+        ("mischificompass", "HiFiCompass"),
+        ("miscsoundstage", "SoundStage!"),
+        ("miscaudioholics", "Audioholics"),
+        ("miscstereophile", "Stereophile"),
     ];
     let key = |text: &str| {
-        text.to_lowercase()
+        let stripped = text.strip_suffix("_eq").unwrap_or(text);
+        stripped
+            .to_lowercase()
             .chars()
             .filter(|c| c.is_alphanumeric())
             .collect::<String>()
     };
-    for candidate in [origin, version] {
+    for candidate in [version, origin] {
         if let Some((_, label)) = labels.iter().find(|(k, _)| *k == key(candidate)) {
             return (*label).to_owned();
         }

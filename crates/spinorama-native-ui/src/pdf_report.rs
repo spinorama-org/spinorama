@@ -193,7 +193,7 @@ pub(crate) fn measurement_report(
         8.0,
         MARGIN,
         (legend_y - 14.0).max(MARGIN),
-        "Generated on-device by the Spinorama native app. Data: spinorama.org",
+        "Generated on-device by the Spinorama native app. Data: spinorama.org (CC BY-NC-SA 4.0 unless otherwise stated)",
     );
     assemble(&content)
 }

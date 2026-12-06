@@ -357,6 +357,21 @@ impl Headphones {
 
     /// Whether the selected measurement is licence-restricted
     /// (`public_api = false`).
+    pub(super) fn active_attribution(&self) -> Option<(String, Option<String>)> {
+        let catalog = self.catalog.as_ref()?;
+        let hp = catalog.0.get(&self.selection.name)?;
+        let version = if self.selection.version.is_empty() {
+            hp.default_measurement.as_str()
+        } else {
+            self.selection.version.as_str()
+        };
+        let m = hp.measurements.get(version)?;
+        Some((
+            crate::catalog::origin_label(&m.origin, version, false).to_owned(),
+            m.license.clone(),
+        ))
+    }
+
     pub(super) fn displayed_is_restricted(&self) -> bool {
         self.catalog.as_ref().is_some_and(|catalog| {
             catalog.measurement_is_restricted(&self.selection.name, &self.selection.version)
@@ -2025,14 +2040,12 @@ impl SpinoramaApp {
                 )
             },
         );
-        let mut measurement_labels = vec![headphone.target().to_owned()];
+        let mut measurement_labels = vec![
+            crate::catalog::origin_label(&measurement.origin, &graph.version, false).to_owned(),
+            headphone.target().to_owned(),
+        ];
         if is_default {
             measurement_labels.push("Default measurement".into());
-        } else {
-            measurement_labels.insert(
-                0,
-                crate::catalog::origin_label(&measurement.origin, &graph.version, false).to_owned(),
-            );
         }
         if measurement.has_public_graphs() == Some(false) {
             measurement_labels.push("No public plots".into());

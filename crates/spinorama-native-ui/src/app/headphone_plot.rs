@@ -218,5 +218,6 @@ impl SpinoramaApp {
             div().child(chart),
             legend,
         ))
+        .when(!self.chart_only, |el| el.child(self.plot_attribution_footer(cx)))
     }
 }

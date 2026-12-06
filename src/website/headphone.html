@@ -11,6 +11,8 @@
 
     <% measurement_links = context.get('measurement_links', {}) %>
     <% _meas = (meta[headphone].get('measurements', {}) or {}).get(g_key, {}) %>
+    <% _source = util.measurement_source(_meas, g_key, origin) %>
+    <% _source_license = context.get('measurement_license') %>
     <% _public_api_attr = '' if _meas.get('public_api', True) is not False else 'data-public-api="false"' %>
     % if len(measurement_links) > 1:
     <nav class="buttons px-3 pt-3 mb-0" aria-label="Measurements">
@@ -23,6 +25,23 @@
     </nav>
     % endif
     <%include file="headphone_tabs_header.html"/>
+    <div class="notification is-light mx-3 my-2 py-2 measurement-source-banner" aria-label="Measurement source and license">
+      <span class="measurement-source-credit">
+        <strong>Measurement source:</strong>
+        % if _source['url']:
+        <a class="measurement-source-link" href="${_source['url'] | h}">${_source['name'] | h}</a>
+        % else:
+        <span class="measurement-source-link">${_source['name'] | h}</span>
+        % endif
+      </span>
+      <span aria-hidden="true"> · </span>
+      <strong>License:</strong>
+      % if _source_license:
+        <a href="${_source_license['url'] | h}" rel="license">${_source_license['label'] | h}</a>
+      % else:
+        <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/" rel="license">CC BY-NC-SA 4.0</a>
+      % endif
+    </div>
     <div id="graph-options" hidden></div>
     <script type="module" src="/js/graph_options-${versions['CACHE']}${min}.js"></script>
 

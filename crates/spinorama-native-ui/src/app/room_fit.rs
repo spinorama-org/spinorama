@@ -79,6 +79,10 @@ impl SpinoramaApp {
         self.room_fit_ui.back
     }
 
+    pub(super) fn room_fit_selected_measurement(&self) -> Option<&MeasurementRef> {
+        self.room_fit_ui.speaker.as_ref()
+    }
+
     pub(super) fn open_room_fit(&mut self, cx: &mut Context<Self>) {
         self.room_fit_ui.back = self.page;
         if matches!(

@@ -1280,6 +1280,7 @@ impl SpinoramaApp {
                 .children(colorbar)
                 .child(reading)
                 .child(actions)
+                .when(!self.chart_only, |el| el.child(self.plot_attribution_footer(cx)))
         }
     }
 }

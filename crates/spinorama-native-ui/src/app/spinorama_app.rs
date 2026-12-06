@@ -2953,6 +2953,12 @@ impl SpinoramaApp {
         if self.page == Page::Compare && self.compare.displays_restricted(catalog) {
             return true;
         }
+        if self.page == Page::RoomFit
+            && let Some(measurement) = self.room_fit_selected_measurement()
+            && catalog.measurement_is_restricted(&measurement.speaker, &measurement.version)
+        {
+            return true;
+        }
         if let Some(measurement) = &self.published_measurement
             && catalog.measurement_is_restricted(&measurement.speaker, &measurement.version)
         {

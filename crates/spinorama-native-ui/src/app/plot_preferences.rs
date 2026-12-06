@@ -103,6 +103,56 @@ impl SpinoramaApp {
         parts.join(" - ")
     }
 
+    /// Active measurement `(source, license)` for plot footers and data exports.
+    pub(super) fn current_attribution(&self) -> (Option<String>, String) {
+        const DEFAULT_LICENSE: &str = "CC BY-NC-SA 4.0";
+        if self.page == Page::HeadphoneDetail {
+            return match self.headphones.active_attribution() {
+                Some((origin, license)) => {
+                    let license = license
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("unknown"))
+                        .unwrap_or(DEFAULT_LICENSE)
+                        .to_owned();
+                    (Some(origin), license)
+                }
+                None => (None, DEFAULT_LICENSE.to_owned()),
+            };
+        }
+        if let Some(catalog) = self.browse_catalog()
+            && let Some(selected) = self.current_catalog_measurement(catalog)
+        {
+            let origin = crate::catalog::origin_label(&selected.origin, &selected.version, false);
+            let license = catalog
+                .measurement_summary(&selected.speaker, Some(&selected.version))
+                .and_then(|d| d.license())
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("unknown"))
+                .unwrap_or(DEFAULT_LICENSE);
+            return (Some(origin.to_owned()), license.to_owned());
+        }
+        (None, DEFAULT_LICENSE.to_owned())
+    }
+
+    /// Compact attribution footer rendered below interactive plots.
+    pub(super) fn plot_attribution_footer(&self, cx: &gpui::App) -> Div {
+        let (source, license) = self.current_attribution();
+        let text = match source {
+            Some(origin) if !origin.is_empty() => {
+                format!("Data: spinorama.org · {origin} · {license}")
+            }
+            _ => format!("Data: spinorama.org · {license}"),
+        };
+        div()
+            .w_full()
+            .px_2()
+            .py(gpui::px(2.0))
+            .text_xs()
+            .text_color(cx.theme().text_muted)
+            .child(text)
+    }
+
     /// Unified graph actions dropdown (Compare, Export, Gallery, Pin, Inspect, Chart notes)
     /// placed on the right side of the graph title row.
     pub(super) fn speaker_graph_actions_dropdown(

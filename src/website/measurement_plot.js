@@ -196,9 +196,10 @@ export async function renderMeasurementPlot(element, graphs, options) {
                 .filter(trace => visible(trace) && !isZone(trace) && (trace.showlegend !== false || isTrend(trace)))
                 .map(trace => {
                     const color = (dark ? ['#8bd0ff', '#ffba85'] : ['#174f81', '#9e401b'])[index];
+                    const originLabel = graphs[index].origin ? ` (${graphs[index].origin.replace(/^Vendors-/, '')})` : '';
                     return {
                         ...trace,
-                        name: `${graphs[index].speaker} · ${trace.name || graphs[index].measurement}`,
+                        name: `${graphs[index].speaker}${originLabel} · ${trace.name || graphs[index].measurement}`,
                         legendgroup: String(index),
                         line: { ...trace.line, color, dash: index === 0 ? (trace.line?.dash || 'solid') : 'dot' },
                         marker: { ...trace.marker, color },
@@ -213,6 +214,26 @@ export async function renderMeasurementPlot(element, graphs, options) {
         plot.style.width = '100%';
         plot.style.height = 'clamp(300px, 65vw, 680px)';
         element.append(plot);
+        const attributionSources = entries
+            .map((entry, idx) => entry.metadata?.attribution || entry.metadata?.origin || graphs[idx]?.origin || '')
+            .filter(Boolean);
+        const attributionLabel = attributionSources.length
+            ? `spinorama.org · ${[...new Set(attributionSources)].join(' vs ')} · CC BY-NC-SA 4.0`
+            : 'spinorama.org · CC BY-NC-SA 4.0';
+        layout.annotations = [
+            ...(Array.isArray(layout.annotations) ? layout.annotations : []),
+            {
+                text: attributionLabel,
+                xref: 'paper',
+                yref: 'paper',
+                x: 1,
+                y: -0.14,
+                xanchor: 'right',
+                yanchor: 'top',
+                showarrow: false,
+                font: { size: 10, color: dark ? '#9ca3af' : '#6b7280' },
+            },
+        ];
         await plotly.newPlot(plot, traces, layout, {
             responsive: true,
             displaylogo: false,

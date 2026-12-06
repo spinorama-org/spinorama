@@ -45,6 +45,12 @@ fn csv_header(name: &str) -> String {
         .collect()
 }
 
+/// Provenance metadata embedded in exported data files.
+pub(crate) struct ExportAttribution<'a> {
+    pub(crate) source: Option<&'a str>,
+    pub(crate) license: &'a str,
+}
+
 /// CSV with a shared log frequency grid and one column per curve;
 /// cells outside a curve's range stay empty.
 pub(crate) fn to_csv(series: &[CurveSeries]) -> String {
@@ -68,8 +74,40 @@ pub(crate) fn to_csv(series: &[CurveSeries]) -> String {
     out
 }
 
+/// CSV prefixed with `#` attribution and license metadata comments.
+pub(crate) fn to_csv_with_attribution(
+    title: &str,
+    series: &[CurveSeries],
+    attribution: &ExportAttribution<'_>,
+) -> String {
+    let mut out = format!("# Title: {title}\n# Source: https://www.spinorama.org\n");
+    if let Some(source) = attribution.source.filter(|s| !s.trim().is_empty()) {
+        out.push_str(&format!("# Measured by: {}\n", source.trim()));
+    }
+    out.push_str(&format!("# License: {}\n", attribution.license));
+    out.push_str(&to_csv(series));
+    out
+}
+
 /// JSON with the raw samples, suitable for re-plotting elsewhere.
+#[cfg(test)]
 pub(crate) fn to_json(title: &str, series: &[CurveSeries]) -> String {
+    to_json_with_attribution(
+        title,
+        series,
+        &ExportAttribution {
+            source: None,
+            license: "CC BY-NC-SA 4.0 (https://creativecommons.org/licenses/by-nc-sa/4.0/)",
+        },
+    )
+}
+
+/// JSON with explicit provenance and license metadata.
+pub(crate) fn to_json_with_attribution(
+    title: &str,
+    series: &[CurveSeries],
+    attribution: &ExportAttribution<'_>,
+) -> String {
     let curves: Vec<_> = series
         .iter()
         .map(|curve| {
@@ -82,6 +120,11 @@ pub(crate) fn to_json(title: &str, series: &[CurveSeries]) -> String {
         .collect();
     serde_json::to_string_pretty(&serde_json::json!({
         "title": title,
+        "attribution": {
+            "provider": "spinorama.org",
+            "measured_by": attribution.source,
+            "license": attribution.license,
+        },
         "curves": curves,
     }))
     .expect("static JSON shape serializes")
