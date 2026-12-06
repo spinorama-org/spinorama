@@ -102,9 +102,10 @@ export function newPlot(divname, data, layout) {
         role: 'img',
         style: 'max-width:100%;height:auto;font-family:inherit;',
     });
-    const gridColor = '#e5e5e5';
-    const axisColor = '#999';
-    const textColor = '#4a4a4a';
+    const dark = document.documentElement.dataset.theme === 'dark';
+    const gridColor = dark ? '#343a46' : '#e5e5e5';
+    const axisColor = dark ? '#7c8599' : '#999';
+    const textColor = dark ? '#e3e1e9' : '#4a4a4a';
     const fontSize = 11;
 
     const title = layout.title?.text || '';
@@ -395,18 +396,37 @@ export function newPlot(divname, data, layout) {
     }
 
     if (!isDistribution && drawLegend.length > 0) {
+        const maxEntries = 24;
+        const visibleEntries = drawLegend.slice(0, maxEntries);
         let lx = margin.l;
-        let ly = height - 18;
-        for (const entry of drawLegend) {
+        let ly = margin.t + plotH + 54;
+        for (const entry of visibleEntries) {
             const w = 18 + entry.name.length * 6.5 + 16;
-            if (lx + w > width - margin.r) {
+            if (lx + w > width - margin.r && lx > margin.l) {
                 lx = margin.l;
-                ly -= 16;
+                ly += 16;
             }
             svg.appendChild(svgEl('rect', { x: lx, y: ly - 9, width: 12, height: 12, fill: entry.color, 'fill-opacity': 0.8 }));
             svg.appendChild(svgEl('text', { x: lx + 16, y: ly + 2, 'font-size': fontSize, fill: textColor }, entry.name));
             lx += w;
         }
+        const totalHeight = Math.max(height, ly + 26);
+        svg.setAttribute('viewBox', `0 0 ${width} ${totalHeight}`);
+        svg.appendChild(
+            svgEl(
+                'text',
+                { x: width - margin.r, y: totalHeight - 6, 'text-anchor': 'end', 'font-size': 9, fill: axisColor },
+                'Data: spinorama.org · CC BY-NC-SA 4.0'
+            )
+        );
+    } else {
+        svg.appendChild(
+            svgEl(
+                'text',
+                { x: width - margin.r, y: height - 6, 'text-anchor': 'end', 'font-size': 9, fill: axisColor },
+                'Data: spinorama.org · CC BY-NC-SA 4.0'
+            )
+        );
     }
 
     target.appendChild(svg);
@@ -534,7 +554,12 @@ getMetadata()
             };
         }
 
-        function plotValueChart(prices, scores, names, divname) {
+        function plotValueChart(prices, scores, names, divname, options = {}) {
+            const {
+                metricLabel = 'Preference Score',
+                priceScale = 'log',
+                showTrend = false,
+            } = options;
             const points = prices.map((x, i) => ({ x, y: scores[i], name: names[i] }));
             const pareto = computeParetoFrontier(points.filter((p) => p.x > 0 && p.y > 0), true);
             const paretoSet = new Set(pareto.flat());
@@ -585,15 +610,36 @@ getMetadata()
             };
 
             const data = [nonPareto, paretoTrace, paretoLine];
+            if (showTrend && prices.length >= 2) {
+                const regression = computeLinearRegression(prices, scores, {
+                    logX: priceScale === 'log',
+                    logY: false,
+                });
+                if (regression) {
+                    data.push({
+                        x: regression.x,
+                        y: regression.y,
+                        mode: 'lines',
+                        type: 'scatter',
+                        name: 'Trend Line',
+                        line: {
+                            color: document.documentElement.dataset.theme === 'dark' ? '#cbd5e1' : 'black',
+                            width: 2,
+                            dash: 'dot',
+                        },
+                        hoverinfo: 'skip',
+                    });
+                }
+            }
             const layout = {
                 autosize: true,
-                title: { text: 'Value Chart: Price vs Preference Score' },
+                title: { text: `Value Chart: Price vs ${metricLabel}` },
                 xaxis: {
                     title: 'Price (USD, each)',
-                    type: 'log',
+                    type: priceScale,
                 },
                 yaxis: {
-                    title: 'Preference Score',
+                    title: metricLabel,
                     range: [0, 10],
                 },
                 legend: {
@@ -665,6 +711,18 @@ getMetadata()
 
         function stats() {
             const filter = getFilterFromURL();
+            const paretoMetricEl = document.getElementById('paretoMetric');
+            const paretoScaleEl = document.getElementById('paretoScale');
+            const paretoPriceMaxEl = document.getElementById('paretoPriceMax');
+            const paretoScoreMinEl = document.getElementById('paretoScoreMin');
+            const paretoTrendEl = document.getElementById('paretoTrend');
+            const paretoMetric = paretoMetricEl?.value || 'score';
+            const paretoMetricLabel = paretoMetricEl?.selectedOptions?.[0]?.text || 'Preference Score';
+            const paretoScale = paretoScaleEl?.value || 'log';
+            const uiPriceMax = paretoPriceMaxEl && paretoPriceMaxEl.value !== '' ? parseFloat(paretoPriceMaxEl.value) : NaN;
+            const uiScoreMin = paretoScoreMinEl && paretoScoreMinEl.value !== '' ? parseFloat(paretoScoreMinEl.value) : NaN;
+            const effectivePriceMax = Number.isFinite(uiPriceMax) ? Math.min(filter.priceMax, uiPriceMax) : filter.priceMax;
+            const effectiveScoreMin = Number.isFinite(uiScoreMin) ? Math.max(filter.scoreMin, uiScoreMin) : filter.scoreMin;
             const scores = [];
             const scoresEQ = [];
             const scoresWsub = [];
@@ -673,6 +731,7 @@ getMetadata()
             const nbdON = [];
             const nbdPIR = [];
             const smPIR = [];
+            const componentNames = [];
             const names = [];
             const prices = [];
             const scoresForPrice = [];
@@ -680,6 +739,7 @@ getMetadata()
                 if (!matchesFilter(value, filter)) {
                     return;
                 }
+                const fullName = value.brand + ' ' + value.model;
                 if (
                     value.measurements &&
                     value.measurements[value.default_measurement] &&
@@ -694,31 +754,22 @@ getMetadata()
                     nbdON.push(value.measurements[value.default_measurement].pref_rating.nbd_on_axis);
                     nbdPIR.push(value.measurements[value.default_measurement].pref_rating.nbd_pred_in_room);
                     smPIR.push(value.measurements[value.default_measurement].pref_rating.sm_pred_in_room);
-                    // price (each speaker, not pair)
-                    let price = 0;
-                    let hasPrice = false;
-                    if (value.price && value.price !== '') {
-                        const parsedPrice = parseFloat(value.price);
-                        if (!isNaN(parsedPrice) && parsedPrice > 0) {
-                            price = parsedPrice;
-                            if (!value.amount || value.amount === 'pair') {
-                                price /= 2.0;
-                            }
-                            hasPrice = true;
-                        }
-                    }
-                    const score = value.measurements[value.default_measurement].pref_rating.pref_score;
-                    if (
-                        hasPrice &&
-                        price >= filter.priceMin &&
-                        price <= filter.priceMax &&
-                        score >= filter.scoreMin &&
-                        score <= filter.scoreMax
-                    ) {
-                        prices.push(price);
-                        names.push(value.brand + ' ' + value.model);
-                        scoresForPrice.push(score);
-                    }
+                    componentNames.push(fullName);
+                }
+                const priceVal = getFieldValue(value, 'price');
+                const paretoScore = getFieldValue(value, paretoMetric);
+                if (
+                    priceVal !== null &&
+                    priceVal > 0 &&
+                    paretoScore !== null &&
+                    priceVal >= filter.priceMin &&
+                    priceVal <= effectivePriceMax &&
+                    paretoScore >= effectiveScoreMin &&
+                    paretoScore <= filter.scoreMax
+                ) {
+                    prices.push(priceVal);
+                    names.push(fullName);
+                    scoresForPrice.push(paretoScore);
                 }
                 if (
                     value.measurements &&
@@ -734,14 +785,18 @@ getMetadata()
             // console.log('found ' + scores.length + ' scores')
             plotScoreDistribution(scores, scoresEQ);
             plotScoreDistributionWsub(scoresWsub, scoresWsubEQ);
-            plotValueChart(prices, scoresForPrice, names, 'visValueChart');
-            plotParameters('LFX (Hz)', 'Low Frequency eXtension (LFX) v.s. Score', lfx, scores, names, 'visDistributionLfxHz');
+            plotValueChart(prices, scoresForPrice, names, 'visValueChart', {
+                metricLabel: paretoMetricLabel,
+                priceScale: paretoScale,
+                showTrend: Boolean(paretoTrendEl?.checked),
+            });
+            plotParameters('LFX (Hz)', 'Low Frequency eXtension (LFX) v.s. Score', lfx, scores, componentNames, 'visDistributionLfxHz');
             plotParameters(
                 'NBD ON',
                 'Narrow Bandwidth On Axis (NBD ON) v.s. Score',
                 nbdON,
                 scores,
-                names,
+                componentNames,
                 'visDistributionNbdOn'
             );
             plotParameters(
@@ -749,7 +804,7 @@ getMetadata()
                 'Narrow Bandwidth Predicted In Room (NBD PIR) v.s. Score',
                 nbdPIR,
                 scores,
-                names,
+                componentNames,
                 'visDistributionNbdPir'
             );
             plotParameters(
@@ -757,7 +812,7 @@ getMetadata()
                 'Smoothness Predicted In Room (SM PIR) v.s. Score',
                 smPIR,
                 scores,
-                names,
+                componentNames,
                 'visDistributionSmPir'
             );
         }
@@ -785,6 +840,8 @@ getMetadata()
                     return msr?.pref_rating?.pref_score_wsub ?? null;
                 case 'scoreEQ':
                     return msr?.pref_rating_eq?.pref_score ?? null;
+                case 'scoreEQWsub':
+                    return msr?.pref_rating_eq?.pref_score_wsub ?? null;
                 case 'lfx':
                     return msr?.pref_rating?.lfx_hz ?? null;
                 case 'sensitivity':
@@ -1107,6 +1164,9 @@ getMetadata()
         }
 
         populateFilterOptions();
+        for (const id of ['paretoMetric', 'paretoScale', 'paretoPriceMax', 'paretoScoreMin', 'paretoTrend']) {
+            document.getElementById(id)?.addEventListener('change', stats);
+        }
         document.getElementById('chartType')?.addEventListener('change', updateHistogramOptions);
         document.getElementById('renderCustomChart')?.addEventListener('click', renderAndShareCustomChart);
         document.getElementById('resetCustomChart')?.addEventListener('click', resetCustomChart);

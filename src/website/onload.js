@@ -148,13 +148,10 @@ window.onload = () => {
     const navtabs = document.querySelector('#navtab');
     if (navtabs) {
         const tabs = document.querySelectorAll('.tab-pane');
+        const activeTab = document.querySelector('.tab-pane.is-active');
+        const defaultId = activeTab ? activeTab.id : 'pane-2';
         tabs.forEach((tab) => {
-            // console.info(tab.id);
-            if (tab.id === 'pane-2') {
-                tab.style.display = 'block';
-            } else {
-                tab.style.display = 'none';
-            }
+            tab.style.display = tab.id === defaultId ? 'block' : 'none';
         });
     }
 

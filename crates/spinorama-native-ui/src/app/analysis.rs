@@ -644,6 +644,7 @@ impl Analysis {
         self.cancel_statistics_draft();
         self.query.view = View::Value;
         self.close_statistics_view();
+        self.show_filters = true;
         self.changed();
     }
 
