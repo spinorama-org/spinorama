@@ -1,12 +1,12 @@
 {
   "schema": 1,
-  "latest_version": "0.2.1",
+  "latest_version": "0.2.2",
   "min_supported_version": "0.2.0",
-  "release_notes_url": "https://github.com/spinorama-org/spinorama/releases/tag/v0.2.1",
+  "release_notes_url": "https://github.com/spinorama-org/spinorama/releases/tag/v0.2.2",
   "downloads": {
-    "macos": "https://github.com/spinorama-org/spinorama/releases/download/v0.2.1/Spinorama-0.2.1-arm64.dmg",
-    "windows": "https://github.com/spinorama-org/spinorama/releases/download/v0.2.1/Spinorama-Setup-0.2.1-x86_64.exe",
-    "linux_deb": "https://github.com/spinorama-org/spinorama/releases/download/v0.2.1/spinorama_0.2.1_amd64.deb",
-    "android_apk": "https://github.com/spinorama-org/spinorama/releases/download/v0.2.1/Spinorama-0.2.1-arm64-v8a.apk"
+    "macos": "https://github.com/spinorama-org/spinorama/releases/download/v0.2.2/Spinorama-0.2.2-arm64.dmg",
+    "windows": "https://github.com/spinorama-org/spinorama/releases/download/v0.2.2/Spinorama-Setup-0.2.2-x86_64.exe",
+    "linux_deb": "https://github.com/spinorama-org/spinorama/releases/download/v0.2.2/spinorama_0.2.2_amd64.deb",
+    "android_apk": "https://github.com/spinorama-org/spinorama/releases/download/v0.2.2/Spinorama-0.2.2-arm64-v8a.apk"
   }
 }
