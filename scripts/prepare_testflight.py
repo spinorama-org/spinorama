@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 from dataclasses import dataclass
+import hashlib
 import os
 from pathlib import Path
 import plistlib
@@ -31,6 +32,10 @@ class AppStoreProfile:
     uuid: str
     team: str
     identifier: str
+    # SHA-1 fingerprint of the distribution certificate embedded in the
+    # profile. Signing by name is ambiguous when the Keychain holds two
+    # "Apple Distribution" identities for the same team.
+    certificate: str
 
 
 def distribution_profile(path: Path) -> AppStoreProfile:
@@ -47,7 +52,9 @@ def distribution_profile(path: Path) -> AppStoreProfile:
         msg = "TestFlight requires an iOS App Store Connect distribution profile."
         raise ValueError(msg)
     (team,) = profile["TeamIdentifier"]
-    return AppStoreProfile(str(uuid.UUID(profile["UUID"])), team, identifier)
+    (certificate_bytes,) = profile["DeveloperCertificates"]
+    certificate = hashlib.sha1(certificate_bytes).hexdigest().upper()  # noqa: S324 - Apple identity fingerprint, not a security hash.
+    return AppStoreProfile(str(uuid.UUID(profile["UUID"])), team, identifier, certificate)
 
 
 def install_profile(path: Path, profile_id: str) -> None:
@@ -92,7 +99,7 @@ def prepare(profile_path: Path | None, build: str) -> None:
         signing = [
             "CODE_SIGN_STYLE=Manual",
             f"DEVELOPMENT_TEAM={profile.team}",
-            "CODE_SIGN_IDENTITY=Apple Distribution",
+            f"CODE_SIGN_IDENTITY={profile.certificate}",
             f"PROVISIONING_PROFILE_SPECIFIER={profile.uuid}",
         ]
     OUTPUT.mkdir(parents=True, exist_ok=True)
@@ -137,7 +144,7 @@ def prepare(profile_path: Path | None, build: str) -> None:
                 "destination": "export",
                 "signingStyle": "manual",
                 "teamID": profile.team,
-                "signingCertificate": "Apple Distribution",
+                "signingCertificate": profile.certificate,
                 "provisioningProfiles": {IOS_BUNDLE_ID: profile.uuid},
                 "manageAppVersionAndBuildNumber": False,
             }

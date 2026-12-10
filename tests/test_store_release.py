@@ -2,6 +2,7 @@
 
 import argparse
 from datetime import UTC, datetime, timedelta
+import hashlib
 from pathlib import Path
 import runpy
 import struct
@@ -31,6 +32,7 @@ def test_testflight_requires_spinorama_distribution_profile(monkeypatch, tmp_pat
         "UUID": "59740824-7664-4768-B1EB-6E4BCB5E0F91",
         "TeamIdentifier": ["FGHIJ12345"],
         "Platform": ["iOS"],
+        "DeveloperCertificates": [b"test distribution certificate"],
     }
     if obstacle == "other-app":
         grants["application-identifier"] = "ABCDE12345.org.spinorama.sotf"
@@ -51,6 +53,7 @@ def test_testflight_requires_spinorama_distribution_profile(monkeypatch, tmp_pat
         selected = apple.distribution_profile(path)
         assert selected.identifier == identifier
         assert selected.team == profile["TeamIdentifier"][0]
+        assert selected.certificate == hashlib.sha1(b"test distribution certificate").hexdigest().upper()  # noqa: S324 - Apple identity fingerprint.
 
 
 def test_windows_store_stages_identity_icons_and_protocol(tmp_path, monkeypatch):
