@@ -5,6 +5,9 @@ Unicode true
 !ifndef VERSION
   !define VERSION "0.2.2"
 !endif
+!ifndef ICON
+  !define ICON "datas/icons/favicon.ico"
+!endif
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\Spinorama"
 !define PROTOCOL_KEY "Software\Classes\spinorama"
 !define OPEN_COMMAND '"$INSTDIR\spinorama.exe" --open "%1"'
@@ -13,8 +16,8 @@ Name "Spinorama"
 OutFile "${OUTPUT}"
 InstallDir "$LOCALAPPDATA\Programs\Spinorama"
 RequestExecutionLevel user
-Icon "datas/icons/favicon.ico"
-UninstallIcon "datas/icons/favicon.ico"
+Icon "${ICON}"
+UninstallIcon "${ICON}"
 
 Page instfiles
 UninstPage uninstConfirm
@@ -31,7 +34,7 @@ FunctionEnd
 Section "Spinorama"
     SetOutPath "$INSTDIR"
     File /oname=spinorama.exe "${BINARY}"
-    File /oname=Spinorama.ico "datas/icons/favicon.ico"
+    File /oname=Spinorama.ico "${ICON}"
     WriteUninstaller "$INSTDIR\Uninstall.exe"
 
     CreateShortCut "$SMPROGRAMS\Spinorama.lnk" "$INSTDIR\spinorama.exe" "" "$INSTDIR\Spinorama.ico"
