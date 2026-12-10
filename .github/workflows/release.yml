@@ -47,9 +47,20 @@ jobs:
     needs: verify-version
     runs-on: windows-latest
     steps:
+      # Tracked data paths contain ':' and '?' (e.g. headphone names),
+      # which are illegal on Windows, so a full checkout fails there.
+      # The Windows build only needs the sparse set below.
       - uses: actions/checkout@v4
         with:
           submodules: false
+          sparse-checkout: |
+            .cargo
+            conf
+            crates
+            datas/icons
+            scripts
+            src/spinorama/compute_scores_rust
+            src/website
       - run: rustup default 1.100.0
       - uses: Swatinem/rust-cache@v2
       - name: Build Windows release binary and NSIS installer
