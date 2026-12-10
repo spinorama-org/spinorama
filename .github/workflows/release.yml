@@ -46,6 +46,13 @@ jobs:
   build-windows:
     needs: verify-version
     runs-on: windows-latest
+    # Git for Windows also rejects NTFS-illegal names in the index,
+    # even for sparse files it never writes. Disable that index check;
+    # the sparse set below contains only Windows-legal paths.
+    env:
+      GIT_CONFIG_COUNT: '1'
+      GIT_CONFIG_KEY_0: core.protectNTFS
+      GIT_CONFIG_VALUE_0: 'false'
     steps:
       # Tracked data paths contain ':' and '?' (e.g. headphone names),
       # which are illegal on Windows, so a full checkout fails there.
