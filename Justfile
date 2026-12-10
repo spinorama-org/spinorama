@@ -204,6 +204,11 @@ ios-archive build="2":
 testflight profile build:
     "$PYTHON" -m scripts.prepare_testflight --profile {{ quote(profile) }} {{ quote(build) }}
 
+# Build and verify a signed Mac App Store package using the App Store Connect profile and an unused build number.
+[group('build')]
+mac-appstore profile build:
+    "$PYTHON" -m scripts.prepare_mac_appstore --profile {{ quote(profile) }} {{ quote(build) }}
+
 # Build the x64 MSIX with the Windows SDK. Run just microsoft-store --help for Partner Center inputs.
 [group('build')]
 [positional-arguments]
