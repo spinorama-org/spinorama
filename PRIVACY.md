@@ -1,8 +1,11 @@
 # Spinorama app privacy policy
 
-The Spinorama app (macOS, iOS, Android, Windows, and Linux) does not collect,
-sell, or share your personal data. It has no user accounts, no advertising,
-and no analytics or tracking SDKs.
+**We collect no data. Zero.**
+
+The Spinorama app (macOS, iOS, Android, Windows, and Linux) collects no
+personal data and no usage data. It sends us nothing about you or how you
+use it. It has no user accounts, no advertising, no analytics, and no
+tracking SDKs. We cannot sell or share your data, because we never have it.
 
 ## What the app stores on your device
 
@@ -30,3 +33,5 @@ users.
 ## Contact
 
 Questions about this policy: pierre@spinorama.org
+
+Last updated: 2026-12-10
