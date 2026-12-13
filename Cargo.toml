@@ -53,11 +53,10 @@ wasm-bindgen = "0.2"
 zip = { version = "9.5.1", default-features = false }
 
 # Native app (crates/spinorama-native-ui): GPUI toolkit crates. The gpui framework
-# itself comes from the sotf-3rdparties fork, the toolkit crates from the
-# gpui-toolkit repo (same source as the d3rs dependency above). All git
-# deps track the default branch, matching the toolkit workspace.
-gpui = { package = "sotf-gpui-toolkit-gpui", git = "https://github.com/pierreaubert/sotf-3rdparties", version = "0.2.3", default-features = false }
-gpui_macos = { package = "sotf-gpui-toolkit-gpui-macos", git = "https://github.com/pierreaubert/sotf-3rdparties", version = "0.1.2", default-features = false, features = ["font-kit"] }
+# itself comes from the sotf-3rdparties fork (pinned to match gpui-toolkit),
+# the toolkit crates from the gpui-toolkit repo (same source as d3rs above).
+gpui = { package = "sotf-gpui-toolkit-gpui", git = "https://github.com/pierreaubert/sotf-3rdparties", rev = "e2bd32ed1594103ad31a77b79ae078ff0cf8f395", version = "0.2.4", default-features = false }
+gpui_macos = { package = "sotf-gpui-toolkit-gpui-macos", git = "https://github.com/pierreaubert/sotf-3rdparties", rev = "e2bd32ed1594103ad31a77b79ae078ff0cf8f395", version = "0.1.2", default-features = false, features = ["font-kit"] }
 gpui-android = { git = "https://github.com/pierreaubert/gpui-toolkit", version = "0.11" }
 gpui-builder = { git = "https://github.com/pierreaubert/gpui-toolkit", version = "0.11" }
 gpui-design = { git = "https://github.com/pierreaubert/gpui-toolkit", version = "0.11" }

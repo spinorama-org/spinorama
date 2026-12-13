@@ -3,6 +3,7 @@
 import importlib.util
 import json
 from pathlib import Path
+import plistlib
 import subprocess
 import tempfile
 import unittest
@@ -28,6 +29,7 @@ class MacPackagingTest(unittest.TestCase):
         self.valid_ticket = True
         self.submitted = False
         self.stapled = False
+        self.bundle_info = None
         self.enterContext(patch.object(package, "prepare_icon"))
         self.enterContext(patch.object(Path, "symlink_to"))
         self.enterContext(patch.object(subprocess, "check_output", return_value="arm64\n"))
@@ -35,6 +37,9 @@ class MacPackagingTest(unittest.TestCase):
 
     def run_tool(self, command: list[str | Path], **_: object) -> subprocess.CompletedProcess[str]:
         tool = Path(command[0]).name
+        if tool == "plutil":
+            with Path(command[-1]).open("rb") as plist:
+                self.bundle_info = plistlib.load(plist)
         if tool == "hdiutil":
             Path(command[-1]).write_bytes(b"disk image")
         elif tool == "xcrun":
@@ -83,5 +88,7 @@ class MacPackagingTest(unittest.TestCase):
         local = package.package_app(self.executable, "0.2.1", "-", self.output)
         self.assertEqual(local.name, "Spinorama-0.2.1-arm64.dmg")
         self.assertEqual(local.read_bytes(), b"disk image")
+        assert self.bundle_info is not None
+        self.assertIs(self.bundle_info["ITSAppUsesNonExemptEncryption"], False)
         self.assertFalse(self.submitted)
         self.assertEqual(self.distribution.read_bytes(), b"previous release")

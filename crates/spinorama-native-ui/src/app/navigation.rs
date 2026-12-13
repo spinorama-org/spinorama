@@ -2123,7 +2123,7 @@ impl SpinoramaApp {
             if let Some((label, _)) = self.back_destination() {
                 content = content.child(Self::plot_control_action(
                     "navigation-back",
-                    Button::new("navigation-back", format!("Back to {label}"))
+                    Button::new("menu-navigation-back", format!("Back to {label}"))
                         .variant(ButtonVariant::Ghost),
                     label,
                     cx,
@@ -2140,7 +2140,7 @@ impl SpinoramaApp {
                 content = content.children(self.speaker_link_button(false, cx)).child(
                     Self::plot_control_action(
                         "search-measurements",
-                        Button::new("search-measurements", "Search measurements…")
+                        Button::new("menu-search-measurements", "Search measurements…")
                             .variant(ButtonVariant::Ghost),
                         "Search measurements",
                         cx,
@@ -2159,7 +2159,7 @@ impl SpinoramaApp {
                         content = content
                             .child(Self::plot_control_action(
                                 "zoom-frequency",
-                                Button::new("zoom-frequency", "Zoom in")
+                                Button::new("menu-zoom-frequency", "Zoom in")
                                     .variant(ButtonVariant::Ghost),
                                 "Zoom in on frequency",
                                 cx,
@@ -2170,7 +2170,7 @@ impl SpinoramaApp {
                             ))
                             .child(Self::plot_control_action(
                                 "reset-plot-view",
-                                Button::new("reset-plot-view", "Reset view")
+                                Button::new("menu-reset-plot-view", "Reset view")
                                     .variant(ButtonVariant::Ghost),
                                 "Reset plot view",
                                 cx,
@@ -2194,7 +2194,7 @@ impl SpinoramaApp {
             if self.has_context_help() {
                 content = content.child(Self::plot_control_action(
                     "context-help",
-                    Button::new("context-help", "Help for this screen")
+                    Button::new("menu-context-help", "Help for this screen")
                         .variant(ButtonVariant::Ghost),
                     "Help for this screen",
                     cx,
@@ -2213,7 +2213,7 @@ impl SpinoramaApp {
             content.children([SETTINGS, HELP].map(|item| self.navigation_item(item, false, cx)));
         content = content.child(Self::plot_control_action(
             "search-app",
-            Button::new("search-app", "Search app"),
+            Button::new("menu-search-app", "Search app"),
             "Search app",
             cx,
             |app, window, cx| {
@@ -4750,7 +4750,9 @@ mod tests {
         let mut cx = VisualTestContext::from_window(window.into(), cx);
         cx.run_until_parked();
         assert!(cx.debug_bounds("export-data-csv").is_none());
-        click(&mut cx, "open-data-export");
+        click(&mut cx, "speaker-graph-actions-trigger");
+        cx.simulate_keystrokes("down down enter");
+        cx.run_until_parked();
         assert!(cx.debug_bounds("export-data-csv").is_some());
         assert!(cx.debug_bounds("export-data-json").is_some());
         window
@@ -5350,9 +5352,13 @@ mod tests {
         );
         cx.simulate_window_resize(window.into(), size(px(780.0), px(360.0)));
         cx.run_until_parked();
-        click(&mut cx, "cea-notes-toggle");
+        click(&mut cx, "speaker-graph-actions-trigger");
+        cx.simulate_keystrokes("up enter");
+        cx.run_until_parked();
         assert!(cx.debug_bounds("cea-notes-list").is_some());
-        click(&mut cx, "cea-notes-toggle");
+        click(&mut cx, "speaker-graph-actions-trigger");
+        cx.simulate_keystrokes("up enter");
+        cx.run_until_parked();
         assert!(cx.debug_bounds("cea-notes-list").is_none());
         assert!(
             window

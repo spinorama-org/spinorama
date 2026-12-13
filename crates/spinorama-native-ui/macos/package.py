@@ -186,6 +186,7 @@ def package_app(
                             "CFBundleURLSchemes": ["spinorama"],
                         }
                     ],
+                    "ITSAppUsesNonExemptEncryption": False,
                     "NSHighResolutionCapable": True,
                 },
                 plist,

@@ -2121,15 +2121,22 @@ impl SpinoramaApp {
                 .gap_2()
                 .child(Spinner::new().size(SpinnerSize::Sm))
                 .child("Loading plot…"),
-            Plot::Interactive(plot) => div()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(self.render_graph_options_row(
-                    crate::types::OptionMenuKind::GenericFreq,
-                    cx,
-                ))
-                .child(self.render_interactive_headphone_plot(plot, &graph, compact, cx)),
+            Plot::Interactive(plot) => {
+                let chart = self.render_interactive_headphone_plot(plot, &graph, compact, cx);
+                if compact || full_values || super::use_phone_display(self.content_width) {
+                    chart
+                } else {
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(self.render_graph_options_row(
+                            crate::types::OptionMenuKind::GenericFreq,
+                            cx,
+                        ))
+                        .child(chart)
+                }
+            }
             Plot::Picture(image) => {
                 let caption = if image.saved {
                     "Saved measurement image"

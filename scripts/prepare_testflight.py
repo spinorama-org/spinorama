@@ -81,8 +81,9 @@ def check_app(app: Path, build: str) -> None:
         info["CFBundleIdentifier"],
         info["CFBundleVersion"],
         info["CFBundleSupportedPlatforms"],
-    ) != (IOS_BUNDLE_ID, build, ["iPhoneOS"]):
-        msg = f"Unexpected bundle ID, build number or device platform in {app}"
+        info.get("ITSAppUsesNonExemptEncryption"),
+    ) != (IOS_BUNDLE_ID, build, ["iPhoneOS"], False):
+        msg = f"Unexpected bundle ID, build number, device platform or encryption declaration in {app}"
         raise ValueError(msg)
     with (app / "PrivacyInfo.xcprivacy").open("rb") as stream:
         plistlib.load(stream)

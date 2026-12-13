@@ -93,6 +93,30 @@ def app_entitlements(profile: MacStoreProfile) -> dict:
     return entitlements
 
 
+def bundle_info(version: str, build: str) -> dict:
+    return {
+        "CFBundleDisplayName": "Spinorama",
+        "CFBundleExecutable": EXECUTABLE,
+        "CFBundleIconFile": "Spinorama.icns",
+        "CFBundleIdentifier": BUNDLE_ID,
+        "CFBundleName": "Spinorama",
+        "CFBundlePackageType": "APPL",
+        "CFBundleShortVersionString": version,
+        "CFBundleVersion": build,
+        "CFBundleURLTypes": [
+            {
+                "CFBundleTypeRole": "Viewer",
+                "CFBundleURLName": BUNDLE_ID,
+                "CFBundleURLSchemes": ["spinorama"],
+            }
+        ],
+        "ITSAppUsesNonExemptEncryption": False,
+        "LSApplicationCategoryType": "public.app-category.utilities",
+        "LSMinimumSystemVersion": "11.0",
+        "NSHighResolutionCapable": True,
+    }
+
+
 def installer_identity() -> str:
     result = subprocess.run(
         ["/usr/bin/security", "find-identity", "-v"],
@@ -156,8 +180,9 @@ def check_app(app: Path, profile: MacStoreProfile, version: str, build: str) -> 
         info["CFBundleIdentifier"],
         info["CFBundleShortVersionString"],
         info["CFBundleVersion"],
-    ) != (BUNDLE_ID, version, build):
-        msg = f"Unexpected bundle ID or version in {app}"
+        info.get("ITSAppUsesNonExemptEncryption"),
+    ) != (BUNDLE_ID, version, build, False):
+        msg = f"Unexpected bundle ID, version or encryption declaration in {app}"
         raise ValueError(msg)
     embedded = read_apple_plist(
         "/usr/bin/security", "cms", "-D", "-i", str(app / "Contents/embedded.provisionprofile")
@@ -199,29 +224,7 @@ def prepare(profile_path: Path, build: str) -> None:
     shutil.copy2(IOS_APP / "PrivacyInfo.xcprivacy", resources / "PrivacyInfo.xcprivacy")
     shutil.copy2(profile_path, contents / "embedded.provisionprofile")
     with (contents / "Info.plist").open("wb") as plist:
-        plistlib.dump(
-            {
-                "CFBundleDisplayName": "Spinorama",
-                "CFBundleExecutable": EXECUTABLE,
-                "CFBundleIconFile": "Spinorama.icns",
-                "CFBundleIdentifier": BUNDLE_ID,
-                "CFBundleName": "Spinorama",
-                "CFBundlePackageType": "APPL",
-                "CFBundleShortVersionString": version,
-                "CFBundleVersion": build,
-                "CFBundleURLTypes": [
-                    {
-                        "CFBundleTypeRole": "Viewer",
-                        "CFBundleURLName": BUNDLE_ID,
-                        "CFBundleURLSchemes": ["spinorama"],
-                    }
-                ],
-                "LSApplicationCategoryType": "public.app-category.utilities",
-                "LSMinimumSystemVersion": "11.0",
-                "NSHighResolutionCapable": True,
-            },
-            plist,
-        )
+        plistlib.dump(bundle_info(version, build), plist)
     entitlements_path = directory / "Spinorama.entitlements"
     with entitlements_path.open("wb") as plist:
         plistlib.dump(app_entitlements(profile), plist)

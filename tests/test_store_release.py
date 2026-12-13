@@ -4,6 +4,7 @@ import argparse
 from datetime import UTC, datetime, timedelta
 import hashlib
 from pathlib import Path
+import plistlib
 import runpy
 import struct
 import xml.etree.ElementTree as ET
@@ -13,9 +14,11 @@ import pytest
 
 from scripts import prepare_mac_appstore as mac_store
 from scripts import prepare_testflight as apple
-from scripts.verify_ios_app_links import ASSOCIATED_DOMAINS
+from scripts.verify_ios_app_links import ASSOCIATED_DOMAINS, IOS_BUNDLE_ID
 
-WINDOWS = Path(__file__).resolve().parents[1] / "crates/spinorama-native-ui/windows"
+ROOT = Path(__file__).resolve().parents[1]
+WINDOWS = ROOT / "crates/spinorama-native-ui/windows"
+IOS_INFO = ROOT / "crates/spinorama-native-ui/ios/SpinoramaApp/Info.plist"
 
 
 @pytest.mark.parametrize("obstacle", ["", "other-app", "ad-hoc", "development", "enterprise"])
@@ -91,6 +94,41 @@ def test_mac_appstore_requires_spinorama_store_profile(monkeypatch, tmp_path, ob
         assert entitlements["com.apple.security.app-sandbox"] is True
         assert entitlements["com.apple.security.network.client"] is True
         assert "com.apple.developer.associated-domains" not in entitlements
+
+
+def test_ios_info_plist_declares_no_non_exempt_encryption():
+    with IOS_INFO.open("rb") as plist:
+        info = plistlib.load(plist)
+    assert info["ITSAppUsesNonExemptEncryption"] is False
+
+
+def test_testflight_check_app_requires_no_non_exempt_encryption_declaration(tmp_path):
+    app = tmp_path / "Spinorama.app"
+    app.mkdir()
+    info = {
+        "CFBundleIdentifier": IOS_BUNDLE_ID,
+        "CFBundleVersion": "5",
+        "CFBundleSupportedPlatforms": ["iPhoneOS"],
+    }
+    with (app / "PrivacyInfo.xcprivacy").open("wb") as plist:
+        plistlib.dump({}, plist)
+    with (app / "Info.plist").open("wb") as plist:
+        plistlib.dump(info, plist)
+    with pytest.raises(ValueError, match="encryption declaration"):
+        apple.check_app(app, "5")
+
+    info["ITSAppUsesNonExemptEncryption"] = False
+    with (app / "Info.plist").open("wb") as plist:
+        plistlib.dump(info, plist)
+    apple.check_app(app, "5")
+
+
+def test_mac_appstore_bundle_info_declares_no_non_exempt_encryption():
+    info = mac_store.bundle_info("0.2.2", "5")
+    assert info["CFBundleIdentifier"] == mac_store.BUNDLE_ID
+    assert info["CFBundleShortVersionString"] == "0.2.2"
+    assert info["CFBundleVersion"] == "5"
+    assert info["ITSAppUsesNonExemptEncryption"] is False
 
 
 def test_windows_store_stages_identity_icons_and_protocol(tmp_path, monkeypatch):

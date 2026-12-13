@@ -691,13 +691,19 @@ mod tests {
                     spl: ndarray::arr1(&[70.0, 85.0, 86.0, 80.0]),
                 },
             );
+            app.data_load_state = crate::types::LoadState::Loaded;
             app
         });
         cx.simulate_window_resize(window.into(), size(px(1200.0), px(900.0)));
         let mut cx = VisualTestContext::from_window(window.into(), cx);
         cx.run_until_parked();
-        let export = cx.debug_bounds("open-data-export").unwrap().center();
-        cx.simulate_click(export, Modifiers::default());
+        let actions = cx
+            .debug_bounds("speaker-graph-actions-trigger")
+            .unwrap()
+            .center();
+        cx.simulate_click(actions, Modifiers::default());
+        cx.run_until_parked();
+        cx.simulate_keystrokes("down down enter");
         cx.run_until_parked();
         let at = cx
             .debug_bounds("export-data-pdf")

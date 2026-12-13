@@ -454,7 +454,7 @@ fn cea_derived_trends(
 }
 
 /// Recommended zones derived from the typed CEA curves:
-/// VituixCAD bounds from the On Axis − Sound Power slope spread.
+/// VituixCAD bounds from the Listening Window − Sound Power slope spread (ANSI/CTA-2034-A DI).
 fn cea_derived_zones(
     curves: &HashMap<String, Curve>,
     colors: &HashMap<&'static str, D3Color>,
@@ -466,7 +466,8 @@ fn cea_derived_zones(
             .and_then(|c| cea_slope_fit(c.freq.as_slice()?, c.spl.as_slice()?))
             .map_or(0.0, |fit| fit.4)
     };
-    let slope_di = (slope_of("On Axis") - slope_of("Sound Power")) * std::f64::consts::LN_2;
+    let slope_di =
+        (slope_of("Listening Window") - slope_of("Sound Power")) * std::f64::consts::LN_2;
     let limited = slope_di.clamp(0.0, 1.2);
     let bounds: [(&str, f64, f64, &str); 4] = [
         ("On Axis", 0.0, 0.4167 * limited - 0.5, "ON"),

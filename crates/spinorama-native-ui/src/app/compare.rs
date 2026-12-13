@@ -2122,12 +2122,17 @@ impl SpinoramaApp {
                 |el| el.flex_1().min_h_0(),
             )
             .gap(px(gap))
-            .when(self.comparison_display_available(), |el| {
-                el.child(self.render_graph_options_row(
-                    Self::option_menu_kind_for_graph(request.graph),
-                    cx,
-                ))
-            })
+            .when(
+                self.comparison_display_available()
+                    && !expanded
+                    && !super::use_phone_display(self.content_width),
+                |el| {
+                    el.child(self.render_graph_options_row(
+                        Self::option_menu_kind_for_graph(request.graph),
+                        cx,
+                    ))
+                },
+            )
             .when(picture_layout, |el| {
                 el.child(
                     div()

@@ -1401,11 +1401,17 @@ mod tests {
         cx.simulate_window_resize(window.into(), size(px(390.0), px(844.0)));
         let mut cx = VisualTestContext::from_window(window.into(), cx);
         cx.run_until_parked();
-        for selector in ["plot-inspect-toggle", "plot-values-toggle"] {
-            let at = cx.debug_bounds(selector).unwrap().center();
-            cx.simulate_click(at, Modifiers::default());
-            cx.run_until_parked();
-        }
+        let actions = cx
+            .debug_bounds("speaker-graph-actions-trigger")
+            .unwrap()
+            .center();
+        cx.simulate_click(actions, Modifiers::default());
+        cx.run_until_parked();
+        cx.simulate_keystrokes("up enter");
+        cx.run_until_parked();
+        let values = cx.debug_bounds("plot-values-toggle").unwrap().center();
+        cx.simulate_click(values, Modifiers::default());
+        cx.run_until_parked();
         let set_cursor = |cx: &mut VisualTestContext, frequency| {
             window
                 .update(cx, |app, _, cx| {
@@ -1547,13 +1553,17 @@ mod tests {
                 .unwrap()
         };
         assert_eq!(read_phase(&mut cx), Some((wrap(corrected), true)));
-        click(&mut cx, "plot-inspect-toggle");
+        click(&mut cx, "speaker-graph-actions-trigger");
+        cx.simulate_keystrokes("up up enter");
+        cx.run_until_parked();
         let cursor = window
             .update(&mut cx, |app, _, _| app.active_frequency_cursor())
             .unwrap();
         assert!(cursor.is_some());
         click(&mut cx, "plot-values-toggle");
-        click(&mut cx, "generic-notes-toggle");
+        click(&mut cx, "speaker-graph-actions-trigger");
+        cx.simulate_keystrokes("up enter");
+        cx.run_until_parked();
         assert!(cx.debug_bounds("generic-notes-list").is_some());
         assert!(cx.debug_bounds("plot-values-list").is_none());
         if std::env::var("GPUI_A11Y_ACTIVE").as_deref() != Ok("0") {
@@ -1569,7 +1579,9 @@ mod tests {
         cx.simulate_window_resize(window.into(), size(px(780.0), px(360.0)));
         cx.run_until_parked();
         assert!(cx.debug_bounds("generic-notes-list").unwrap().bottom() <= px(360.0));
-        click(&mut cx, "generic-notes-toggle");
+        click(&mut cx, "speaker-graph-actions-trigger");
+        cx.simulate_keystrokes("up enter");
+        cx.run_until_parked();
         assert!(cx.debug_bounds("speaker-frequency-chart").is_some());
         assert_eq!(
             window
@@ -1661,7 +1673,9 @@ mod tests {
             cx.simulate_click(at, Modifiers::default());
             cx.run_until_parked();
         };
-        click(&mut cx, "plot-inspect-toggle");
+        click(&mut cx, "speaker-graph-actions-trigger");
+        cx.simulate_keystrokes("up enter");
+        cx.run_until_parked();
         let (center, freq) = window
             .update(&mut cx, |app, _, _| {
                 (

@@ -454,14 +454,14 @@ def spin_compute_di_eir(
             logger.debug("No Sound Power DI curve, computing one!")
             df2 = pd.DataFrame(
                 {
-                    "Freq": on.Freq,
+                    "Freq": lw.Freq,
                     "dB": sp_di_computed,
                     "Measurements": "Sound Power DI",
                 }
             )
             spin = pd.concat([spin, df2]).reset_index(drop=True)
         else:
-            delta = np.mean(sp_di) - np.mean(sp_di_computed)
+            delta = np.mean(sp_di.dB) - np.mean(sp_di_computed)
             logger.debug("Sound Power DI curve: removing %f", delta)
             spin.loc[spin["Measurements"] == "Sound Power DI", "dB"] -= delta
     else:
@@ -474,14 +474,14 @@ def spin_compute_di_eir(
             logger.debug("No Early Reflections DI curve!")
             df2 = pd.DataFrame(
                 {
-                    "Freq": on.Freq,
+                    "Freq": lw.Freq,
                     "dB": er_di_computed,
                     "Measurements": "Early Reflections DI",
                 }
             )
             spin = pd.concat([spin, df2]).reset_index(drop=True)
         else:
-            delta = np.mean(er_di) - np.mean(er_di_computed)
+            delta = np.mean(er_di.dB) - np.mean(er_di_computed)
             logger.debug("Early Reflections DI curve: removing %f", delta)
             spin.loc[spin["Measurements"] == "Early Reflections DI", "dB"] -= delta
     else:

@@ -43,7 +43,8 @@ pub(super) fn add_overlays(figure: &mut Figure) {
             .and_then(|t| fit(&figure.freq, &t.values))
             .map_or(0.0, |f| f.4)
     };
-    let slope_di = (slope("On Axis") - slope("Sound Power")) * std::f64::consts::LN_2;
+    // ANSI/CTA-2034-A Section 5.4: SP_DI = LW - SP, so DI slope is slope(LW) - slope(SP).
+    let slope_di = (slope("Listening Window") - slope("Sound Power")) * std::f64::consts::LN_2;
     let limited = slope_di.clamp(0.0, 1.2);
     for trace in curves {
         let Some((first, last, start, end, _, _)) = fit(&figure.freq, &trace.values) else {

@@ -16,7 +16,17 @@ pub(crate) fn client() -> reqwest::Client {
             })
             .clone()
     }
-    #[cfg(not(any(target_os = "android", target_family = "wasm")))]
+    #[cfg(all(test, not(any(target_os = "android", target_family = "wasm"))))]
+    {
+        static CLIENT: std::sync::LazyLock<reqwest::Client> = std::sync::LazyLock::new(|| {
+            reqwest::Client::builder()
+                .no_proxy()
+                .build()
+                .expect("build test HTTP client")
+        });
+        CLIENT.clone()
+    }
+    #[cfg(not(any(test, target_os = "android", target_family = "wasm")))]
     {
         static CLIENT: std::sync::LazyLock<reqwest::Client> =
             std::sync::LazyLock::new(reqwest::Client::new);

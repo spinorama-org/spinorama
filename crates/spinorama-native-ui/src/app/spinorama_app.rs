@@ -3599,7 +3599,7 @@ mod frequency_layout_tests {
             "zoom-frequency",
             "reset-plot-view",
             "phone-display",
-            "plot-inspect-toggle",
+            "speaker-graph-actions-trigger",
         ] {
             let action = cx.debug_bounds(id).expect(id);
             assert!(

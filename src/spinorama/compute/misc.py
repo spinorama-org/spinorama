@@ -385,9 +385,10 @@ def dist_point_line(x, y, p_a, p_b, p_c):
 
 
 def compute_minmax_slopes(spin: pd.DataFrame, is_normalized) -> dict[str, tuple[float, float]]:
-    _, _, slope_on, _ = compute_slope_smoothness(spin, "On Axis", is_normalized)
+    _, _, slope_lw, _ = compute_slope_smoothness(spin, "Listening Window", is_normalized)
     _, _, slope_sp, _ = compute_slope_smoothness(spin, "Sound Power", is_normalized)
-    slope_di = (slope_on - slope_sp) * math.log(2)
+    # ANSI/CTA-2034-A Section 5.4: SP_DI = LW - SP, so DI slope is slope(LW) - slope(SP).
+    slope_di = (slope_lw - slope_sp) * math.log(2)
     slope_limited = max(min(slope_di, 1.2), 0.0)
     # print('Slope DI={} LimDI={}'.format(slope_di, slope_limited))
     minmax = {

@@ -78,3 +78,53 @@ fn cea_overlays_match_original_python_algorithms() {
         "polygon geometry survives bundle encoding"
     );
 }
+
+#[test]
+fn cea_overlays_slope_di_uses_listening_window_not_on_axis() {
+    // ANSI/CTA-2034-A Section 5.4: SP_DI = LW - SP, so DI slope is slope(LW) - slope(SP).
+    // Wolfram Engine reference for ON = -1 dB/oct, LW = 0 dB/oct, SP = -1 dB/oct:
+    //   slope_di = ln(2) = 0.6931471805599453
+    //   SPDI bounds = [0.5431471805599453, 0.8431471805599453] dB/oct
+    let n = 20usize;
+    let freq: Vec<f64> = (0..n)
+        .map(|i| 100.0 * (120.0_f64).powf(i as f64 / (n - 1) as f64))
+        .collect();
+    let oct = |f: f64| (f / 100.0).log2();
+    let on_axis: Vec<f64> = freq.iter().map(|&f| 85.0 - 1.0 * oct(f)).collect();
+    let listening_window = vec![85.0; n];
+    let early_reflections: Vec<f64> = freq.iter().map(|&f| 85.0 - 0.5 * oct(f)).collect();
+    let sound_power: Vec<f64> = freq.iter().map(|&f| 85.0 - 1.0 * oct(f)).collect();
+    let early_reflections_di: Vec<f64> = listening_window
+        .iter()
+        .zip(&early_reflections)
+        .map(|(lw, er)| lw - er)
+        .collect();
+    let sound_power_di: Vec<f64> = listening_window
+        .iter()
+        .zip(&sound_power)
+        .map(|(lw, sp)| lw - sp)
+        .collect();
+    let cea = Cea2034 {
+        freq: freq.clone(),
+        on_axis,
+        listening_window: listening_window.clone(),
+        early_reflections,
+        sound_power,
+        early_reflections_di,
+        sound_power_di,
+        estimated_inroom: listening_window,
+        sensitivity_db: 85.0,
+    };
+    let figures = common_figures(&cea, None, "Synthetic", "Lab", (100.0, 12_000.0));
+    let spdi_zone = figures[0]
+        .traces
+        .iter()
+        .find(|t| t.name == "recommended SPDI zone")
+        .expect("recommended SPDI zone present");
+    let octaves = (12_000.0_f64 / 100.0).log2();
+    let start = 0.0_f64;
+    let exp_min = 0.5431471805599453_f64;
+    let exp_max = 0.8431471805599453_f64;
+    assert!((spdi_zone.values[1] - (start - 1.0 + exp_min * octaves)).abs() < 1e-9);
+    assert!((spdi_zone.values[2] - (start + 1.0 + exp_max * octaves)).abs() < 1e-9);
+}

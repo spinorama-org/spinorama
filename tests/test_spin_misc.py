@@ -34,8 +34,11 @@ from spinorama.misc import (
     measurements_complete_spl,
 )
 
-from spinorama.compute.misc import unify_freq
-from spinorama.compute.misc import compute_slope_smoothness
+from spinorama.compute.misc import (
+    compute_minmax_slopes,
+    compute_slope_smoothness,
+    unify_freq,
+)
 from spinorama.compute.scores import sm
 
 from spinorama.loaders.rew_text_dump import parse_graphs_speaker_rew_text_dump
@@ -118,6 +121,30 @@ class SpinoramaSmoothnessTests(unittest.TestCase):
         self.assertLess(abs(slope), 0.01)
         self.assertGreater(graph_sm, 0.99)
         self.assertAlmostEqual(graph_sm, sm(test_df), places=12)
+
+    def test_minmax_slopes_uses_listening_window_for_di(self):
+        # ANSI/CTA-2034-A Section 5.4: SP_DI = LW - SP, so DI slope is slope(LW) - slope(SP).
+        # With ON sloping -1 dB/oct, LW flat (0 dB/oct), and SP sloping -1 dB/oct,
+        # true slope_di = (0 - (-1)) * ln(2) = 0.6931471805599453 (verified in Wolfram Engine).
+        freqs = np.geomspace(100.0, 12000.0, 20)
+        df = pd.DataFrame(
+            {
+                "Freq": freqs,
+                "On Axis": 85.0 - 1.0 * np.log2(freqs / 100.0),
+                "Listening Window": np.full_like(freqs, 85.0),
+                "Early Reflections": 85.0 - 0.5 * np.log2(freqs / 100.0),
+                "Sound Power": 85.0 - 1.0 * np.log2(freqs / 100.0),
+            }
+        )
+        got = compute_minmax_slopes(df, False)
+        self.assertAlmostEqual(got["On Axis"][0], 0.0, places=12)
+        self.assertAlmostEqual(got["On Axis"][1], -0.2111655698606708, places=12)
+        self.assertAlmostEqual(got["Listening Window"][0], -0.4189740447193703, places=12)
+        self.assertAlmostEqual(got["Listening Window"][1], 0.0, places=12)
+        self.assertAlmostEqual(got["Sound Power"][0], -1.0943825577106365, places=12)
+        self.assertAlmostEqual(got["Sound Power"][1], -0.8577391601406434, places=12)
+        self.assertAlmostEqual(got["Sound Power DI"][0], 0.5431471805599453, places=12)
+        self.assertAlmostEqual(got["Sound Power DI"][1], 0.8431471805599453, places=12)
 
 
 class SpinoramaMeasurementsQualitySPLTest(unittest.TestCase):
