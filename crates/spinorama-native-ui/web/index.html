@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>Spinorama</title>
+    <style>
+      html, body { margin: 0; padding: 0; width: 100%; height: 100%; background: #101018; overflow: hidden; }
+      canvas { display: block; width: 100%; height: 100%; touch-action: none; user-select: none; outline: none; }
+      #gpui-splash {
+        position: fixed; inset: 0; display: flex; flex-direction: column; gap: 16px;
+        align-items: center; justify-content: center; background: #101018; color: #c8c1d4;
+        font: 16px/1.4 Inter, ui-sans-serif, system-ui, sans-serif;
+        transition: opacity 0.25s ease-out; padding: 24px; text-align: center;
+      }
+      #gpui-splash.done { opacity: 0; pointer-events: none; }
+      #gpui-splash .spinner {
+        width: 36px; height: 36px; border-radius: 50%;
+        border: 3px solid #393448; border-top-color: #b6a4ef;
+        animation: gpui-spin 0.9s linear infinite;
+      }
+      #gpui-splash .error { color: #f87171; max-width: 560px; }
+      @keyframes gpui-spin { to { transform: rotate(360deg); } }
+    </style>
+  </head>
+  <body>
+    <div id="gpui-splash">
+      <div class="spinner" id="gpui-spinner"></div>
+      <div id="gpui-status">Loading Spinorama WebGPU app…</div>
+    </div>
+    <script type="module">
+      const splash = document.getElementById('gpui-splash');
+      const status = document.getElementById('gpui-status');
+      const spinner = document.getElementById('gpui-spinner');
+
+      function done() {
+        if (!splash || !splash.isConnected) return;
+        splash.classList.add('done');
+        setTimeout(() => splash.remove(), 300);
+      }
+
+      function fail(message) {
+        if (spinner) spinner.remove();
+        if (status) {
+          status.className = 'error';
+          status.textContent = message;
+        }
+      }
+
+      if (document.documentElement.getAttribute('data-gpui-ready') === 'true') {
+        done();
+      } else {
+        new MutationObserver((_, observer) => {
+          if (document.documentElement.getAttribute('data-gpui-ready') === 'true') {
+            observer.disconnect();
+            done();
+          }
+        }).observe(document.documentElement, { attributes: true, attributeFilter: ['data-gpui-ready'] });
+        setTimeout(() => { if (splash?.isConnected && document.querySelector('canvas')) done(); }, 15000);
+      }
+
+      // Single-finger touch drag -> wheel scroll for GPUI canvas.
+      let last = null;
+      window.addEventListener('touchstart', (e) => {
+        if (e.touches.length === 1) {
+          const t = e.touches[0];
+          last = { x: t.clientX, y: t.clientY, id: t.identifier };
+        } else {
+          last = null;
+        }
+      }, { passive: true });
+      window.addEventListener('touchmove', (e) => {
+        if (!last) return;
+        const t = [...e.changedTouches].find((touch) => touch.identifier === last.id);
+        if (!t) return;
+        if (e.cancelable) e.preventDefault();
+        const dx = last.x - t.clientX;
+        const dy = last.y - t.clientY;
+        last = { x: t.clientX, y: t.clientY, id: t.identifier };
+        if (dx === 0 && dy === 0) return;
+        const canvas = document.querySelector('canvas');
+        if (canvas) {
+          canvas.dispatchEvent(new WheelEvent('wheel', {
+            deltaX: dx, deltaY: dy, clientX: t.clientX, clientY: t.clientY,
+            bubbles: true, cancelable: true,
+          }));
+        }
+      }, { passive: false });
+      const clearTouch = (e) => {
+        if (last && [...e.changedTouches].some((touch) => touch.identifier === last.id)) last = null;
+      };
+      window.addEventListener('touchend', clearTouch, { passive: true });
+      window.addEventListener('touchcancel', clearTouch, { passive: true });
+
+      function staticFallbackUrl() {
+        const open = new URLSearchParams(window.location.search).get('open');
+        if (!open || !open.startsWith('/') || open.startsWith('//')) return null;
+        const url = new URL(open, window.location.origin);
+        if (url.origin !== window.location.origin) return null;
+        url.searchParams.set('static', '1');
+        return url.toString();
+      }
+
+      if (!navigator.gpu) {
+        const fallback = staticFallbackUrl();
+        if (fallback) {
+          window.location.replace(fallback);
+        } else {
+          fail('WebGPU is not available in this browser. Try Chrome/Edge 113+, Safari 26+, or Firefox with dom.webgpu.enabled.');
+        }
+      } else {
+        try {
+          const adapter = await navigator.gpu.requestAdapter();
+          if (!adapter) {
+            const fallback = staticFallbackUrl();
+            if (fallback) {
+              window.location.replace(fallback);
+            } else {
+              fail('No WebGPU graphics adapter is available in this browser.');
+            }
+          } else {
+            const mod = await import('./spinorama.js');
+            await mod.default();
+          }
+        } catch (err) {
+          console.error('Spinorama WASM boot failed:', err);
+          fail(`Could not start Spinorama WASM: ${err?.message || err}`);
+        }
+      }
+    </script>
+  </body>
+</html>

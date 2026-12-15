@@ -31,7 +31,7 @@ export DEV_PORT := env("DEV_PORT", "8888")
 export DEV_URL := env("DEV_URL", "http://localhost:" + DEV_PORT)
 export GRAPH_DEV_RENDER_LIMIT := env("GRAPH_DEV_RENDER_LIMIT", "1000")
 export DEV_GRAPH_COUNT := env("DEV_GRAPH_COUNT", "20")
-export DEPLOY_DEV_URL := env("DEPLOY_DEV_URL", "https://dev.spinorama.org")
+export DEPLOY_DEV_URL := env("DEPLOY_DEV_URL", "https://measurements.dev.spinorama.org")
 export WINDOWS_BINARY := env("WINDOWS_BINARY", "target/x86_64-pc-windows-msvc/release/spinorama.exe")
 export LINUX_BINARY := env("LINUX_BINARY", "target/release/spinorama")
 export NATIVE_REPLAY_FLAGS := env("NATIVE_REPLAY_FLAGS", "")
@@ -279,6 +279,41 @@ deploy-dev: build-dev-site
 [group('deploy')]
 deploy-nginx-dev:
     sh scripts/deploy_nginx_dev.sh
+
+# Build the GPUI WebGPU/WASM web bundle into build/wasm (multithreaded + wasm-opt + pre-gzip).
+[group('generate')]
+build-wasm:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    RUSTUP_TOOLCHAIN=nightly CARGO_UNSTABLE_BUILD_STD=std,panic_abort \
+        cargo build --locked --release -p spinorama-native-ui --bin spinorama --target wasm32-unknown-unknown
+    rm -rf build/wasm
+    mkdir -p build/wasm
+    wasm-bindgen --target web --out-dir build/wasm --no-typescript \
+        target/wasm32-unknown-unknown/release/spinorama.wasm
+    if command -v wasm-opt >/dev/null 2>&1; then
+        wasm-opt -Oz \
+            --enable-threads \
+            --enable-bulk-memory \
+            --enable-bulk-memory-opt \
+            --enable-mutable-globals \
+            --enable-nontrapping-float-to-int \
+            --enable-sign-ext \
+            --enable-reference-types \
+            --enable-multivalue \
+            --enable-simd \
+            -o build/wasm/spinorama_bg.opt.wasm build/wasm/spinorama_bg.wasm
+        mv build/wasm/spinorama_bg.opt.wasm build/wasm/spinorama_bg.wasm
+    fi
+    cp crates/spinorama-native-ui/web/index.html build/wasm/index.html
+    gzip -9 -k -f build/wasm/spinorama_bg.wasm build/wasm/spinorama.js build/wasm/index.html
+    ls -lh build/wasm/
+
+# Build and deploy the GPUI WebGPU/WASM preview to dev.spinorama.org/app/.
+[group('deploy')]
+deploy-wasm-dev: build-wasm
+    rsync -arvz --delete -e 'ssh -oBatchMode=yes -oConnectTimeout=10' \
+        ./build/wasm/ web01.spin:/var/www/html/spinorama-dev/app/
 
 # Build the Linux toolchain on Horn, fetch it locally, and install it on dev.
 [group('deploy')]

@@ -239,6 +239,19 @@ pub(crate) fn set_dev_api_base(value: &str) -> Result<(), &'static str> {
         .map_err(|_| "specified more than once")
 }
 
+#[cfg(target_family = "wasm")]
+fn web_origin() -> Option<&'static str> {
+    static ORIGIN: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    ORIGIN
+        .get_or_init(|| {
+            let origin = web_sys::window()?.location().origin().ok()?;
+            let trimmed = origin.trim_end_matches('/');
+            (trimmed.starts_with("http://") || trimmed.starts_with("https://"))
+                .then(|| trimmed.to_owned())
+        })
+        .as_deref()
+}
+
 pub(crate) fn dev_site() -> Option<&'static str> {
     #[cfg(not(target_family = "wasm"))]
     return DevEndpoints::configured()
@@ -246,13 +259,22 @@ pub(crate) fn dev_site() -> Option<&'static str> {
         .flatten()
         .map(|e| e.site.as_str());
     #[cfg(target_family = "wasm")]
-    None
+    {
+        let origin = web_origin()?;
+        static WEB_SITE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+        Some(WEB_SITE.get_or_init(|| format!("{origin}/")).as_str())
+    }
 }
 
 pub(crate) fn api_base() -> Result<&'static str, &'static str> {
     #[cfg(not(target_family = "wasm"))]
     if let Some(endpoints) = DevEndpoints::configured()? {
         return Ok(endpoints.api.as_str().trim_end_matches('/'));
+    }
+    #[cfg(target_family = "wasm")]
+    if let Some(origin) = web_origin() {
+        static WEB_API_BASE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+        return Ok(WEB_API_BASE.get_or_init(|| format!("{origin}/v1")).as_str());
     }
     Ok(API_BASE_URL)
 }

@@ -428,16 +428,15 @@ impl SpinoramaApp {
     ) -> Self {
         let mut app = Self::with_local_state(LocalState::open(directory), cx);
         let offline = std::env::var_os("SPINORAMA_OFFLINE").is_some();
+        app.page = Page::Browse;
         #[cfg(not(target_family = "wasm"))]
-        {
-            app.page = Page::Browse;
-            app.listen_for_website_urls(cx);
-        }
+        app.listen_for_website_urls(cx);
         app.online_requests = !offline;
-        #[cfg(not(target_family = "wasm"))]
         app.load_catalog(cx);
         #[cfg(target_family = "wasm")]
-        app.load_speakers(cx);
+        if let Some(url) = crate::links::wasm_initial_open_url() {
+            app.open_website_link(&url, cx);
+        }
         #[cfg(target_os = "macos")]
         app.restore_macos_plot_options(cx);
         app
@@ -572,6 +571,7 @@ impl SpinoramaApp {
             online_requests: false,
             browse: SpeakerListState {
                 grid: true,
+                kind: Some(super::navigation::ProductGallery::Speakers),
                 ..Default::default()
             },
             gallery: Gallery::default(),
@@ -711,62 +711,6 @@ impl SpinoramaApp {
     pub fn set_contour_data(&mut self, data: ContourPlotData) {
         self.contour_data = Some(data);
         self.contour_data_revision = self.contour_data_revision.wrapping_add(1);
-    }
-
-    #[cfg(target_family = "wasm")]
-    fn load_speakers(&mut self, cx: &mut Context<Self>) {
-        // Unit tests must not spawn real network tasks on the
-        // app's Tokio runtime from the GPUI test scheduler.
-        #[cfg(test)]
-        {
-            let _ = cx;
-            self.speakers_load_state = LoadState::Loaded;
-        }
-        #[cfg(not(test))]
-        self.load_speakers_live(cx);
-    }
-
-    #[cfg(all(not(test), target_family = "wasm"))]
-    fn load_speakers_live(&mut self, cx: &mut Context<Self>) {
-        if !self.online_requests {
-            self.load_catalog(cx);
-            return;
-        }
-        self.speakers_load_state = LoadState::Loading;
-        let task = self.data_task(crate::api::fetch_available_speakers(), cx);
-        cx.spawn(async move |this: WeakEntity<Self>, cx| {
-            let result = task.await;
-
-            match result {
-                Ok(speakers) => {
-                    let _ = this.update(cx, |app, cx| {
-                        app.speakers = speakers;
-                        app.browse.invalidate_rows();
-                        app.speakers_load_state = LoadState::Loaded;
-                        // The embedded viewer still opens a default speaker.
-                        if app.page == Page::Speaker
-                            && app.selected_speaker.is_none()
-                            && let Some(first_speaker) = app
-                                .speakers
-                                .iter()
-                                .find(|s| s.as_str() == "KEF R3")
-                                .or_else(|| app.speakers.first())
-                                .cloned()
-                        {
-                            app.select_speaker(first_speaker, cx);
-                        }
-                        cx.notify();
-                    });
-                }
-                Err(e) => {
-                    let _ = this.update(cx, |app, cx| {
-                        app.speakers_load_state = LoadState::Error(e);
-                        cx.notify();
-                    });
-                }
-            }
-        })
-        .detach();
     }
 
     /// Loads the website product picture for the Data & EQ section.

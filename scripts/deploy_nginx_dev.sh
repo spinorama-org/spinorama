@@ -8,6 +8,8 @@ stage=$(ssh -o BatchMode=yes -o ConnectTimeout=10 "$DEV_NGINX_HOST" 'mktemp -d /
 trap 'ssh -o BatchMode=yes -o ConnectTimeout=10 "$DEV_NGINX_HOST" "rm -rf -- $stage"' EXIT
 
 scp -o BatchMode=yes -o ConnectTimeout=10 "$REPO_ROOT/conf/etc/nginx/sites-available/spinorama-dev" \
+    "$REPO_ROOT/conf/etc/nginx/sites-available/measurements-dev" \
+    "$REPO_ROOT/conf/etc/nginx/snippets/portal-redirects-dev.conf" \
     "$REPO_ROOT/conf/etc/nginx/snippets/spinorama-dev-cache.conf" \
     "$REPO_ROOT/conf/etc/nginx/snippets/bot-protection-server.conf" \
     "$REPO_ROOT/conf/etc/nginx/snippets/deny-repository-metadata.conf" \
@@ -17,7 +19,7 @@ scp -o BatchMode=yes -o ConnectTimeout=10 "$REPO_ROOT/conf/etc/nginx/sites-avail
 ssh -o BatchMode=yes -o ConnectTimeout=10 "$DEV_NGINX_HOST" sh -s -- "$stage" <<'REMOTE'
 set -eu
 stage=$1
-configs="sites-available/spinorama-dev snippets/spinorama-dev-cache.conf snippets/bot-protection-server.conf snippets/deny-repository-metadata.conf conf.d/bot-protection.conf"
+configs="sites-available/spinorama-dev sites-available/measurements-dev snippets/portal-redirects-dev.conf snippets/spinorama-dev-cache.conf snippets/bot-protection-server.conf snippets/deny-repository-metadata.conf conf.d/bot-protection.conf"
 for relative in $configs; do
     destination=/etc/nginx/$relative
     name=${relative##*/}
@@ -40,6 +42,7 @@ trap restore EXIT
 for relative in $configs; do
     sudo -n install -m 644 "$stage/${relative##*/}" "/etc/nginx/$relative"
 done
+sudo -n ln -sfn ../sites-available/measurements-dev /etc/nginx/sites-enabled/measurements-dev
 # The live ban list is deliberately preserved.
 sudo -n nginx -t
 socket=/home/spin/run/api-proxy/api.sock

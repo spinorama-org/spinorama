@@ -2458,10 +2458,9 @@ fn draw_marker(img: &mut RgbImage, x: f64, y: f64, r: f64, marker: Marker, color
     }
 }
 
-/// Stamps markers along one curve, roughly evenly spaced in screen
-/// space and clipped to the plot rectangle. The dense bundle grid
-/// (1024 points) would merge into a solid band if every point got a
-/// marker, so placement is by travelled distance.
+/// Stamps markers along one curve, evenly spaced along the x-axis
+/// (~30 markers across the plot width, matching `spinorama-native-ui`)
+/// and clipped to the plot rectangle.
 fn draw_markers(
     img: &mut RgbImage,
     points: &[(f64, f64)],
@@ -2469,10 +2468,10 @@ fn draw_markers(
     color: Rgb<u8>,
     plot: (f64, f64, f64, f64),
 ) {
-    let spacing = 30.0 * f64::from(SS);
-    let radius = 4.5 * f64::from(SS);
     let (x0, y0, x1, y1) = plot;
-    let mut last: Option<(f64, f64)> = None;
+    let spacing = ((x1 - x0) / 30.0).max(20.0 * f64::from(SS));
+    let radius = 4.5 * f64::from(SS);
+    let mut last_x: Option<f64> = None;
     for &point in points {
         if !(point.0.is_finite() && point.1.is_finite()) {
             continue;
@@ -2480,12 +2479,10 @@ fn draw_markers(
         if point.0 < x0 || point.0 > x1 || point.1 < y0 || point.1 > y1 {
             continue;
         }
-        let due = last.is_none_or(|prev| {
-            ((point.0 - prev.0).powi(2) + (point.1 - prev.1).powi(2)).sqrt() >= spacing
-        });
+        let due = last_x.is_none_or(|prev_x| (point.0 - prev_x).abs() >= spacing);
         if due {
             draw_marker(img, point.0, point.1, radius, marker, color);
-            last = Some(point);
+            last_x = Some(point.0);
         }
     }
 }

@@ -10,7 +10,6 @@ import {
     getMetadata,
     assignOptions,
     getAllSpeakers,
-    getSpeakerDescriptor,
     constructSpeakerImageUrl,
     constructPreferredSpeakerImageUrl,
     constructCompareUrl,
@@ -18,8 +17,10 @@ import {
 } from './download.js';
 import { knownMeasurements } from './plot-labels.js';
 import { loadComparisonImage, loadPreferredSingleImage } from './comparison_images.js';
-import { hasBrowserPlotOptions, purgeMeasurementPlots, renderMeasurementPlot } from './measurement_plot.js';
+import { maybeRedirectToWasm } from './wasm_redirect.js';
 import { applyPlotLayout, loadOptions, STORAGE_KEY } from './graph_preferences.js';
+
+void maybeRedirectToWasm();
 
 function updateVersion(metaSpeakers, speaker, selector, origin, version) {
     const versions = Object.keys(metaSpeakers[speaker].measurements);
@@ -93,32 +94,8 @@ getMetadata()
             plotZone.classList.remove('graph-grid--compare-pair');
             for (const c of containers) {
                 c.style.display = 'none';
-                purgeMeasurementPlots(c);
                 c.replaceChildren();
             }
-        }
-
-        function displayPlot(container, measurement, sides, fallback) {
-            const options = loadOptions();
-            const graphs = sides.map(side => {
-                const { version, origin } = getSpeakerDescriptor(metaSpeakers, side.speaker, side.origin, side.version);
-                const versions = metaSpeakers[side.speaker].measurements;
-                const source = versions[version] ?? versions[version.replace(/_eq$/, '')];
-                return { speaker: side.speaker, version, origin, measurement, publicApi: source?.public_api };
-            });
-            options.colorful = localStorage.getItem('spinorama-graph-colors') === 'color';
-            if (!hasBrowserPlotOptions(options)) {
-                fallback();
-                return;
-            }
-            const plot = document.createElement('div');
-            container.append(plot);
-            renderMeasurementPlot(plot, graphs, options).then(rendered => {
-                if (!rendered && plot.isConnected) {
-                    plot.remove();
-                    fallback();
-                }
-            });
         }
 
         function showSideBySide(measurement, sides) {
@@ -126,12 +103,10 @@ getMetadata()
             plotZone.classList.add('graph-grid--compare-pair');
             sides.forEach((s, i) => {
                 containers[i].style.display = 'block';
-                displayPlot(containers[i], measurement, [s], () => {
-                    const img = makeImage(constructSpeakerImageUrl(metaSpeakers, measurement, s.speaker, s.origin, s.version), `${measurement} for ${s.speaker}`);
-                    containers[i].appendChild(img);
-                    const width = window.innerWidth * (window.devicePixelRatio || 1) > 1100 ? 1400 : 900;
-                    loadPreferredSingleImage(img, constructPreferredSpeakerImageUrl(metaSpeakers, measurement, s.speaker, s.origin, s.version, width));
-                });
+                const img = makeImage(constructSpeakerImageUrl(metaSpeakers, measurement, s.speaker, s.origin, s.version), `${measurement} for ${s.speaker}`);
+                containers[i].appendChild(img);
+                const width = window.innerWidth * (window.devicePixelRatio || 1) > 1100 ? 1400 : 900;
+                loadPreferredSingleImage(img, constructPreferredSpeakerImageUrl(metaSpeakers, measurement, s.speaker, s.origin, s.version, width));
             });
         }
 
@@ -149,15 +124,13 @@ getMetadata()
             clearPlots();
             containers[0].style.display = 'block';
             const width = window.innerWidth * (window.devicePixelRatio || 1) > 1100 ? 1400 : 900;
-            displayPlot(containers[0], measurement, sides, () => {
-                const img = makeImage(
-                    null,
-                    `${measurement} comparison: ${sides[0].speaker} vs ${sides[1].speaker}`
-                );
-                containers[0].appendChild(img);
-                loadComparisonImage(img, constructCompareUrl(metaSpeakers, measurement, sides[0], sides[1], width),
-                    () => { if (img.isConnected) showSideBySide(measurement, sides); });
-            });
+            const img = makeImage(
+                null,
+                `${measurement} comparison: ${sides[0].speaker} vs ${sides[1].speaker}`
+            );
+            containers[0].appendChild(img);
+            loadComparisonImage(img, constructCompareUrl(metaSpeakers, measurement, sides[0], sides[1], width),
+                () => { if (img.isConnected) showSideBySide(measurement, sides); });
         }
 
         function selectionUrl() {

@@ -1,9 +1,6 @@
-// @vitest-environment jsdom
-import { afterEach, expect, it, vi } from 'vitest';
-import { renderMeasurementPlot } from '../../src/website/measurement_plot.js';
+import { expect, it } from 'vitest';
 
-const origin = process.env.SPINORAMA_TEST_URL || 'https://dev.spinorama.org';
-const fetchData = globalThis.fetch;
+const origin = process.env.SPINORAMA_TEST_URL || 'https://measurements.dev.spinorama.org';
 
 function samples(axis) {
     if (Array.isArray(axis)) return axis;
@@ -15,16 +12,15 @@ function samples(axis) {
 }
 
 it.each([
-    ['Cambridge Audio LR S', 'ErinsAudioCorner', 'eac', ['Total Early Reflection']],
-    ['KEF R3', 'ASR', 'asr', ['Total Early Reflection', 'Floor Bounce', 'Ceiling Bounce']],
-])('renders public Early Reflections data for %s', async (speaker, source, version, names) => {
-    vi.stubGlobal('fetch', url => fetchData(new URL(url, origin), { signal: AbortSignal.timeout(12000) }));
-    const newPlot = vi.fn();
-    vi.stubGlobal('Plotly', { newPlot });
-    const host = document.body.appendChild(document.createElement('div'));
-    const graph = { speaker, origin: source, version, measurement: 'Early Reflections' };
-    expect(await renderMeasurementPlot(host, [graph], {})).toBe(true);
-    const [, traces] = newPlot.mock.calls[0];
+    ['Cambridge Audio LR S', 'eac', 'CEA2034', ['Early Reflections']],
+    ['KEF R3', 'asr', 'Early Reflections', ['Total Early Reflection', 'Floor Bounce', 'Ceiling Bounce']],
+])('serves public %s API data for %s', async (speaker, version, measurement, names) => {
+    const path = `/v1/speaker/${encodeURIComponent(speaker)}/version/${encodeURIComponent(version)}/measurements/${encodeURIComponent(measurement)}`;
+    const response = await fetch(new URL(path, origin), { signal: AbortSignal.timeout(12000) });
+    expect(response.status).toBe(200);
+    const payload = await response.json();
+    const figure = typeof payload === 'string' ? JSON.parse(payload) : payload;
+    const traces = figure.data || [];
     for (const name of names) {
         const trace = traces.find(entry => entry.name === name);
         expect(trace, name).toBeDefined();
@@ -33,9 +29,4 @@ it.each([
         expect(y).toHaveLength(x.length);
         expect(x.some((frequency, i) => frequency >= 950 && frequency <= 1050 && Number.isFinite(y[i]))).toBe(true);
     }
-});
-
-afterEach(() => {
-    document.body.replaceChildren();
-    vi.unstubAllGlobals();
 });

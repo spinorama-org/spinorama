@@ -22,6 +22,7 @@ server {
 	add_header Cache-Control "no-store" always;
 
 	# These regex locations must precede the shared image-cache location.
+	include /etc/nginx/snippets/portal-redirects-dev.conf;
 	include /etc/nginx/snippets/spinorama-dev-cache.conf;
 	include /etc/nginx/snippets/bot-protection-server.conf;
 }

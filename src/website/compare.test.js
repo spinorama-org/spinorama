@@ -69,12 +69,7 @@ it('opens a paired link with two individual images and restores it on Back', asy
         expect.stringMatching(/\/speakers\/Alpha%20One\/ASR\/asr\/On%20Axis\.webp$/),
         expect.stringMatching(/\/speakers\/Beta%20Two\/ASR\/asr_eq\/On%20Axis\.webp$/),
     ]);
-    expect(fetch.mock.calls.map(([url]) => url)).toEqual([
-        '/v1/speaker/Alpha%20One/version/asr/measurements/On%20Axis',
-        '/v1/speaker/Beta%20Two/version/asr_eq/measurements/On%20Axis',
-        '/speakers/Alpha%20One/ASR/asr/On%20Axis.json',
-        '/speakers/Beta%20Two/ASR/asr_eq/On%20Axis.json',
-    ]);
+    expect(fetch).not.toHaveBeenCalled();
 
     layout.value = 'overlay';
     layout.dispatchEvent(new Event('change', { bubbles: true }));

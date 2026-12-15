@@ -145,6 +145,7 @@ impl SpinoramaApp {
         cx: &mut Context<Self>,
     ) {
         self.catalog_refreshing = false;
+        #[cfg(not(target_family = "wasm"))]
         if crate::api::dev_site().is_some()
             && result
                 .as_ref()

@@ -11,13 +11,21 @@ test.each(['grid', 'standalone'])('%s coalesces rapid changes, retries 503, and 
     const html = (await readFile(resolve(root, decodeURIComponent(speakerPath.slice(1))), 'utf8'))
         .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '')
         .replace('</body>', '<script type="module" src="/graph-options.js"></script></body>');
-    const module = await readFile('src/website/graph_options.js');
+    const sourceRoot = resolve('src/website');
     const image = await readFile('dist/speakers/Topping MA4/ASR/asr/CEA2034.webp');
     const server = createServer(async (request, response) => {
         try {
             const path = new URL(request.url, 'http://localhost').pathname;
             if (path === speakerPath) return response.writeHead(200, { 'Content-Type': 'text/html' }).end(html);
-            if (path === '/graph-options.js') return response.writeHead(200, { 'Content-Type': 'text/javascript' }).end(module);
+            if (path === '/graph-options.js') {
+                return response.writeHead(200, { 'Content-Type': 'text/javascript' }).end(await readFile(resolve(sourceRoot, 'graph_options.js')));
+            }
+            if (path.endsWith('.js') && !path.slice(1).includes('/')) {
+                const sourceFile = resolve(sourceRoot, path.slice(1));
+                if (sourceFile.startsWith(sourceRoot + '/')) {
+                    return response.writeHead(200, { 'Content-Type': 'text/javascript' }).end(await readFile(sourceFile));
+                }
+            }
             const file = resolve(root, '.' + decodeURIComponent(path));
             if (!file.startsWith(root + '/')) return response.writeHead(404).end();
             const body = await readFile(file);

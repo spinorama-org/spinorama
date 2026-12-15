@@ -1,0 +1,38 @@
+##
+# Measurements subdomain (dev): serves the native-app download landing page at /
+# and the GPUI WebGPU/WASM + static measurement catalog routes.
+#
+# Prerequisites before enabling in /etc/nginx/sites-enabled/:
+#   1. DNS A/AAAA record for measurements.dev.spinorama.org -> this host
+#   2. sudo certbot certonly --nginx -d measurements.dev.spinorama.org
+##
+server {
+    include /etc/nginx/snippets/deny-repository-metadata.conf;
+    listen 443 ssl;
+    http2 on;
+    ssl_stapling off;
+    server_name measurements.dev.spinorama.org;
+    access_log /var/log/nginx/measurements-dev.access.log spinorama_bot;
+    error_log /var/log/nginx/measurements-dev.error.log warn;
+
+    ssl_certificate /etc/letsencrypt/live/measurements.dev.spinorama.org/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/measurements.dev.spinorama.org/privkey.pem;
+    include /etc/letsencrypt/options-ssl-nginx.conf;
+    ssl_dhparam /etc/letsencrypt/ssl-dhparams.pem;
+    include /etc/nginx/conf.d/headers-strict.conf;
+
+    root /var/www/html/spinorama-dev;
+    autoindex off;
+    index measurements_home.html index.html;
+    expires off;
+    add_header Cache-Control "no-store" always;
+
+    # Keep /index.html?static=1 (or /index.html) serving the static speaker catalog,
+    # while bare / serves measurements_home.html.
+    location = / {
+        try_files /measurements_home.html =404;
+    }
+
+    include /etc/nginx/snippets/spinorama-dev-cache.conf;
+    include /etc/nginx/snippets/bot-protection-server.conf;
+}

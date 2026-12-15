@@ -408,13 +408,14 @@
   height: auto;
 }
 
+.speaker-graphs img[hidden],
+.graph img[hidden] {
+  display: none;
+}
+
 .graph-grid > .graph-cell, .graph-pair > .graph-cell {
   min-width: 0;
   overflow: hidden;
-}
-
-.graph-grid > .graph-cell .js-plotly-plot {
-  width: 100% !important;
 }
 
 /* Hide the entire Columns row on pages where it doesn't apply (e.g. compare) */
@@ -1046,8 +1047,7 @@ svg { color: inherit; }
   filter: brightness(0.92) contrast(1.05);
 }
 
-/* Plotly graph containers */
-[data-theme="dark"] .js-plotly-plot,
+/* Graph containers */
 [data-theme="dark"] .plot-container {
   background-color: var(--md3-surface-container-lowest);
   border-radius: var(--md3-shape-small);
@@ -1144,10 +1144,6 @@ svg { color: inherit; }
   overflow: hidden;
 }
 
-.directivity-plot .js-plotly-plot {
-  width: 100% !important;
-}
-
 @media (max-width: 600px) {
   .desc-block-cols {
     flex-direction: column;
@@ -1175,10 +1171,6 @@ svg { color: inherit; }
   border: 1px solid var(--md3-outline-variant);
   margin-bottom: 0;
   overflow: hidden;
-}
-
-.desc-block .js-plotly-plot {
-  width: 100% !important;
 }
 
 [data-theme="dark"] .desc-block {

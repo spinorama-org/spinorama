@@ -87,7 +87,7 @@ WEBSITE_JS_FILES = (
     "eq_comparison_modal",
     "graph_options",
     "graph_preferences",
-    "measurement_plot",
+    "wasm_redirect",
     "index",
     "meta",
     "misc",
@@ -212,7 +212,6 @@ def adapt_imports(jscode, versions: dict[str, str], js_files: list[str], mini: s
     This is very very basic.
     """
     replacements = [
-        ("/js3rd/plotly-VERSION.min.js", "/js3rd/plotly-{}.min.js".format(versions["PLOTLY"])),
         (" from 'fuse.js';", " from '/js3rd/fuse-{}.min.mjs';".format(versions["FUSE"])),
         (
             " from 'handlebars.js';",
@@ -698,6 +697,28 @@ def main():
             )
             item_filename = cpaths.CPATH_DIST + "/" + item_name
             write_if_different(item_content, item_filename, force=False)
+
+        # Write 4-project portal page (dist/portal/index.html) and its assets,
+        # plus the measurements subdomain app-download landing page.
+        portal_src_dir = Path(cpaths.CPATH_WEBSITE) / "portal"
+        portal_dst_dir = Path(cpaths.CPATH_DIST) / "portal"
+        portal_dst_dir.mkdir(parents=True, exist_ok=True)
+        if portal_src_dir.is_dir():
+            for asset in portal_src_dir.iterdir():
+                if asset.is_file():
+                    shutil.copy2(asset, portal_dst_dir / asset.name)
+        portal_html = mako_templates.get_template("portal.html")
+        write_if_different(
+            portal_html.render(site=site, is_dev=flag_dev, versions=versions),
+            str(portal_dst_dir / "index.html"),
+            force=False,
+        )
+        measurements_home_html = mako_templates.get_template("measurements_home.html")
+        write_if_different(
+            measurements_home_html.render(site=site, is_dev=flag_dev, versions=versions),
+            f"{cpaths.CPATH_DIST}/measurements_home.html",
+            force=False,
+        )
 
     except KeyError as key_error:
         print("Generating various html files failed with {}".format(key_error))

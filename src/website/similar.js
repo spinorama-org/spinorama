@@ -16,8 +16,10 @@ import {
 } from './download.js';
 import { knownMeasurements } from './plot-labels.js';
 import { loadComparisonImage, loadPreferredSingleImage } from './comparison_images.js';
-import { hasBrowserPlotOptions, purgeMeasurementPlots, renderMeasurementPlot } from './measurement_plot.js';
-import { applyPlotLayout, loadOptions } from './graph_preferences.js';
+import { maybeRedirectToWasm } from './wasm_redirect.js';
+import { applyPlotLayout } from './graph_preferences.js';
+
+void maybeRedirectToWasm();
 
 function getNearSpeakers(metadata) {
     const metaSpeakers = {};
@@ -64,7 +66,6 @@ getMetadata()
         }
 
         function pairInto(container, measurement, nameA, nameB) {
-            purgeMeasurementPlots(container);
             container.replaceChildren();
             container.classList.remove('graph-similar-pair');
             // Stacked like the Python site: the reference speaker on
@@ -81,11 +82,8 @@ getMetadata()
                 );
                 for (const [index, speaker] of [nameA, nameB].entries()) {
                     const image = container.querySelectorAll('figure img')[index];
-                    const loadPicture = () => {
-                        image.src = constructSpeakerImageUrl(metaSpeakers, measurement, speaker, null, null);
-                        loadPreferredSingleImage(image, constructPreferredSpeakerImageUrl(metaSpeakers, measurement, speaker, null, null, 900));
-                    };
-                    plotWhenVisible(image, [speaker], measurement, loadPicture);
+                    image.src = constructSpeakerImageUrl(metaSpeakers, measurement, speaker, null, null);
+                    loadPreferredSingleImage(image, constructPreferredSpeakerImageUrl(metaSpeakers, measurement, speaker, null, null, 900));
                 }
             };
             if (!isCompareOverlayMeasurement(measurement)) {
@@ -98,51 +96,12 @@ getMetadata()
             );
             container.appendChild(figure);
             const image = figure.querySelector('img');
-            plotWhenVisible(image, [nameA, nameB], measurement, () => {
-                loadComparisonImage(image,
-                    constructCompareUrl(metaSpeakers, measurement, defaultSide(nameA), defaultSide(nameB), 900),
-                    () => { if (image.isConnected) showSideBySide(); });
-            });
+            loadComparisonImage(image,
+                constructCompareUrl(metaSpeakers, measurement, defaultSide(nameA), defaultSide(nameB), 900),
+                () => { if (image.isConnected) showSideBySide(); });
         }
 
-        function plotWhenVisible(image, names, measurement, fallback) {
-            const options = loadOptions();
-            options.colorful = localStorage.getItem('spinorama-graph-colors') === 'color';
-            if (!hasBrowserPlotOptions(options)) {
-                fallback();
-                return;
-            }
-            const element = document.createElement('div');
-            image.before(element);
-            const graphs = names.map(speaker => {
-                const { default_measurement: version, measurements } = metaSpeakers[speaker];
-                return { speaker, measurement, version, origin: measurements[version]?.origin, publicApi: measurements[version]?.public_api };
-            });
-            const draw = () => renderMeasurementPlot(element, graphs, options).then(rendered => {
-                if (!element.isConnected) return;
-                if (rendered) image.remove();
-                else {
-                    element.remove();
-                    fallback();
-                }
-            });
-            if (typeof IntersectionObserver === 'undefined') {
-                draw();
-                return;
-            }
-            const observer = new IntersectionObserver(entries => {
-                if (entries.some(entry => entry.isIntersecting)) {
-                    observer.disconnect();
-                    draw();
-                }
-            }, { rootMargin: '300px' });
-            pendingObservers.push(observer);
-            observer.observe(image.parentElement);
-        }
-
-        const pendingObservers = [];
         function renderPlots() {
-            pendingObservers.splice(0).forEach(observer => observer.disconnect());
             const speakerName = speakerSelector.value;
             const graphName = graphSelector.value;
             const neighbors = [];
@@ -156,7 +115,6 @@ getMetadata()
                 if (!el) continue;
                 if (i < neighbors.length) pairInto(el, graphName, speakerName, neighbors[i]);
                 else {
-                    purgeMeasurementPlots(el);
                     el.replaceChildren();
                 }
             }

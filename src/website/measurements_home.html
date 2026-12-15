@@ -1,0 +1,425 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Spinorama — Speaker &amp; Headphone Measurements</title>
+  <meta name="description" content="Download the native Spinorama app for macOS, Linux, and Windows for instant offline speaker &amp; headphone measurements, 120 fps 3D directivity, and AutoEQ — or launch the WebGPU web app." />
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+  <style>
+    :root {
+      --bg: #f6f6f2;
+      --surface: #ffffff;
+      --surface-alt: #efefe9;
+      --border: #e2e1d8;
+      --text: #181a18;
+      --muted: #555952;
+      --accent: #1b3530;
+      --accent-fg: #f6f6f2;
+      --badge-bg: #e4ebe7;
+      --badge-fg: #1b3530;
+      --ok: #1b7a4e;
+      --shadow: 0 6px 28px rgba(24, 26, 24, 0.08);
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #111312;
+        --surface: #181c1a;
+        --surface-alt: #1f2522;
+        --border: #2a302d;
+        --text: #eef0ec;
+        --muted: #a1aaa4;
+        --accent: #7cb3a4;
+        --accent-fg: #0e1614;
+        --badge-bg: #202c28;
+        --badge-fg: #b9ddd2;
+        --ok: #6dd3a0;
+        --shadow: 0 10px 34px rgba(0, 0, 0, 0.4);
+      }
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      line-height: 1.55;
+      -webkit-font-smoothing: antialiased;
+    }
+    a { color: inherit; }
+    .topbar {
+      max-width: 1120px;
+      margin: 0 auto;
+      padding: 20px 24px 0;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      font-size: 0.92rem;
+    }
+    .topbar a {
+      text-decoration: none;
+      color: var(--muted);
+      font-weight: 500;
+    }
+    .topbar a:hover { color: var(--text); }
+    .topbar-brand {
+      font-weight: 700;
+      color: var(--text) !important;
+      font-size: 1rem;
+    }
+    .topbar-links {
+      display: flex;
+      gap: 18px;
+      flex-wrap: wrap;
+    }
+    .wrap {
+      max-width: 1120px;
+      margin: 0 auto;
+      padding: 36px 24px 80px;
+    }
+    .hero {
+      display: grid;
+      grid-template-columns: 1.15fr 0.85fr;
+      gap: 40px;
+      align-items: center;
+      margin-bottom: 64px;
+    }
+    @media (max-width: 860px) {
+      .hero { grid-template-columns: 1fr; gap: 28px; }
+      .wrap { padding: 24px 16px 60px; }
+    }
+    .badge {
+      display: inline-block;
+      font-size: 12px;
+      font-weight: 600;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      padding: 4px 11px;
+      border-radius: 999px;
+      background: var(--badge-bg);
+      color: var(--badge-fg);
+      margin-bottom: 14px;
+    }
+    h1 {
+      margin: 0 0 14px;
+      font-size: clamp(2rem, 4.2vw, 3rem);
+      font-weight: 700;
+      letter-spacing: -0.025em;
+      line-height: 1.12;
+    }
+    .lead {
+      margin: 0 0 24px;
+      font-size: 1.08rem;
+      color: var(--muted);
+    }
+    .cta-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      margin-bottom: 16px;
+    }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      padding: 12px 20px;
+      border-radius: 12px;
+      font-weight: 600;
+      font-size: 0.98rem;
+      text-decoration: none;
+      border: 1px solid transparent;
+      transition: transform 0.15s ease, opacity 0.15s ease, border-color 0.15s ease;
+    }
+    .btn:hover { transform: translateY(-1px); }
+    .btn-primary {
+      background: var(--accent);
+      color: var(--accent-fg);
+    }
+    .btn-primary:hover { opacity: 0.92; }
+    .btn-secondary {
+      background: var(--surface);
+      color: var(--text);
+      border-color: var(--border);
+    }
+    .btn-secondary:hover { border-color: var(--accent); }
+    .platforms {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px 14px;
+      font-size: 0.88rem;
+      color: var(--muted);
+      margin-bottom: 14px;
+    }
+    .platforms a {
+      text-decoration: underline;
+      text-underline-offset: 3px;
+    }
+    .platforms .soon {
+      opacity: 0.72;
+    }
+    .static-link {
+      font-size: 0.88rem;
+      color: var(--muted);
+    }
+    .static-link a {
+      text-decoration: underline;
+      text-underline-offset: 3px;
+    }
+    .hero-visual {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      overflow: hidden;
+      box-shadow: var(--shadow);
+    }
+    .hero-visual img {
+      display: block;
+      width: 100%;
+      height: auto;
+    }
+    h2 {
+      margin: 0 0 10px;
+      font-size: clamp(1.5rem, 2.8vw, 2rem);
+      letter-spacing: -0.02em;
+    }
+    .section-sub {
+      margin: 0 0 28px;
+      color: var(--muted);
+      max-width: 680px;
+    }
+    .reasons {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 18px;
+      margin-bottom: 56px;
+    }
+    @media (max-width: 860px) {
+      .reasons { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+    @media (max-width: 560px) {
+      .reasons { grid-template-columns: 1fr; }
+    }
+    .reason {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 20px 22px;
+    }
+    .reason h3 {
+      margin: 0 0 8px;
+      font-size: 1.05rem;
+    }
+    .reason p {
+      margin: 0;
+      font-size: 0.93rem;
+      color: var(--muted);
+    }
+    .compare-box {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      overflow: hidden;
+      margin-bottom: 48px;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.94rem;
+    }
+    th, td {
+      padding: 13px 18px;
+      text-align: left;
+      border-bottom: 1px solid var(--border);
+    }
+    tr:last-child td { border-bottom: 0; }
+    th {
+      background: var(--surface-alt);
+      font-weight: 600;
+    }
+    .yes { color: var(--ok); font-weight: 600; }
+    .muted { color: var(--muted); }
+    footer {
+      text-align: center;
+      color: var(--muted);
+      font-size: 0.9rem;
+    }
+    footer a {
+      color: var(--text);
+      text-decoration: none;
+    }
+    footer a:hover { text-decoration: underline; }
+  </style>
+</head>
+<body>
+  <%
+    portal_url = "https://dev.spinorama.org/" if is_dev else "https://www.spinorama.org/"
+    releases_url = "https://github.com/spinorama-org/spinorama/releases/latest"
+  %>
+  <nav class="topbar" aria-label="Top navigation">
+    <a class="topbar-brand" href="${portal_url}">&larr; Spinorama Projects</a>
+    <div class="topbar-links">
+      <a href="/app/">Web App (WebGPU)</a>
+      <a href="/index.html?static=1">Static Catalog</a>
+      <a href="/scores.html">Ranking</a>
+      <a href="https://github.com/spinorama-org/spinorama">GitHub &#8599;</a>
+    </div>
+  </nav>
+
+  <main class="wrap">
+    <section class="hero">
+      <div>
+        <span class="badge">Native Rust + GPUI App</span>
+        <h1>Explore 1,100+ loudspeaker &amp; headphone measurements natively.</h1>
+        <p class="lead">
+          Get the full Spinorama experience with the native desktop app &mdash;
+          instant startup, offline catalog, 120&nbsp;fps 3D directivity, and local
+          AutoEQ export. Prefer to stay in your browser? Launch the same Rust app
+          via WebGPU.
+        </p>
+
+        <div class="cta-row">
+          <a id="primary-download" class="btn btn-primary" href="${releases_url}">
+            Download Native App
+          </a>
+          <a class="btn btn-secondary" href="/app/">
+            Launch Web App (WebGPU) &rarr;
+          </a>
+        </div>
+
+        <div class="platforms">
+          <span>Desktop:</span>
+          <a href="${releases_url}">macOS</a>
+          <a href="${releases_url}">Linux</a>
+          <a href="${releases_url}">Windows</a>
+          <span class="soon">&middot; iOS &amp; Android coming soon</span>
+        </div>
+
+        <p class="static-link">
+          No WebGPU or want plain HTML?
+          <a href="/index.html?static=1">Browse the static catalog</a> &middot;
+          <a href="/scores.html">Rankings</a> &middot;
+          <a href="/compare.html?static=1">Compare</a>
+        </p>
+      </div>
+
+      <div class="hero-visual">
+        <img src="/portal/project-spinorama.webp" alt="Spinorama native measurement viewer" width="1200" height="733" />
+      </div>
+    </section>
+
+    <section aria-labelledby="why-native">
+      <h2 id="why-native">Why the native app is better</h2>
+      <p class="section-sub">
+        The web version runs the exact same Rust &amp; GPUI code via WebAssembly and
+        WebGPU, but the native binary removes browser overhead and unlocks local workflows.
+      </p>
+
+      <div class="reasons">
+        <article class="reason">
+          <h3>Instant startup, zero download wait</h3>
+          <p>
+            Opens in milliseconds without fetching a 7.6&nbsp;MB compressed WASM
+            bundle or waiting for browser shader compilation on every visit.
+          </p>
+        </article>
+        <article class="reason">
+          <h3>Offline catalog &amp; saved graphs</h3>
+          <p>
+            Caches the full speaker and headphone catalogue locally on disk so
+            search, filtering, and saved views work even without an internet connection.
+          </p>
+        </article>
+        <article class="reason">
+          <h3>Native GPU performance</h3>
+          <p>
+            Renders directly on Metal, Vulkan, or DirectX with full multi-core
+            background threads and no WebGPU browser memory caps.
+          </p>
+        </article>
+        <article class="reason">
+          <h3>Local AutoEQ &amp; file export</h3>
+          <p>
+            Compute parametric EQ locally, export APO / Roon / Wavelet / PDF / PNG / CSV
+            files straight to disk, and import your own measurements.
+          </p>
+        </article>
+        <article class="reason">
+          <h3>Synced multi-speaker comparison</h3>
+          <p>
+            Rotate paired 3D directivity contours and globes in lockstep, overlay
+            curves with custom smoothing, and keep persistent preferences.
+          </p>
+        </article>
+        <article class="reason">
+          <h3>Open source &amp; private</h3>
+          <p>
+            No tracking, no accounts, no Electron bloat &mdash; a single native Rust
+            binary built with GPUI-Toolkit.
+          </p>
+        </article>
+      </div>
+    </section>
+
+    <section class="compare-box" aria-label="Native app vs Web app comparison">
+      <table>
+        <thead>
+          <tr>
+            <th>Capability</th>
+            <th>Native App (Recommended)</th>
+            <th>Web App (WASM + WebGPU)</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Startup &amp; memory</td>
+            <td class="yes">Instant, native memory</td>
+            <td class="muted">~7.6 MB WASM download</td>
+          </tr>
+          <tr>
+            <td>3D contours, globes &amp; synced compare</td>
+            <td class="yes">Native Metal / Vulkan / DX12</td>
+            <td class="yes">WebGPU (Chrome, Edge, Safari)</td>
+          </tr>
+          <tr>
+            <td>Offline catalogue &amp; saved measurements</td>
+            <td class="yes">Full local disk cache</td>
+            <td class="muted">Online only</td>
+          </tr>
+          <tr>
+            <td>Local file export &amp; measurement import</td>
+            <td class="yes">Direct filesystem access</td>
+            <td class="muted">Browser sandboxed</td>
+          </tr>
+          <tr>
+            <td>Install required</td>
+            <td class="muted">One-time download</td>
+            <td class="yes">Zero install</td>
+          </tr>
+        </tbody>
+      </table>
+    </section>
+
+    <footer>
+      <strong>Spinorama</strong> &middot;
+      <a href="${portal_url}">All Projects</a> &middot;
+      <a href="https://github.com/spinorama-org/spinorama">Source Code</a> &middot;
+      <a href="/docs/index.html">Documentation</a>
+    </footer>
+  </main>
+
+  <script>
+    (function () {
+      const btn = document.getElementById('primary-download');
+      if (!btn) return;
+      const ua = navigator.userAgent || '';
+      const platform = (navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || ua;
+      if (/Mac/i.test(platform)) btn.textContent = 'Download for macOS';
+      else if (/Win/i.test(platform)) btn.textContent = 'Download for Windows';
+      else if (/Linux/i.test(platform) && !/Android/i.test(ua)) btn.textContent = 'Download for Linux';
+    })();
+  </script>
+</body>
+</html>

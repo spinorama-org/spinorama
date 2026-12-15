@@ -65,7 +65,7 @@ export function isDynamicMeasurement(measurement) {
     return DYNAMIC_MEASUREMENTS.has(measurement);
 }
 
-import { hasBrowserPlotOptions, purgeMeasurementPlots, renderMeasurementPlot } from './measurement_plot.js';
+import { maybeRedirectToWasm } from './wasm_redirect.js';
 import { DEFAULTS, STORAGE_KEY, loadOptions, applyPlotLayout } from './graph_preferences.js';
 
 export function parseGraphPath(pathname) {
@@ -159,15 +159,11 @@ export function isDefaultOptions(options) {
 }
 
 function showPicture(target) {
-    if (target.interactive) {
-        purgeMeasurementPlots(target.interactive);
-        target.interactive.replaceChildren();
-        target.interactive.hidden = true;
-    }
     target.img.hidden = false;
 }
 
 export function initGraphOptions() {
+    void maybeRedirectToWasm();
     const bar = document.getElementById('graph-options');
     if (!bar) return;
     applyPlotLayout();
@@ -183,6 +179,43 @@ export function initGraphOptions() {
     }).filter(target => target.info && isDynamicMeasurement(target.info.measurement));
     if (!targets.length) { bar.remove(); return; }
     const options = loadOptions();
+    const isContourLike = name => name.includes(' Contour') || name.includes(' Globe');
+    const isRadar = name => name.includes(' Radar');
+    const allContour = targets.every(t => isContourLike(t.info.measurement));
+    const allRadar = targets.every(t => isRadar(t.info.measurement));
+    const hideControl = name => {
+        const el = bar.querySelector(`[name="${name}"]`);
+        const wrapper = el?.closest('.control');
+        if (wrapper) wrapper.hidden = true;
+    };
+    if (allContour) {
+        for (const name of ['trend', 'zones', 'annotations', 'legend', 'smooth', 'splrange']) {
+            hideControl(name);
+        }
+        const fieldRow = bar.querySelector('.field');
+        const resetWrapper = bar.querySelector('[data-action="reset"]')?.closest('.control');
+        if (fieldRow && !bar.querySelector('[name="contour_scale"]')) {
+            const scaleWrap = document.createElement('span');
+            scaleWrap.className = 'control';
+            scaleWrap.innerHTML = '<label>Colorscale <span class="select is-small"><select name="contour_scale">'
+                + '<option value="default">Default</option><option value="viridis">Viridis</option>'
+                + '<option value="plasma">Plasma</option><option value="cool">Cool</option>'
+                + '<option value="hot">Hot</option></select></span></label>';
+            const barWrap = document.createElement('label');
+            barWrap.className = 'control checkbox';
+            barWrap.innerHTML = '<input type="checkbox" name="colorbar" checked> Colorbar';
+            if (resetWrapper) {
+                fieldRow.insertBefore(scaleWrap, resetWrapper);
+                fieldRow.insertBefore(barWrap, resetWrapper);
+            } else {
+                fieldRow.append(scaleWrap, barWrap);
+            }
+        }
+    } else if (allRadar) {
+        for (const name of ['trend', 'zones', 'annotations', 'smooth', 'splrange']) {
+            hideControl(name);
+        }
+    }
     const fields = {
         trend: bar.querySelector('[name="trend"]'),
         zones: bar.querySelector('[name="zones"]'),
@@ -191,12 +224,15 @@ export function initGraphOptions() {
         legend: bar.querySelector('[name="legend"]'),
         smooth: bar.querySelector('[name="smooth"]'),
         splrange: bar.querySelector('[name="splrange"]'),
+        contour_scale: bar.querySelector('[name="contour_scale"]'),
+        colorbar: bar.querySelector('[name="colorbar"]'),
     };
-    for (const key of ['trend', 'zones', 'annotations', 'grid', 'legend']) {
+    for (const key of ['trend', 'zones', 'annotations', 'grid', 'legend', 'colorbar']) {
         if (fields[key]) fields[key].checked = options[key];
     }
     if (fields.smooth) fields.smooth.value = options.smooth;
     if (fields.splrange) fields.splrange.value = options.splrange;
+    if (fields.contour_scale) fields.contour_scale.value = options.contour_scale;
 
     let observer;
     const visible = new Set();
@@ -204,14 +240,6 @@ export function initGraphOptions() {
     for (const target of targets) {
         target.wanted = target.staticSrc;
         target.applied = target.staticSrc;
-        const product = document.body.dataset.productName;
-        if (product && !target.info.version.endsWith('filters') && target.info.kind !== 'speaker-overview' &&
-            target.img.dataset.publicApi !== 'false') {
-            target.measurement = { ...target.info, speaker: product };
-            target.interactive = document.createElement('div');
-            target.interactive.hidden = true;
-            target.img.after(target.interactive);
-        }
         target.status = document.createElement('span');
         target.status.setAttribute('role', 'status');
         target.img.after(target.status);
@@ -227,25 +255,6 @@ export function initGraphOptions() {
                 target.loading = source;
                 let picture = target.fallback;
                 try {
-                    if (target.useBrowserPlot) {
-                        // Plotly needs a connected element with its final width for layout.
-                        const candidate = document.createElement('div');
-                        candidate.style.cssText = 'height:0; overflow:hidden; visibility:hidden';
-                        target.interactive.after(candidate);
-                        const plotted = await renderMeasurementPlot(candidate, [target.measurement], target.options);
-                        if (plotted && source === target.wanted) {
-                            purgeMeasurementPlots(target.interactive);
-                            target.interactive.remove();
-                            candidate.removeAttribute('style');
-                            target.interactive = candidate;
-                            img.hidden = true;
-                            target.applied = source;
-                            continue;
-                        }
-                        purgeMeasurementPlots(candidate);
-                        candidate.remove();
-                        if (source !== target.wanted) continue;
-                    }
                     if (picture !== staticSrc) {
                         for (let attempt = 0; ; attempt++) {
                             const response = await fetch(picture);
@@ -333,11 +342,9 @@ export function initGraphOptions() {
         const defaults = isDefaultOptions(effective);
         const needsDynamic = info.measurement === 'Group Delay' || needsOverlay || needsSurface || isGlobe || !defaults;
         const source = needsDynamic ? buildGraphUrl(info, effective, 1400) : staticSrc;
-        target.useBrowserPlot = Boolean(target.interactive) && !isGlobe && hasBrowserPlotOptions(effective);
-        target.useSavedPictureOnError = defaults && (isGlobe || (target.useBrowserPlot && needsDynamic));
-        target.options = { ...effective, onAxisGroupDelay: needsOverlay };
+        target.useSavedPictureOnError = defaults && isGlobe;
         target.fallback = source;
-        target.wanted = target.useBrowserPlot ? buildGraphUrl(info, effective, 1400) : source;
+        target.wanted = source;
         target.failed = false;
         const pending = target.wanted !== target.applied || Boolean(target.loading);
         img.style.visibility = pending ? 'hidden' : '';
@@ -347,11 +354,12 @@ export function initGraphOptions() {
         queueMicrotask(renderNext);
     };
     const apply = () => {
-        for (const key of ['trend', 'zones', 'annotations', 'grid', 'legend']) {
+        for (const key of ['trend', 'zones', 'annotations', 'grid', 'legend', 'colorbar']) {
             if (fields[key]) options[key] = fields[key].checked;
         }
         if (fields.smooth) options.smooth = fields.smooth.value;
         if (fields.splrange) options.splrange = fields.splrange.value;
+        if (fields.contour_scale) options.contour_scale = fields.contour_scale.value;
         try {
             localStorage.setItem(STORAGE_KEY, JSON.stringify(options));
         } catch {
@@ -376,8 +384,7 @@ export function initGraphOptions() {
             }
         });
         for (const target of targets) {
-            // Observe the cell after the fallback image is hidden.
-            const cell = target.interactive ? target.img.parentElement : target.img;
+            const cell = target.img;
             byImage.set(cell, target);
             observer.observe(cell);
             target.observed = cell;
@@ -387,11 +394,12 @@ export function initGraphOptions() {
     window.addEventListener('spinorama-config-change', () => { applyPlotLayout(); updateGroupDelayVisibility(); targets.forEach(updateImage); });
     bar.addEventListener('change', apply);
     bar.querySelector('[data-action="reset"]')?.addEventListener('click', () => {
-        for (const key of ['trend', 'zones', 'annotations', 'grid', 'legend']) {
+        for (const key of ['trend', 'zones', 'annotations', 'grid', 'legend', 'colorbar']) {
             if (fields[key]) fields[key].checked = DEFAULTS[key];
         }
         if (fields.smooth) fields.smooth.value = DEFAULTS.smooth;
         if (fields.splrange) fields.splrange.value = DEFAULTS.splrange;
+        if (fields.contour_scale) fields.contour_scale.value = DEFAULTS.contour_scale;
         apply();
     });
 

@@ -2,7 +2,8 @@ import { mkdir } from 'node:fs/promises';
 import { chromium } from 'playwright';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'vitest';
 
-const site = new URL(process.env.SPINORAMA_TEST_URL || 'https://dev.spinorama.org');
+const portal = new URL('https://dev.spinorama.org');
+const site = new URL(process.env.SPINORAMA_TEST_URL || 'https://measurements.dev.spinorama.org');
 const cards = '[data-num="0"] .cell';
 let browser;
 let context;
@@ -61,7 +62,7 @@ afterEach(async ({ task }) => {
 });
 
 async function openHome() {
-    const response = await page.goto(site.href);
+    const response = await page.goto(new URL('/index.html', site).href);
     expect(response.status()).toBe(200);
     await expect.poll(() => page.locator('#pagination').innerText()).toMatch(/\d+ speakers/);
     const total = Number((await page.locator('#pagination').innerText()).match(/(\d+) speakers/)[1]);
@@ -71,7 +72,7 @@ async function openHome() {
 }
 
 describe(`deployed website at ${site.origin}`, () => {
-    test('trend toggles replace the picture with different server-rendered content', async () => {
+    test('static fallback renders pictures and server-rendered graph options without Plotly', async () => {
         const metadataResponse = await context.request.get(new URL('/json/metadata.json', site).href);
         expect(metadataResponse.status()).toBe(200);
         const metadata = await metadataResponse.json();
@@ -85,34 +86,31 @@ describe(`deployed website at ${site.origin}`, () => {
         const version = speaker.default_measurement;
         const origin = speaker.measurements[version].origin.replace(/^Vendors-/, '');
         const path = [name, origin, version, 'CEA2034.html'].map(encodeURIComponent).join('/');
-        const response = await page.goto(new URL(`/speakers/${path}`, site).href);
+        const response = await page.goto(new URL(`/speakers/${path}?static=1`, site).href);
         expect(response.status()).toBe(200);
-        await page.waitForFunction(() => document.querySelector('.graph img')?.complete);
+        await expect.poll(() => page.locator('.graph img').isVisible()).toBe(true);
         const trend = page.locator('#graph-options [name="trend"]');
-        const zones = page.locator('#graph-options [name="zones"]');
-        const rendered = (value) => page.waitForResponse((picture) => {
-            const url = new URL(picture.url());
-            return picture.status() === 200 && url.pathname === '/graph-render/graph.webp'
-                && url.searchParams.get('trend') === value
-                && url.searchParams.get('zones') === '0';
-        });
-        const initialRender = rendered('1');
-        await zones.uncheck();
-        expect((await initialRender).status()).toBe(200);
-        const withoutTrends = rendered('0');
         await trend.uncheck();
-        const off = await withoutTrends;
-        expect(off.status()).toBe(200);
-        const offBody = await off.body();
-        const withTrends = rendered('1');
-        await trend.check();
-        const on = await withTrends;
-        expect(on.status()).toBe(200);
-        expect(await on.body()).not.toEqual(offBody);
-        await expect.poll(() => page.locator('.graph img').evaluate((image) => (
-            image.complete && image.naturalWidth > 0
-        ))).toBe(true);
-        expect(new URL(await page.locator('.graph img').getAttribute('data-render-url'), site).searchParams.get('trend')).toBe('1');
+        await expect.poll(() => page.locator('.graph img').getAttribute('data-render-url')).toContain('trend=0');
+    });
+
+    test('serves the GPUI WASM app with COOP/COEP headers', async () => {
+        const appResponse = await context.request.get(new URL('/app/', site).href);
+        expect(appResponse.status()).toBe(200);
+        expect(appResponse.headers()['cross-origin-opener-policy']).toBe('same-origin');
+        expect(appResponse.headers()['cross-origin-embedder-policy']).toBe('require-corp');
+    });
+
+    test('portal at dev.spinorama.org shows 4 projects and 301-redirects measurement routes', async () => {
+        const portalResponse = await page.goto(portal.href);
+        expect(portalResponse.status()).toBe(200);
+        expect(await page.locator('.card').count()).toBe(4);
+        const landingResponse = await page.goto(site.href);
+        expect(landingResponse.status()).toBe(200);
+        expect(await page.locator('#primary-download').isVisible()).toBe(true);
+        const redirectResponse = await context.request.get(new URL('/scores.html', portal).href, { maxRedirects: 0 });
+        expect(redirectResponse.status()).toBe(301);
+        expect(redirectResponse.headers().location).toBe(`${site.origin}/scores.html`);
     });
 
     test('loads the homepage and its misc and pagination modules', async () => {

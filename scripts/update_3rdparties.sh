@@ -6,7 +6,6 @@ set -eu
 HANDLEBARS=4.7.10
 BULMA=1.0.4
 FUSE=7.5.0
-PLOTLY=4.1.2
 # end section
 
 ASSETS=./dist
@@ -24,6 +23,3 @@ cp node_modules/handlebars/dist/handlebars.min.js "${ASSETS_JS}/handlebars-${HAN
 
 # FUSE.JS
 cp node_modules/fuse.js/dist/fuse.min.mjs ${ASSETS_JS}/fuse-${FUSE}.min.mjs
-
-
-cp node_modules/plotly.js-dist-min/plotly.min.js "${ASSETS_JS}/plotly-${PLOTLY}.min.js"

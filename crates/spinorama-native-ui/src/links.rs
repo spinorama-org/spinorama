@@ -63,15 +63,48 @@ pub(crate) fn website_url(raw: &str) -> Result<Url, &'static str> {
         url = Url::parse(&format!("{}{suffix}", SITE.trim_end_matches('/')))
             .map_err(|_| INVALID_ADDRESS)?;
     }
-    if !matches!(url.scheme(), "http" | "https")
-        || !matches!(url.host_str(), Some("spinorama.org" | "www.spinorama.org"))
-    {
+    let allowed_host = matches!(
+        url.host_str(),
+        Some(
+            "spinorama.org"
+                | "www.spinorama.org"
+                | "dev.spinorama.org"
+                | "measurements.spinorama.org"
+                | "measurements.dev.spinorama.org"
+        )
+    );
+    #[cfg(target_family = "wasm")]
+    let allowed_host = allowed_host
+        || web_sys::window()
+            .and_then(|window| window.location().hostname().ok())
+            .is_some_and(|host| url.host_str() == Some(host.as_str()));
+    if !matches!(url.scheme(), "http" | "https") || !allowed_host {
         return Err(INVALID_ADDRESS);
     }
     if url.scheme() == "http" {
         url.set_scheme("https").map_err(|()| INVALID_ADDRESS)?;
     }
     Ok(url)
+}
+
+#[cfg(target_family = "wasm")]
+pub(crate) fn wasm_initial_open_url() -> Option<String> {
+    let location = web_sys::window()?.location();
+    let href = location.href().ok()?;
+    let current = Url::parse(&href).ok()?;
+    let open = current
+        .query_pairs()
+        .find_map(|(key, value)| (key == "open").then(|| value.into_owned()))?;
+    let trimmed = open.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.starts_with('/') {
+        let origin = location.origin().ok()?;
+        Some(format!("{}{trimmed}", origin.trim_end_matches('/')))
+    } else {
+        Some(trimmed.to_owned())
+    }
 }
 
 impl Link {

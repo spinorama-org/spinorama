@@ -59,19 +59,11 @@ class CORSRequestHandler(SimpleHTTPRequestHandler):
                 return
         if self.graph_socket and self.live_graph_scripts:
             match = re.fullmatch(
-                r"/js/(theme|customization|graph_options|graph_preferences)(?:-v[0-9]+(?:\.min)?)?\.js",
+                r"/js/(theme|customization|graph_options|graph_preferences|wasm_redirect)(?:-v[0-9]+(?:\.min)?)?\.js",
                 self.path.split("?", 1)[0],
             )
             if match:
                 source = (ROOT / "src/website" / f"{match.group(1)}.js").read_text(encoding="utf-8")
-                if match.group(1) == "graph_options":
-                    # Measurement plots use the built module to resolve the Plotly asset.
-                    bundle_path = Path(self.translate_path(self.path))
-                    if bundle_path.is_file():
-                        bundled = bundle_path.read_text(encoding="utf-8")
-                        match_import = re.search(r"""['"](/js/measurement_plot-[^'"]+\.js)['"]""", bundled)
-                        if match_import:
-                            source = source.replace("./measurement_plot.js", match_import[1])
                 self.send_javascript(source.encode("utf-8"))
                 return
         super().do_GET()
