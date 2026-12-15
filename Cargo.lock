@@ -7349,7 +7349,7 @@ dependencies = [
 
 [[package]]
 name = "spinorama-api"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "annotations_rust",
  "anyhow",
@@ -7367,11 +7367,11 @@ dependencies = [
 
 [[package]]
 name = "spinorama-dsp"
-version = "0.2.2"
+version = "0.2.3"
 
 [[package]]
 name = "spinorama-generate"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "annotations_rust",
  "anyhow",
@@ -7398,7 +7398,7 @@ dependencies = [
 
 [[package]]
 name = "spinorama-native-ui"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "annotations_rust",
  "autoeq-workflow",
@@ -7436,7 +7436,7 @@ dependencies = [
 
 [[package]]
 name = "spinorama-native-ui-android"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "android-activity",
  "android_logger",
@@ -7451,7 +7451,7 @@ dependencies = [
 
 [[package]]
 name = "spinorama-native-ui-ios"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "gpui-ios",
  "gpui-ui-kit",

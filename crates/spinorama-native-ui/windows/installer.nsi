@@ -3,7 +3,7 @@ Unicode true
 !include "x64.nsh"
 
 !ifndef VERSION
-  !define VERSION "0.2.2"
+  !define VERSION "0.2.3"
 !endif
 !ifndef ICON
   !define ICON "datas/icons/favicon.ico"

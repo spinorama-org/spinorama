@@ -220,6 +220,11 @@ microsoft-store *args:
 native-ui-linux-deb:
     sh crates/spinorama-native-ui/linux/package-deb.sh {{ quote(absolute_path(LINUX_BINARY)) }}
 
+# Build and sign the Android release APK and AAB locally from env signing variables.
+[group('build')]
+native-ui-android-release:
+    bash scripts/build_android_release.sh
+
 # Type-check the iOS and Android host crates (needs NDK for Android).
 [group('build')]
 native-ui-check-mobile:
