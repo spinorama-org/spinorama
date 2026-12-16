@@ -114,11 +114,7 @@ impl SpinoramaApp {
             );
         }
 
-        let unmeasured = if self.chart_only {
-            &[][..]
-        } else {
-            &self.directivity_unmeasured[usize::from(plane != "horizontal")]
-        };
+        let unmeasured = &self.directivity_unmeasured[usize::from(plane != "horizontal")];
         let angle_names: Vec<_> = display_curves
             .iter()
             .map(|(angle, _, _)| format_directivity_angle(*angle))
@@ -185,12 +181,25 @@ impl SpinoramaApp {
         });
         let plot_curves: Vec<PlotCurve> = visible_curves
             .into_iter()
-            .map(|(angle, curve)| {
-                curve.name(if angle.abs() < 0.05 {
+            .enumerate()
+            .map(|(index, (angle, curve))| {
+                let label: String = if angle.abs() < 0.05 {
                     "On Axis".into()
                 } else {
                     format!("{angle:.0}°")
-                })
+                };
+                let mut curve = curve.name(label.clone());
+                if display.markers {
+                    let symbol_name = spinorama_dsp::plot_style::marker_symbol_for(&label)
+                        .unwrap_or(
+                            spinorama_dsp::plot_style::SCAN_SYMBOLS
+                                [index % spinorama_dsp::plot_style::SCAN_SYMBOLS.len()],
+                        );
+                    let symbol = crate::api::plotly_symbol(symbol_name)
+                        .unwrap_or(d3rs::shape::SymbolType::Circle);
+                    curve = curve.marker(symbol, 7.0);
+                }
+                curve
             })
             .collect();
         let direction = if plane == "horizontal" {
@@ -226,7 +235,7 @@ impl SpinoramaApp {
                 .map(|sel| BrushOverlay { selection: sel }),
             &theme,
             display.grid,
-            self.freq_spl_text_scale(chart_width),
+            display.text_size.scale(),
             !self.chart_only,
             self.compact_frequency_plot(),
             self.speaker_frequency_cursor(),

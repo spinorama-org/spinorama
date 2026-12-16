@@ -787,7 +787,7 @@ impl SpinoramaApp {
         graph: Option<usize>,
         cx: &mut Context<Self>,
     ) {
-        self.page = if graph.is_none() && !self.chart_only && !cfg!(target_family = "wasm") {
+        self.page = if graph.is_none() && !self.chart_only {
             Page::GraphGallery
         } else {
             Page::Speaker
@@ -1137,13 +1137,6 @@ impl SpinoramaApp {
             SpeakerPlotKind::for_section(self.current_section, self.polar_plane),
             cx,
         );
-        if cfg!(target_family = "wasm") && self.current_section == PlotSection::Contour {
-            // The browser's contour page also shows the map derived from horizontal SPL.
-            self.load_base_speaker_plot(
-                SpeakerPlotKind::Directivity(DirectivityPlane::Horizontal),
-                cx,
-            );
-        }
     }
 
     pub(super) fn load_sphere_directivity(&mut self, cx: &mut Context<Self>) {
@@ -1967,15 +1960,8 @@ impl SpinoramaApp {
                 // Display options transform a copy; the stored
                 // payload stays pristine for option changes back.
                 let plot_view = self.generic_plot.as_ref().map(|plot| {
-                    let mut plot = if self.chart_only
-                        && options == crate::types::GraphDisplayOptions::default()
-                    {
-                        plot.clone()
-                    } else {
-                        let mut plot = crate::types::apply_display_options(plot, &options);
-                        crate::render::adapt_plot_colors(&mut plot, options.palette, &theme);
-                        plot
-                    };
+                    let mut plot = crate::types::apply_display_options(plot, &options);
+                    crate::render::adapt_plot_colors(&mut plot, options.palette, &theme);
                     if def.measurement.contains("_hist_") {
                         plot.layout.x_axis.title = "Deviation (dB)".into();
                         plot.layout.y_axis.title = "Count".into();
@@ -1993,7 +1979,7 @@ impl SpinoramaApp {
                 } else {
                     ds.spacing.section_gap
                 };
-                let layout = LegendLayout::for_names(
+                let mut layout = LegendLayout::for_names(
                     self.content_width,
                     gap,
                     options,
@@ -2004,16 +1990,22 @@ impl SpinoramaApp {
                         .map(|trace| trace.name.as_str()),
                     cx,
                 );
-                let w = layout.plot_width;
-                let preferred_height = (w / 1.8).min(self.content_height * 0.62);
+                let initial_w = layout.plot_width;
+                let max_h_budget = if legend_plot.is_none() || layout.is_side() {
+                    let axis_est =
+                        interactive_frequency_axis_height(initial_w, options.text_size.scale());
+                    (self.content_height - 56.0 - axis_est).max(self.content_height * 0.62)
+                } else {
+                    self.content_height * 0.62
+                };
                 let legend_row =
                     (compact && legend_plot.is_some() && !layout.is_side()).then(|| {
                         (12.0 * s * 1.25).ceil().max(18.0) + ds.spacing.control_padding_y * 2.0
                     });
-                let h = if compact {
+                let (max_h, min_h) = if compact {
                     let header_height = super::frequency_panel::graph_picker_height(&ds);
                     let text_scale = options.text_size.scale();
-                    let axis_height = interactive_frequency_axis_height(w, text_scale);
+                    let axis_height = interactive_frequency_axis_height(initial_w, text_scale);
                     let legend_height = legend_row.map_or(0.0, |height| height + gap);
                     let domain = self.visible_frequency_range();
                     let has_band = plot_view
@@ -2037,12 +2029,20 @@ impl SpinoramaApp {
                         - axis_height
                         - legend_height
                         - band_key;
-                    preferred_height
-                        .min(available)
-                        .max(super::frequency_panel::MIN_FIELD_HEIGHT - 24.0)
+                    let min_h = super::frequency_panel::MIN_FIELD_HEIGHT - 24.0;
+                    (max_h_budget.min(available).max(min_h), min_h)
                 } else {
-                    preferred_height.max(super::frequency_panel::MIN_FIELD_HEIGHT)
+                    let min_h = super::frequency_panel::MIN_FIELD_HEIGHT;
+                    (max_h_budget.max(min_h), min_h)
                 };
+                let (fitted_w, h) = spinorama_dsp::plot_style::fit_aspect_box(
+                    initial_w,
+                    max_h,
+                    spinorama_dsp::plot_style::FREQ_PLOT_ASPECT,
+                    min_h,
+                );
+                let w = fitted_w.max(initial_w.min(220.0));
+                layout.plot_width = w;
                 let legend = legend_plot.map(|plot| {
                     let legend = self.render_generic_legend(plot, &layout, cx);
                     if let Some(row) = legend_row {
@@ -2194,8 +2194,6 @@ impl SpinoramaApp {
                         },
                         GraphRenderer::PolarChart => match plot_view {
                             Some(ref plot) => {
-                                // Headless pictures fill the frame; the
-                                // interactive view keeps its compact size.
                                 let size = if self.chart_only {
                                     w.min(h * 1.05)
                                 } else {
@@ -2209,7 +2207,7 @@ impl SpinoramaApp {
                                         &self.hidden_generic_traces,
                                         size,
                                         &theme,
-                                        (!self.chart_only).then_some(&options),
+                                        Some(&options),
                                     ),
                                     legend,
                                 );
@@ -2283,13 +2281,16 @@ impl SpinoramaApp {
                                         cx,
                                     )
                                 } else {
-                                    let chart = self.render_inspectable_frequency_chart(
-                                        plot,
-                                        def,
-                                        (w, h),
-                                        &options,
-                                        cx,
-                                    );
+                                    let chart = div()
+                                        .flex()
+                                        .justify_center()
+                                        .child(self.render_inspectable_frequency_chart(
+                                            plot,
+                                            def,
+                                            (w, h),
+                                            &options,
+                                            cx,
+                                        ));
                                     layout.arrange(
                                         div().flex().flex_col().gap(px(gap)),
                                         chart,
@@ -2300,7 +2301,7 @@ impl SpinoramaApp {
                             Some(ref plot) => {
                                 let chart = layout.arrange(
                                     div().flex().flex_col().gap(px(gap)),
-                                    render_generic_freq_chart(
+                                    div().flex().justify_center().child(render_generic_freq_chart(
                                         plot,
                                         def,
                                         &self.hidden_generic_traces,
@@ -2308,7 +2309,7 @@ impl SpinoramaApp {
                                         h,
                                         &theme,
                                         &options,
-                                    ),
+                                    )),
                                     legend,
                                 );
                                 if self.chart_only {
@@ -3137,7 +3138,7 @@ impl Render for SpinoramaApp {
         }
 
         self.content_width = (win_w - ds.spacing.card_padding * 2.0).max(200.0);
-        let navigation_h = if self.chart_only || cfg!(target_family = "wasm") {
+        let navigation_h = if self.chart_only {
             0.0
         } else {
             super::navigation::TOOLBAR_HEIGHT + self.breadcrumb_height()

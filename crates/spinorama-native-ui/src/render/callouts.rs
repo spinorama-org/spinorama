@@ -51,6 +51,7 @@ impl Callouts {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn place(
         &mut self,
         preferred: (f32, f32),

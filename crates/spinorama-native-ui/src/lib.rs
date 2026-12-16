@@ -97,16 +97,20 @@ pub fn run_app() {
         Some(language) => config.initial_language(language),
         None => config,
     };
-    let config = match saved
-        .theme
-        .as_deref()
-        .and_then(gpui_miniapp::theme_from_name)
-    {
+    let saved_theme = saved.theme.as_deref().and_then(gpui_miniapp::theme_from_name);
+    let config = match saved_theme {
         Some(variant) => config.initial_theme(variant),
-        None => config,
+        None => {
+            #[cfg(target_family = "wasm")]
+            {
+                config.initial_theme(gpui_miniapp::web_initial_theme())
+            }
+            #[cfg(not(target_family = "wasm"))]
+            {
+                config
+            }
+        }
     };
-    #[cfg(target_family = "wasm")]
-    let config = config.initial_theme(gpui_miniapp::web_initial_theme());
     #[cfg(target_family = "wasm")]
     let config = config.initial_design(gpui_miniapp::web_initial_design_style());
     MiniApp::run(config, |cx| cx.new(SpinoramaApp::new));

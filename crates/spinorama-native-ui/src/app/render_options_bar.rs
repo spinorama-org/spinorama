@@ -13,7 +13,7 @@ use crate::types::{
 use gpui_ui_kit::{Button, ButtonSize, ButtonVariant, Checkbox, CheckboxSize, Select, SelectSize};
 
 pub(super) fn use_phone_display(width: f32) -> bool {
-    width < 500.0 && !cfg!(target_family = "wasm")
+    width < 500.0
 }
 
 /// Standard frequency bands offered by the polar/sphere menus
@@ -827,8 +827,7 @@ impl SpinoramaApp {
         }
         let padding = cx.design().spacing.card_padding;
         let compact = use_phone_display(width - padding * 2.0)
-            || (!cfg!(target_family = "wasm")
-                && height - navigation::TOOLBAR_HEIGHT < frequency_panel::COMPACT_HEIGHT);
+            || height - navigation::TOOLBAR_HEIGHT < frequency_panel::COMPACT_HEIGHT;
         if !compact {
             return None;
         }
@@ -1337,12 +1336,7 @@ impl SpinoramaApp {
             })
             .collect::<Vec<_>>();
         let save = self.save_display_button(cx);
-        let reset_size = if display_panel && picker.is_none() {
-            ButtonSize::Md
-        } else {
-            ButtonSize::Sm
-        };
-        let reset = self.reset_display_button(reset_size, cx);
+        let reset = self.reset_display_button(ButtonSize::Sm, cx);
         if display_panel {
             let (toolbar_reset, panel_reset) = if picker.is_some() {
                 (None, Some(reset))

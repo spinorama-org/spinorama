@@ -3109,81 +3109,100 @@ pub(super) fn paired_data_views(
                                 elements[index] = Some(created.clone());
                                 created
                             };
+                            let (surface_w, surface_h) =
+                                spinorama_dsp::plot_style::fit_aspect_box(
+                                    pane_width,
+                                    plot_height,
+                                    spinorama_dsp::plot_style::SURFACE_3D_ASPECT,
+                                    160.0,
+                                );
                             let down_state = surface_state.clone();
                             let up_state = surface_state.clone();
                             let move_state = surface_state.clone();
                             let scroll_state = surface_state.clone();
                             let pinch_state = surface_state.clone();
                             div()
-                                .id(("compare-surface-3d", index))
-                                .debug_selector(move || format!("compare-surface-3d-{index}"))
                                 .w_full()
-                                .h(px(plot_height))
-                                .bg(bg)
-                                .overflow_hidden()
-                                .child(element)
-                                .capture_pinch(cx.listener(
-                                    move |_app, event: &PinchEvent, _, cx| {
-                                        let factor = 1.0 + event.delta;
-                                        if event.phase == TouchPhase::Moved {
-                                            let mut state = pinch_state.borrow_mut();
-                                            state.dragging = false;
-                                            state.last_mouse = None;
-                                            directivity_controls::zoom_orbit(&mut state, factor);
-                                            cx.stop_propagation();
-                                            cx.notify();
-                                        }
-                                    },
-                                ))
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(move |_app, event: &MouseDownEvent, _, cx| {
-                                        let mut state = down_state.borrow_mut();
-                                        state.dragging = true;
-                                        state.last_mouse = Some(event.position);
-                                        cx.notify();
-                                    }),
+                                .flex()
+                                .justify_center()
+                                .child(
+                                    div()
+                                        .id(("compare-surface-3d", index))
+                                        .debug_selector(move || {
+                                            format!("compare-surface-3d-{index}")
+                                        })
+                                        .w(px(surface_w))
+                                        .h(px(surface_h))
+                                        .bg(bg)
+                                        .overflow_hidden()
+                                        .child(element)
+                                        .capture_pinch(cx.listener(
+                                            move |_app, event: &PinchEvent, _, cx| {
+                                                let factor = 1.0 + event.delta;
+                                                if event.phase == TouchPhase::Moved {
+                                                    let mut state = pinch_state.borrow_mut();
+                                                    state.dragging = false;
+                                                    state.last_mouse = None;
+                                                    directivity_controls::zoom_orbit(
+                                                        &mut state, factor,
+                                                    );
+                                                    cx.stop_propagation();
+                                                    cx.notify();
+                                                }
+                                            },
+                                        ))
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(
+                                                move |_app, event: &MouseDownEvent, _, cx| {
+                                                    let mut state = down_state.borrow_mut();
+                                                    state.dragging = true;
+                                                    state.last_mouse = Some(event.position);
+                                                    cx.notify();
+                                                },
+                                            ),
+                                        )
+                                        .on_mouse_up(
+                                            MouseButton::Left,
+                                            cx.listener(move |_app, _: &MouseUpEvent, _, cx| {
+                                                let mut state = up_state.borrow_mut();
+                                                state.dragging = false;
+                                                state.last_mouse = None;
+                                                cx.notify();
+                                            }),
+                                        )
+                                        .on_mouse_move(cx.listener(
+                                            move |_app, event: &MouseMoveEvent, _, cx| {
+                                                let mut state = move_state.borrow_mut();
+                                                if state.dragging
+                                                    && let Some(from) =
+                                                        state.last_mouse.replace(event.position)
+                                                {
+                                                    directivity_controls::rotate_orbit(
+                                                        &mut state,
+                                                        from,
+                                                        event.position,
+                                                    );
+                                                    cx.notify();
+                                                }
+                                            },
+                                        ))
+                                        .on_scroll_wheel(cx.listener(
+                                            move |_app, event: &ScrollWheelEvent, _, cx| {
+                                                let mut state = scroll_state.borrow_mut();
+                                                let delta = match event.delta {
+                                                    ScrollDelta::Lines(lines) => lines.y * 0.5,
+                                                    ScrollDelta::Pixels(pixels) => {
+                                                        let py: f32 = pixels.y.into();
+                                                        py * 0.01
+                                                    }
+                                                };
+                                                state.controls.zoom(delta);
+                                                state.update_camera();
+                                                cx.notify();
+                                            },
+                                        )),
                                 )
-                                .on_mouse_up(
-                                    MouseButton::Left,
-                                    cx.listener(move |_app, _: &MouseUpEvent, _, cx| {
-                                        let mut state = up_state.borrow_mut();
-                                        state.dragging = false;
-                                        state.last_mouse = None;
-                                        cx.notify();
-                                    }),
-                                )
-                                .on_mouse_move(cx.listener(
-                                    move |_app, event: &MouseMoveEvent, _, cx| {
-                                        let mut state = move_state.borrow_mut();
-                                        if state.dragging
-                                            && let Some(from) =
-                                                state.last_mouse.replace(event.position)
-                                        {
-                                            directivity_controls::rotate_orbit(
-                                                &mut state,
-                                                from,
-                                                event.position,
-                                            );
-                                            cx.notify();
-                                        }
-                                    },
-                                ))
-                                .on_scroll_wheel(cx.listener(
-                                    move |_app, event: &ScrollWheelEvent, _, cx| {
-                                        let mut state = scroll_state.borrow_mut();
-                                        let delta = match event.delta {
-                                            ScrollDelta::Lines(lines) => lines.y * 0.5,
-                                            ScrollDelta::Pixels(pixels) => {
-                                                let py: f32 = pixels.y.into();
-                                                py * 0.01
-                                            }
-                                        };
-                                        state.controls.zoom(delta);
-                                        state.update_camera();
-                                        cx.notify();
-                                    },
-                                ))
                                 .into_any_element()
                         }
                         (Some(PairedPlot::Contour(grid)), Some(GraphRenderer::Contour)) => {
@@ -3203,16 +3222,26 @@ pub(super) fn paired_data_views(
                                     &theme,
                                 );
                                 let hidden = HashSet::new();
-                                render_generic_freq_chart(
-                                    &styled,
-                                    def,
-                                    &hidden,
-                                    pane_width,
-                                    plot_height,
-                                    &theme,
-                                    &options,
-                                )
-                                .into_any_element()
+                                let (freq_w, freq_h) =
+                                    spinorama_dsp::plot_style::fit_aspect_box(
+                                        pane_width,
+                                        plot_height,
+                                        spinorama_dsp::plot_style::FREQ_PLOT_ASPECT,
+                                        120.0,
+                                    );
+                                div()
+                                    .flex()
+                                    .justify_center()
+                                    .child(render_generic_freq_chart(
+                                        &styled,
+                                        def,
+                                        &hidden,
+                                        freq_w,
+                                        freq_h,
+                                        &theme,
+                                        &options,
+                                    ))
+                                    .into_any_element()
                             } else {
                                 div()
                                     .text_sm()
@@ -3377,10 +3406,14 @@ fn render_paired_contour_2d(
     let colorbar_h = if options.colorbar { 30.0 } else { 0.0 };
     let y_axis_w = y_axis.total_size();
     let x_axis_h = x_axis.total_size();
-    let field_w = (width - y_axis_w).max(120.0);
-    let field_h = (height - x_axis_h - colorbar_h - 8.0)
-        .min(field_w / 1.55)
-        .max(120.0);
+    let max_field_w = (width - y_axis_w).max(120.0);
+    let max_field_h = (height - x_axis_h - colorbar_h - 8.0).max(120.0);
+    let (field_w, field_h) = spinorama_dsp::plot_style::fit_aspect_box(
+        max_field_w,
+        max_field_h,
+        spinorama_dsp::plot_style::FREQ_PLOT_ASPECT,
+        120.0,
+    );
 
     let x_scale = LinearScale::new()
         .domain(log_freq_min, log_freq_max)

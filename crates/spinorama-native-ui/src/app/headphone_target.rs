@@ -228,15 +228,25 @@ impl SpinoramaApp {
                                     },
                                 )),
                         )
-                        .child(crate::render::generic::render_generic_freq_chart(
-                            &plot,
-                            &graph,
-                            &HashSet::new(),
-                            width,
-                            (width / 1.8).clamp(130.0, 320.0),
-                            &theme,
-                            &options,
-                        ))
+                        .child({
+                            let (target_w, target_h) = spinorama_dsp::plot_style::fit_aspect_box(
+                                width,
+                                360.0,
+                                spinorama_dsp::plot_style::FREQ_PLOT_ASPECT,
+                                130.0,
+                            );
+                            div().flex().justify_center().child(
+                                crate::render::generic::render_generic_freq_chart(
+                                    &plot,
+                                    &graph,
+                                    &HashSet::new(),
+                                    target_w,
+                                    target_h,
+                                    &theme,
+                                    &options,
+                                ),
+                            )
+                        })
                         .child(
                             div()
                                 .flex()

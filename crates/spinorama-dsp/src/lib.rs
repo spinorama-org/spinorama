@@ -1,6 +1,8 @@
-//! Acoustic calculations shared by the graph generator and renderer.
+//! Acoustic calculations and plot styling shared by the graph generator and renderers.
 
 // Rust guideline compliant 2026-10-09
+
+pub mod plot_style;
 
 /// Default plot bounds in milliseconds, with room for bass delay and small negatives.
 pub const GROUP_DELAY_RANGE_MS: [f64; 2] = [-5.0, 20.0];

@@ -32,29 +32,23 @@ impl SpinoramaApp {
         let display = self.speaker_display();
         let color_scale = display.contour_palette.color_scale();
 
-        // Published pictures use the fixed Python contour scale
-        // (-30..+3 dB) so globes are comparable across speakers;
-        // the interactive view keeps the data-driven range.
-        let (spl_min, spl_max) = if self.chart_only {
+        // Use the canonical Python contour scale (-30..+3 dB) for normalized
+        // data (or a 33 dB window below the peak for absolute SPL data) and
+        // fine polar resolution everywhere so interactive and static pictures match.
+        let data_max = contour_data
+            .spl
+            .iter()
+            .copied()
+            .fold(f64::NEG_INFINITY, f64::max);
+        let (spl_min, spl_max) = if self.chart_only || !data_max.is_finite() || data_max <= 10.0 {
             (-30.0, 3.0)
         } else {
-            (
-                contour_data.spl.iter().copied().fold(f64::INFINITY, f64::min),
-                contour_data
-                    .spl
-                    .iter()
-                    .copied()
-                    .fold(f64::NEG_INFINITY, f64::max),
-            )
+            (data_max - 33.0, data_max)
         };
         let spl_range = (spl_max - spl_min).max(1.0);
 
         // Generate polar heatmap data - store wedge geometry and colors
-        let (angular_resolution, radial_resolution) = if self.chart_only {
-            (180_usize, 110_usize) // 2° steps, fine radial rings
-        } else {
-            (72_usize, 50_usize) // 5° steps
-        };
+        let (angular_resolution, radial_resolution) = (180_usize, 110_usize);
 
         // Build wedge data for canvas rendering
         #[derive(Clone)]

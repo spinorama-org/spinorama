@@ -119,26 +119,29 @@ const SENTINEL: i16 = -32768;
 
 /// Per-speaker colours where colour still encodes the speaker
 /// (spider score polygons: one trace per speaker).
-const SPEAKER_COLORS: [Rgb<u8>; 2] = [Rgb([0x5c, 0x77, 0xa5]), Rgb([0xdc, 0x84, 0x2a])];
+const SPEAKER_COLORS: [Rgb<u8>; 2] = [
+    Rgb(spinorama_dsp::plot_style::SPEAKER_COLORS[0]),
+    Rgb(spinorama_dsp::plot_style::SPEAKER_COLORS[1]),
+];
 
 /// Fallback per-curve colours when a bundle trace carries no colour
 /// of its own, indexed by a hash of the curve name.
 const GRAPH_COLORS: [Rgb<u8>; 8] = [
-    Rgb([31, 119, 180]),
-    Rgb([214, 39, 40]),
-    Rgb([44, 140, 64]),
-    Rgb([148, 75, 175]),
-    Rgb([210, 110, 20]),
-    Rgb([20, 140, 150]),
-    Rgb([140, 80, 45]),
-    Rgb([190, 55, 120]),
+    Rgb(spinorama_dsp::plot_style::GRAPH_COLORS[0]),
+    Rgb(spinorama_dsp::plot_style::GRAPH_COLORS[1]),
+    Rgb(spinorama_dsp::plot_style::GRAPH_COLORS[2]),
+    Rgb(spinorama_dsp::plot_style::GRAPH_COLORS[3]),
+    Rgb(spinorama_dsp::plot_style::GRAPH_COLORS[4]),
+    Rgb(spinorama_dsp::plot_style::GRAPH_COLORS[5]),
+    Rgb(spinorama_dsp::plot_style::GRAPH_COLORS[6]),
+    Rgb(spinorama_dsp::plot_style::GRAPH_COLORS[7]),
 ];
 
 /// Curve colour of the single-speaker graph: black for every curve.
 const SINGLE_COLOR: Rgb<u8> = Rgb([0, 0, 0]);
 
 /// Colour of `N/A` valid-range zones (grey, like the static graphs).
-const ZONE_COLOR: Rgb<u8> = Rgb([204, 204, 204]);
+const ZONE_COLOR: Rgb<u8> = Rgb(spinorama_dsp::plot_style::ZONE_GRAY);
 
 const GRID: Rgb<u8> = Rgb([205, 205, 205]);
 const TEXT: Rgb<u8> = Rgb([35, 35, 35]);
@@ -611,31 +614,7 @@ impl RenderOptions {
 
 /// A moving average over a frequency window of the requested width.
 fn smooth_octaves(frequency: &[f64], values: &[f64], octaves: f64) -> Vec<f64> {
-    if !octaves.is_finite()
-        || octaves <= 0.0
-        || frequency.len() != values.len()
-        || frequency.iter().any(|f| !f.is_finite() || *f <= 0.0)
-        || !frequency.is_sorted()
-    {
-        return values.to_vec();
-    }
-    let ratio = 2.0_f64.powf(octaves / 2.0);
-    frequency
-        .iter()
-        .zip(values)
-        .map(|(&f, &value)| {
-            if !value.is_finite() {
-                return value;
-            }
-            let first = frequency.partition_point(|&sample| sample < f / ratio);
-            let last = frequency.partition_point(|&sample| sample <= f * ratio);
-            let (sum, count) = values[first..last]
-                .iter()
-                .filter(|v| v.is_finite())
-                .fold((0.0, 0_u32), |(sum, count), value| (sum + value, count + 1));
-            sum / f64::from(count)
-        })
-        .collect()
+    spinorama_dsp::plot_style::smooth_octaves(frequency, values, octaves)
 }
 
 /// Shared compare-render state: cache directory, render budget, and the
@@ -714,140 +693,21 @@ fn fail<T>(status: u16, message: impl Into<String>) -> CompareResult<T> {
     Err(CompareFailure::new(status, message))
 }
 
-/// Trend/helper traces toggled by the `trend` option (old plot-config
-/// `trendNames`, matched loosely on the lower-cased name).
+/// Trend/helper traces toggled by the `trend` option.
 fn is_trend_trace(lower_name: &str) -> bool {
-    lower_name.contains("band")
-        || lower_name.contains("midrange")
-        || lower_name.contains("linear interpolation")
-        || lower_name.contains("linear regression")
-        || lower_name.contains("regression")
-        || lower_name.contains("trend")
-        || lower_name.ends_with(" slope")
+    spinorama_dsp::plot_style::is_trend_trace(lower_name)
 }
 
-/// Whether a trace is drawn without markers: trend/band helpers,
-/// confidence zones, slope helpers, and `N/A` valid-range zones.
-fn is_helper_trace(name: &str) -> bool {
-    if GROUP_DELAY_AUDIBILITY
-        .iter()
-        .any(|bound| bound.label == name)
-    {
-        return true;
-    }
-    let lower = name.to_lowercase();
-    lower == "n/a"
-        || lower == "zero"
-        || lower.starts_with("phase")
-        || lower.starts_with("recommended")
-        || lower.ends_with(" zone")
-        || lower.ends_with(" slope")
-        || is_trend_trace(&lower)
-}
+use spinorama_dsp::plot_style::MarkerKind as Marker;
 
-/// Marker shape distinguishing measurement curves that share one
-/// colour. The order of [`MARKERS`] mirrors `SCAN_SYMBOLS` in
-/// `spinorama-generate` (the static speaker-graph style), including
-/// the hash fallback for unknown names; keep the two in sync.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Marker {
-    Circle,
-    Square,
-    Diamond,
-    Cross,
-    X,
-    TriangleUp,
-    TriangleDown,
-    TriangleLeft,
-    TriangleRight,
-    Star,
-}
-
-const MARKERS: [Marker; 10] = [
-    Marker::Circle,
-    Marker::Square,
-    Marker::Diamond,
-    Marker::Cross,
-    Marker::X,
-    Marker::TriangleUp,
-    Marker::TriangleDown,
-    Marker::TriangleLeft,
-    Marker::TriangleRight,
-    Marker::Star,
-];
-
-/// Canonical marker per measurement name (mirror of `MARKER_BY_NAME`
-/// in `spinorama-generate`; keep in sync). Keyed by name, not trace
-/// position, so one measurement carries the same shape for both
-/// speakers. Mirror angles share a shape.
-const MARKER_BY_NAME: &[(&str, Marker)] = &[
-    ("On Axis", Marker::Circle),
-    ("ON", Marker::Circle),
-    ("Listening Window", Marker::Square),
-    ("Early Reflections", Marker::Diamond),
-    ("Sound Power", Marker::TriangleUp),
-    ("Early Reflections DI", Marker::Cross),
-    ("Sound Power DI", Marker::X),
-    ("Estimated In-Room Response", Marker::Star),
-    ("Group Delay (ms)", Marker::Circle),
-    ("10°", Marker::Square),
-    ("-10°", Marker::Square),
-    ("20°", Marker::Diamond),
-    ("-20°", Marker::Diamond),
-    ("30°", Marker::TriangleUp),
-    ("-30°", Marker::TriangleUp),
-    ("40°", Marker::TriangleDown),
-    ("-40°", Marker::TriangleDown),
-    ("50°", Marker::Cross),
-    ("-50°", Marker::Cross),
-    ("60°", Marker::X),
-    ("-60°", Marker::X),
-    ("70°", Marker::Star),
-    ("-70°", Marker::Star),
-    ("80°", Marker::TriangleLeft),
-    ("-80°", Marker::TriangleLeft),
-    ("90°", Marker::TriangleRight),
-    ("-90°", Marker::TriangleRight),
-    ("Ceiling Bounce", Marker::Square),
-    ("Floor Bounce", Marker::Diamond),
-    ("Front Wall Bounce", Marker::TriangleUp),
-    ("Rear Wall Bounce", Marker::TriangleDown),
-    ("Side Wall Bounce", Marker::Cross),
-    ("Total Early Reflection", Marker::Star),
-    ("Ceiling Reflection", Marker::Square),
-    ("Floor Reflection", Marker::Diamond),
-    ("Front", Marker::Square),
-    ("Rear", Marker::Diamond),
-    ("Side", Marker::TriangleUp),
-    ("Total Horizontal Reflection", Marker::Star),
-    ("Total Vertical Reflection", Marker::Star),
-    ("+6dB", Marker::Circle),
-    ("-6dB", Marker::Square),
-];
-
-/// Marker for a measurement name, `None` for helper traces. Unknown
-/// names fall back to a stable hash (djb2, as in `spinorama-generate`).
+/// Marker for a measurement name, `None` for helper traces.
 fn marker_for(name: &str) -> Option<Marker> {
-    if is_helper_trace(name) {
-        return None;
-    }
-    if let Some((_, marker)) = MARKER_BY_NAME.iter().find(|(key, _)| *key == name) {
-        return Some(*marker);
-    }
-    let mut hash: u32 = 5381;
-    for byte in name.bytes() {
-        hash = hash.wrapping_mul(33).wrapping_add(u32::from(byte));
-    }
-    Some(MARKERS[(hash as usize) % MARKERS.len()])
+    spinorama_dsp::plot_style::marker_kind_for(name)
 }
 
-/// Stable fallback colour for a curve name (same hash as the
-/// renderer's `color_index`).
+/// Stable fallback colour for a curve name.
 fn curve_color(trace_name: &str) -> Rgb<u8> {
-    let hash = trace_name.bytes().fold(0usize, |hash, byte| {
-        hash.wrapping_mul(33).wrapping_add(usize::from(byte))
-    });
-    GRAPH_COLORS[hash % GRAPH_COLORS.len()]
+    Rgb(spinorama_dsp::plot_style::fallback_curve_rgb(trace_name))
 }
 
 /// Colour of one trace: black for a single speaker; in a comparison,

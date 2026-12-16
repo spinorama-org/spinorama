@@ -517,7 +517,7 @@ fn chart_svg(
             0.0
         };
     let plot_width = right - left;
-    let plot_height = plot_width / 1.8;
+    let plot_height = plot_width / spinorama_dsp::plot_style::FREQ_PLOT_ASPECT;
     let bottom = top + plot_height;
     let height = if legend.is_side() {
         (bottom + 56.0).max(top + legend_height + 12.0)

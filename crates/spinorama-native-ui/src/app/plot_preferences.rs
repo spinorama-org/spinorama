@@ -474,17 +474,11 @@ impl SpinoramaApp {
     }
 
     pub(super) fn is_native_speaker_detail(&self) -> bool {
-        !self.chart_only
-            && !cfg!(target_family = "wasm")
-            && self.page == Page::Speaker
-            && self.selected_version.is_some()
+        !self.chart_only && self.page == Page::Speaker && self.selected_version.is_some()
     }
 
     pub(super) fn has_full_plot_picker(&self) -> bool {
-        self.page == Page::Speaker
-            && !self.chart_only
-            && !cfg!(target_family = "wasm")
-            && self.selected_version.is_some()
+        self.page == Page::Speaker && !self.chart_only && self.selected_version.is_some()
     }
 
     pub(super) fn ordered_speaker_graphs(&self) -> Vec<usize> {

@@ -1163,12 +1163,18 @@ impl SpinoramaApp {
                 unreachable!("radiation returns before measuring the contour")
             }
             ContourView::Surface => {
+                let available_width = self.content_width
+                    - if surface_sidebar {
+                        inspection_width + f32::from(gap)
+                    } else {
+                        0.0
+                    };
                 let legend_height = if surface_colorbar {
                     scale_layout.height() + ds.spacing.control_gap
                 } else {
                     0.0
                 };
-                let height = if surface_sidebar {
+                let max_height = if surface_sidebar {
                     // Reserve a row for the view selector above the surface.
                     (self.content_height - 44.0).max(128.0)
                 } else {
@@ -1176,17 +1182,32 @@ impl SpinoramaApp {
                     let controls_height = 30.0 + ds.spacing.control_gap;
                     (self.content_height - 124.0 - legend_height - controls_height).max(160.0)
                 };
+                let min_h = if surface_sidebar { 128.0 } else { 160.0 };
+                let (surface_w, height) = spinorama_dsp::plot_style::fit_aspect_box(
+                    available_width,
+                    max_height,
+                    spinorama_dsp::plot_style::SURFACE_3D_ASPECT,
+                    min_h,
+                );
+                let surface_w = surface_w.max(available_width.min(200.0));
                 div()
-                    .id("contour-surface-field")
-                    .debug_selector(|| "contour-surface-field".into())
-                    .relative()
-                    .overflow_hidden()
-                    .h(px(height))
-                    .child(if render_failed {
-                        self.render_3d_fallback(view, cx)
-                    } else {
-                        self.render_surface_3d_plot(!camera_in_header, cx)
-                    })
+                    .w_full()
+                    .flex()
+                    .justify_center()
+                    .child(
+                        div()
+                            .id("contour-surface-field")
+                            .debug_selector(|| "contour-surface-field".into())
+                            .relative()
+                            .overflow_hidden()
+                            .w(px(surface_w))
+                            .h(px(height))
+                            .child(if render_failed {
+                                self.render_3d_fallback(view, cx)
+                            } else {
+                                self.render_surface_3d_plot(!camera_in_header, cx)
+                            }),
+                    )
                     .into_any_element()
             }
         };

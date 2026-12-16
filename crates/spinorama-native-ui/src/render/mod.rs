@@ -1,22 +1,19 @@
 use d3rs::axis::AxisConfig;
 use d3rs::color::D3Color;
-use d3rs::grid::{GridConfig, render_grid};
-use d3rs::scale::{LinearScale, LogScale, Scale};
-use d3rs::shape::{CurveType, LineConfig, LinePoint, render_line};
-use d3rs::text::{GlyphTextConfig, HorizontalTextAnchor, VerticalTextAnchor};
-use gpui::prelude::FluentBuilder;
+use d3rs::scale::Scale;
+use d3rs::shape::{LineConfig, LinePoint, StrokeDashArray, render_line};
 use gpui::prelude::IntoElement;
 use gpui::{
-    AnyElement, Div, Hsla, InteractiveElement, ParentElement, PathBuilder, Role, Stateful,
-    StatefulInteractiveElement, Styled, canvas, div, point, px,
+    Div, InteractiveElement, ParentElement, Role, Stateful, StatefulInteractiveElement, Styled,
+    div, px,
 };
 use gpui_ui_kit::theme::Theme;
+use std::collections::HashSet;
 
-use super::types::{Annotation, BrushOverlay, PlotCurve, SecondaryAxisConfig};
-use super::utils::ChartTheme;
-use callouts::Callouts;
-use plot_text::{
-    compact_axis_width, paint_chart_text_at, render_axis, render_compact_axis, render_glyph_text,
+use super::types::{
+    Annotation, AxisLayout, BrushOverlay, GenericTrace, GraphDef, GraphDisplayOptions,
+    GraphRenderer, PlotCurve, PlotData, PlotLayout, PlotTextSize, SecondaryAxisConfig,
+    SplRangeOption, TraceFill, TraceKind, TraceMode,
 };
 
 mod callouts;
@@ -68,7 +65,7 @@ pub(crate) fn adapt_plot_colors(
 
 /// Leaves roughly two dozen symbols across a typical frequency plot.
 /// Selection happens in screen space so linear and log grids behave alike.
-const MARKER_SPACING_PX: f64 = 40.0;
+const MARKER_SPACING_PX: f64 = spinorama_dsp::plot_style::MARKER_SPACING_PX;
 
 fn marker_points<XS: Scale<f64, f64>>(xs: &XS, points: &[LinePoint]) -> Vec<LinePoint> {
     let (a, b) = xs.range();
@@ -115,214 +112,6 @@ where
     layer
 }
 
-/// One filled polygon for a curve, in plot-area coordinates.
-/// Closed polygons (first point repeated at the end, as in the
-/// recommended-zone payload traces) fill to themselves; open
-/// curves fill down to the domain-clamped zero line.
-fn fill_element(
-    curve: &PlotCurve,
-    freq_domain: (f64, f64),
-    y_domain: (f64, f64),
-    plot_width: f32,
-    chart_height: f32,
-) -> Option<AnyElement> {
-    let (color, opacity) = curve.fill?;
-    if curve.points.is_empty() {
-        return None;
-    }
-    let mut poly: Vec<(f32, f32)> = curve
-        .points
-        .iter()
-        .map(|p| {
-            (
-                ((p.x.ln() - freq_domain.0.ln()) / (freq_domain.1.ln() - freq_domain.0.ln()))
-                    as f32
-                    * plot_width,
-                ((y_domain.1 - p.y) / (y_domain.1 - y_domain.0)) as f32 * chart_height,
-            )
-        })
-        .collect();
-    let closed = poly.len() > 2
-        && poly.first().zip(poly.last()).is_some_and(|(first, last)| {
-            (first.0 - last.0).abs() < 0.01 && (first.1 - last.1).abs() < 0.01
-        });
-    if !closed && let (Some(&(fx, _)), Some(&(lx, _))) = (poly.first(), poly.last()) {
-        let base = 0.0f64.clamp(y_domain.0, y_domain.1);
-        let by = ((y_domain.1 - base) / (y_domain.1 - y_domain.0)) as f32 * chart_height;
-        poly.push((lx, by));
-        poly.push((fx, by));
-    }
-    let fill = color.to_rgba();
-    Some(
-        canvas(
-            move |_b, _w, _c| (poly.clone(), fill, opacity),
-            move |bounds, (poly, fill, opacity), window, _cx| {
-                let ox: f32 = bounds.origin.x.into();
-                let oy: f32 = bounds.origin.y.into();
-                let mut b = PathBuilder::fill();
-                for (i, &(x, y)) in poly.iter().enumerate() {
-                    if i == 0 {
-                        b.move_to(point(px(ox + x), px(oy + y)));
-                    } else {
-                        b.line_to(point(px(ox + x), px(oy + y)));
-                    }
-                }
-                b.close();
-                if let Ok(path) = b.build() {
-                    let mut c = fill;
-                    c.a *= opacity;
-                    window.paint_path(path, c);
-                }
-            },
-        )
-        .absolute()
-        .inset_0()
-        .into_any_element(),
-    )
-}
-
-/// Annotation callouts (text boxes with leader lines) over the plot
-/// area, mirroring the generic renderer's annotation layer.
-#[allow(clippy::too_many_arguments, reason = "chart scales and dimensions")]
-fn annotation_layer(
-    annotations: &[Annotation],
-    freq_scale: &LogScale,
-    spl_scale: &LinearScale,
-    secondary_scale: Option<&LinearScale>,
-    plot_width: f32,
-    chart_height: f32,
-    scale: f32,
-    adaptive_theme: Option<&Theme>,
-) -> Div {
-    let mut fitted = adaptive_theme.map(|_| Callouts::new(plot_width, chart_height, 3.0 * scale));
-    div()
-        .absolute()
-        .inset_0()
-        .children(annotations.iter().filter_map(|a| {
-            let y_scale = if a.secondary_axis {
-                secondary_scale?
-            } else {
-                spl_scale
-            };
-            let anchor = (freq_scale.scale(a.x) as f32, y_scale.scale(a.y) as f32);
-            if !anchor.0.is_finite()
-                || !anchor.1.is_finite()
-                || anchor.0 < 0.0
-                || anchor.0 > plot_width
-                || anchor.1 < 0.0
-                || anchor.1 > chart_height
-            {
-                return None;
-            }
-            let color = a
-                .color
-                .unwrap_or(d3rs::color::D3Color::from_hex(0x222222))
-                .to_rgba();
-            let font_size = (10.0 * scale).round();
-            let cfg = GlyphTextConfig::horizontal(font_size, Hsla::from(color));
-            let Some((lx, ly)) = a.label else {
-                return Some(
-                    div()
-                        .absolute()
-                        .left(px(anchor.0))
-                        .top(px(anchor.1 - 12.0))
-                        .child(render_glyph_text(&a.text, &cfg)),
-                );
-            };
-            let label_anchor = (freq_scale.scale(lx) as f32, y_scale.scale(ly) as f32);
-            let text_width = plot_text::annotation_text_width(&a.text, font_size);
-            let box_width = text_width + 12.0 * scale;
-            let box_height = font_size * 1.35 + 12.0 * scale;
-            let width = box_width.min(plot_width);
-            let height = box_height.min(chart_height);
-            let center = if let Some(fitted) = &mut fitted {
-                fitted.place(label_anchor, anchor, (box_width, box_height))?
-            } else {
-                (
-                    label_anchor.0.clamp(width / 2.0, plot_width - width / 2.0),
-                    label_anchor
-                        .1
-                        .clamp(height / 2.0, chart_height - height / 2.0),
-                )
-            };
-            let cfg = adaptive_theme.map_or(cfg, |theme| {
-                GlyphTextConfig::horizontal(font_size, theme.text_primary)
-            });
-            let background =
-                adaptive_theme.map_or_else(|| gpui::rgba(0xffffffe0), |theme| theme.background);
-            let (dx, dy) = (anchor.0 - center.0, anchor.1 - center.1);
-            let edge_t = ((width / 2.0) / dx.abs())
-                .min((height / 2.0) / dy.abs())
-                .min(1.0);
-            let start = (center.0 + dx * edge_t, center.1 + dy * edge_t);
-            let leader = canvas(
-                move |_b, _w, _c| (),
-                move |bounds, (), window, _cx| {
-                    let ox: f32 = bounds.origin.x.into();
-                    let oy: f32 = bounds.origin.y.into();
-                    let mut path = PathBuilder::stroke(px(scale));
-                    path.move_to(point(px(ox + start.0), px(oy + start.1)));
-                    path.line_to(point(px(ox + anchor.0), px(oy + anchor.1)));
-                    if let Ok(path) = path.build() {
-                        window.paint_path(path, color);
-                    }
-                    let length = dx.hypot(dy).max(1.0);
-                    let (ux, uy) = (dx / length, dy / length);
-                    let mut head = PathBuilder::fill();
-                    head.move_to(point(px(ox + anchor.0), px(oy + anchor.1)));
-                    head.line_to(point(
-                        px(ox + anchor.0 - ux * 6.0 * scale - uy * 3.0 * scale),
-                        px(oy + anchor.1 - uy * 6.0 * scale + ux * 3.0 * scale),
-                    ));
-                    head.line_to(point(
-                        px(ox + anchor.0 - ux * 6.0 * scale + uy * 3.0 * scale),
-                        px(oy + anchor.1 - uy * 6.0 * scale - ux * 3.0 * scale),
-                    ));
-                    head.close();
-                    if let Ok(path) = head.build() {
-                        window.paint_path(path, color);
-                    }
-                },
-            )
-            .absolute()
-            .inset_0();
-            let annotation_text = a.text.clone();
-            let label_text = canvas(
-                move |_b, _w, _c| (),
-                move |bounds, (), window, cx| {
-                    let x: f32 = bounds.origin.x.into();
-                    let y: f32 = bounds.origin.y.into();
-                    paint_chart_text_at(
-                        window,
-                        cx,
-                        &annotation_text,
-                        x + width / 2.0,
-                        y + height / 2.0,
-                        &cfg,
-                        HorizontalTextAnchor::Middle,
-                        VerticalTextAnchor::Middle,
-                    );
-                },
-            )
-            .absolute()
-            .inset_0();
-            Some(
-                div().absolute().inset_0().child(leader).child(
-                    div()
-                        .absolute()
-                        .left(px(center.0 - width / 2.0))
-                        .top(px(center.1 - height / 2.0))
-                        .w(px(width))
-                        .h(px(height))
-                        .bg(background)
-                        .border_1()
-                        .border_color(color)
-                        .child(label_text),
-                ),
-            )
-        }))
-}
-
 /// Padding between a vertical axis title and its tick values.
 ///
 /// Kept small so the SPL/DI titles sit close to the values on both the
@@ -339,6 +128,7 @@ pub use generic::{
     render_generic_bars, render_generic_freq_chart, render_generic_polar, render_generic_subplots,
 };
 
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FreqSplPlotMargins {
     pub left_axis_width: f32,
@@ -375,13 +165,7 @@ pub(crate) fn freq_spl_bottom_axis_height(chart_width: f32, text_scale: f32) -> 
     freq_spl_bottom_axis(chart_width, text_scale).total_size()
 }
 
-fn db_tick_step(domain: (f64, f64), height: f32, label_size: f32) -> f64 {
-    // Keep a little space between vertically adjacent labels, on the 5 dB grid.
-    let spacing =
-        f64::from(label_size + 3.0) * (domain.1 - domain.0).abs() / f64::from(height.max(1.0));
-    (spacing / 5.0).ceil().max(1.0) * 5.0
-}
-
+#[cfg(test)]
 pub fn freq_spl_plot_margins(
     chart_width: f32,
     has_secondary_axis: bool,
@@ -420,6 +204,7 @@ pub fn freq_spl_plot_margins(
 /// than its container, and flex shrink then scales the chart row and
 /// the bottom-axis row by different factors, drifting the frequency
 /// labels away from the grid lines and curves.
+#[cfg(test)]
 pub(crate) fn plot_area_width(total_width: f32, margins: &FreqSplPlotMargins) -> f32 {
     (total_width - margins.left_axis_width - margins.right_axis_width).max(1.0)
 }
@@ -502,316 +287,157 @@ pub fn render_freq_spl_plot(
     compact: bool,
     cursor: Option<FrequencyCursor>,
 ) -> Div {
-    let theme = ChartTheme::from_theme(ui_theme);
-
-    // Scale font sizes relative to a 800px reference width, clamped to [8, 14] range
-    let scale = (chart_width / 800.0).clamp(0.7, 1.2);
-    let (label_size, title_size, tick_size) = freq_spl_plot_axis_sizes(chart_width, text_scale);
-    // All possible major frequency ticks
-    let all_major_ticks = [
-        20.0, 50.0, 100.0, 200.0, 500.0, 1000.0, 2000.0, 5000.0, 10000.0, 20000.0,
-    ];
-
-    // Filter ticks to those within the current domain
-    let major_freq_ticks: Vec<f64> = all_major_ticks
-        .iter()
-        .copied()
-        .filter(|&f| f >= freq_domain.0 && f <= freq_domain.1)
-        .collect();
-
-    // All possible minor frequency ticks
-    let all_minor_ticks: Vec<f64> = vec![
-        // 20-100 range
-        30.0, 40.0, 60.0, 70.0, 80.0, 90.0, // 100-1000 range
-        300.0, 400.0, 600.0, 700.0, 800.0, 900.0, // 1000-10000 range
-        3000.0, 4000.0, 6000.0, 7000.0, 8000.0, 9000.0,
-    ];
-
-    // Filter minor ticks to those within the current domain
-    let minor_freq_ticks: Vec<f64> = all_minor_ticks
-        .iter()
-        .copied()
-        .filter(|&f| f >= freq_domain.0 && f <= freq_domain.1)
-        .collect();
-
-    let spl_step = if clip_plot {
-        db_tick_step(spl_domain, chart_height, label_size)
-    } else {
-        5.0
-    };
-    let spl_ticks: Vec<f64> = {
-        let start = (spl_domain.0 / spl_step).ceil() as i32;
-        let end = (spl_domain.1 / spl_step).floor() as i32;
-        (start..=end).map(|i| f64::from(i) * spl_step).collect()
-    };
-
-    let vertical_axis = |axis: AxisConfig| {
-        axis.with_ticks_inside(true)
-            .with_formatter(|v| format!("{v:.0}"))
-            .with_label_font_size(label_size)
-            .with_title_font_size(title_size)
-            .with_tick_size(tick_size)
-            .with_title_padding(AXIS_TITLE_PADDING)
-    };
-    let left_axis = vertical_axis(AxisConfig::left())
-        .with_tick_values(spl_ticks)
-        .with_title("SPL (dB)");
-    let level_scale = |domain: (f64, f64)| {
-        LinearScale::new()
-            .domain(domain.0, domain.1)
-            .range(f64::from(chart_height), 0.0)
-    };
-    let secondary = secondary_axis.map(|cfg| {
-        let mut ticks = cfg.tick_values;
-        let step = db_tick_step(cfg.domain, chart_height, label_size);
-        if clip_plot && step > 5.0 {
-            ticks.retain(|value| (value % step).abs() < f64::EPSILON);
-        }
-        let axis = vertical_axis(AxisConfig::right())
-            .with_tick_values(ticks)
-            .with_title(cfg.title);
-        (cfg.domain, level_scale(cfg.domain), axis)
-    });
-    let margins = if clip_plot {
-        FreqSplPlotMargins {
-            left_axis_width: compact_axis_width(&left_axis),
-            right_axis_width: secondary
-                .as_ref()
-                .map_or(SINGLE_AXIS_PADDING, |(_, _, axis)| compact_axis_width(axis)),
-        }
-    } else {
-        freq_spl_plot_margins(chart_width, secondary.is_some(), text_scale)
-    };
-    let plot_width = plot_area_width(chart_width, &margins);
-    let freq_scale = LogScale::new()
-        .domain(freq_domain.0, freq_domain.1)
-        .range(0.0, f64::from(plot_width));
-    let spl_scale = level_scale(spl_domain);
-    let secondary_scale = secondary.as_ref().map(|(_, scale, _)| scale);
-    let draw_vertical_axis = |scale: &LinearScale, axis: &AxisConfig, width| {
-        if clip_plot {
-            render_compact_axis(scale, axis, chart_height, width, &theme)
-        } else {
-            render_axis(scale, axis, chart_height, &theme)
-        }
-    };
-
-    let has_bands = unmeasured
-        .iter()
-        .any(|&(low, high)| low < freq_domain.1 && high > freq_domain.0);
-    let mut bottom_axis = freq_spl_bottom_axis(chart_width, text_scale)
-        .with_tick_values(major_freq_ticks)
-        .with_minor_tick_values(minor_freq_ticks)
-        .with_minor_tick_size((3.0 * scale).max(2.0));
-    if compact && has_bands {
-        bottom_axis = bottom_axis.with_title("Frequency (Hz) · Shading outside the valid range");
+    let mut traces = Vec::with_capacity(unmeasured.len() + curves.len());
+    for &(low, high) in unmeasured {
+        let mut band = GenericTrace::new(TraceKind::Scatter, "N/A");
+        band.x = vec![low, high, high, low];
+        band.y = vec![spl_domain.0, spl_domain.0, spl_domain.1, spl_domain.1];
+        band.mode = TraceMode::None;
+        band.fill = Some(TraceFill::ToSelf);
+        band.color = D3Color::from_hex(0x90ee90);
+        band.fill_color = Some(D3Color::from_hex(0x90ee90));
+        band.opacity = 0.3;
+        band.show_legend = false;
+        traces.push(band);
     }
 
-    let primary_curves: Vec<&PlotCurve> = curves.iter().filter(|c| !c.use_secondary_axis).collect();
-    let secondary_curves: Vec<&PlotCurve> =
-        curves.iter().filter(|c| c.use_secondary_axis).collect();
+    for curve in curves {
+        if curve.points.is_empty() && curve.fill.is_none() {
+            continue;
+        }
+        let mut trace = GenericTrace::new(TraceKind::Scatter, curve.name);
+        trace.x = curve.points.iter().map(|p| p.x).collect();
+        trace.y = curve.points.iter().map(|p| p.y).collect();
+        trace.color = curve.color;
+        trace.stroke_width = curve.stroke_width;
+        trace.secondary_axis = curve.use_secondary_axis;
+        trace.dash = match curve.dash_array {
+            Some(StrokeDashArray::Dashed) => Some("dash".into()),
+            Some(StrokeDashArray::Dotted) => Some("dot".into()),
+            Some(StrokeDashArray::DashDot) => Some("dashdot".into()),
+            _ => None,
+        };
+        if let Some((fill_color, opacity)) = curve.fill {
+            let closed = curve.points.len() > 2
+                && curve
+                    .points
+                    .first()
+                    .zip(curve.points.last())
+                    .is_some_and(|(a, b)| (a.x - b.x).abs() < 1e-6 && (a.y - b.y).abs() < 1e-6);
+            trace.fill = Some(if closed {
+                TraceFill::ToSelf
+            } else {
+                TraceFill::ToZeroY
+            });
+            trace.fill_color = Some(fill_color);
+            trace.opacity = opacity;
+            trace.show_legend = false;
+        }
+        if let Some(symbol) = curve.marker_symbol {
+            trace.marker_symbol = Some(symbol);
+            trace.marker_size = curve.marker_size;
+            trace.mode = if curve.stroke_width <= 0.0 {
+                TraceMode::Markers
+            } else {
+                TraceMode::LinesMarkers
+            };
+        } else if curve.stroke_width <= 0.0 {
+            trace.mode = TraceMode::None;
+        } else {
+            trace.mode = TraceMode::Lines;
+        }
+        traces.push(trace);
+    }
 
-    div()
-        .flex()
-        .flex_col()
-        .child(
-            div()
-                .flex()
-                .items_start()
-                // Left Y-axis (SPL)
-                .child(draw_vertical_axis(
-                    &spl_scale,
-                    &left_axis,
-                    margins.left_axis_width,
-                ))
-                // Chart area
-                .child(
-                    div()
-                        .w(px(plot_width))
-                        .h(px(chart_height))
-                        .relative()
-                        .when(clip_plot, |el| el.overflow_hidden())
-                        .bg(ui_theme.surface)
-                        .children(unmeasured.iter().enumerate().filter_map(|(index, &band)| {
-                            frequency_band(index, band, freq_domain, None, |x| {
-                                freq_scale.scale(x) as f32
-                            })
-                        }))
-                        .when(show_grid, |el| {
-                            el.child(render_grid(
-                                &freq_scale,
-                                &spl_scale,
-                                &{
-                                    // Thin lines at every log tick (2..9 per
-                                    // decade, Python dtick="D1"), no dots at
-                                    // intersections.
-                                    let mut log_grid_values: Vec<f64> = (0..=3)
-                                        .flat_map(|decade| {
-                                            let base = 10f64.powi(decade + 1);
-                                            (1..=9).map(move |m| f64::from(m) * base)
-                                        })
-                                        .filter(|f| *f >= freq_domain.0 && *f <= freq_domain.1)
-                                        .collect();
-                                    log_grid_values.sort_by(f64::total_cmp);
-                                    let mut config = GridConfig::with_lines()
-                                        .with_dots(false)
-                                        .with_vertical_values(log_grid_values);
-                                    if let Some((x_vals, y_vals)) = grid_tickvals {
-                                        if !x_vals.is_empty() {
-                                            config = config.with_vertical_values(
-                                                x_vals
-                                                    .iter()
-                                                    .copied()
-                                                    .filter(|f| {
-                                                        *f >= freq_domain.0 && *f <= freq_domain.1
-                                                    })
-                                                    .collect(),
-                                            );
-                                        }
-                                        if !y_vals.is_empty() {
-                                            config = config.with_horizontal_values(
-                                                y_vals
-                                                    .iter()
-                                                    .copied()
-                                                    .filter(|v| {
-                                                        *v >= spl_domain.0 && *v <= spl_domain.1
-                                                    })
-                                                    .collect(),
-                                            );
-                                        }
-                                    }
-                                    config
-                                },
-                                plot_width,
-                                chart_height,
-                                &theme,
-                            ))
-                        })
-                        // 0 dB reference line: black, slightly thicker
-                        // than the grid (Python layouts draw the eye to
-                        // the 0 dB axis first).
-                        .when(spl_domain.0 <= 0.0 && 0.0 <= spl_domain.1, |el| {
-                            let zero_y = ((spl_domain.1 / (spl_domain.1 - spl_domain.0)) as f32)
-                                * chart_height;
-                            el.child(
-                                div()
-                                    .absolute()
-                                    .left_0()
-                                    .right_0()
-                                    .top(px(zero_y - 0.75))
-                                    .h(px(1.5))
-                                    .bg(gpui::black()),
-                            )
-                        })
-                        // Filled curves (recommended zones / bands)
-                        .children(primary_curves.iter().filter_map(|curve| {
-                            fill_element(curve, freq_domain, spl_domain, plot_width, chart_height)
-                        }))
-                        .children(secondary_curves.iter().filter_map(|curve| {
-                            let (domain, _, _) = secondary.as_ref()?;
-                            fill_element(curve, freq_domain, *domain, plot_width, chart_height)
-                        }))
-                        // Render primary axis curves
-                        .children(primary_curves.iter().filter_map(|curve| {
-                            if curve.points.is_empty() || curve.stroke_width <= 0.0 {
-                                return None;
-                            }
-                            let mut line_config = LineConfig::new()
-                                .stroke_color(curve.color)
-                                .stroke_width(curve.stroke_width)
-                                .curve(CurveType::Linear);
-                            if let Some(dash_array) = curve.dash_array.clone() {
-                                line_config = line_config.dash_array(dash_array);
-                            }
-                            if let Some(symbol) = curve.marker_symbol {
-                                line_config = line_config
-                                    .show_points(true)
-                                    .point_symbol(symbol)
-                                    .point_radius((curve.marker_size / 2.0).max(1.5));
-                            }
-                            Some(render_marked_line(
-                                &freq_scale,
-                                &spl_scale,
-                                &curve.points,
-                                &line_config,
-                            ))
-                        }))
-                        // Render secondary axis curves
-                        .children(secondary_curves.iter().filter_map(|curve| {
-                            let sec_scale = secondary_scale?;
-                            if curve.points.is_empty() || curve.stroke_width <= 0.0 {
-                                return None;
-                            }
-                            let mut line_config = LineConfig::new()
-                                .stroke_color(curve.color)
-                                .stroke_width(curve.stroke_width)
-                                .curve(CurveType::Linear);
-                            if let Some(dash_array) = curve.dash_array.clone() {
-                                line_config = line_config.dash_array(dash_array);
-                            }
-                            if let Some(symbol) = curve.marker_symbol {
-                                line_config = line_config
-                                    .show_points(true)
-                                    .point_symbol(symbol)
-                                    .point_radius((curve.marker_size / 2.0).max(1.5));
-                            }
-                            Some(render_marked_line(
-                                &freq_scale,
-                                sec_scale,
-                                &curve.points,
-                                &line_config,
-                            ))
-                        }))
-                        .child(annotation_layer(
-                            annotations,
-                            &freq_scale,
-                            &spl_scale,
-                            secondary_scale,
-                            plot_width,
-                            chart_height,
-                            scale,
-                            clip_plot.then_some(ui_theme),
-                        ))
-                        .when_some(cursor, |el, cursor| {
-                            let x = cursor
-                                .frequency
-                                .map(|frequency| freq_scale.scale(frequency) as f32);
-                            el.child(generic::cursor_layer(cursor, x, ui_theme.text_primary))
-                        })
-                        // Brush selection overlay (when dragging)
-                        .when_some(brush_overlay, |el, overlay| {
-                            let sel = overlay.selection;
-                            el.child(
-                                div()
-                                    .absolute()
-                                    .left(px(sel.x0 as f32))
-                                    .top(px(sel.y0 as f32))
-                                    .w(px(sel.width() as f32))
-                                    .h(px(sel.height() as f32))
-                                    .bg(ui_theme.accent_muted)
-                                    .border_1()
-                                    .border_color(ui_theme.accent),
-                            )
-                        }),
-                )
-                // Right Y-axis (optional, for DI curves)
-                .when_some(secondary.as_ref(), |el, (_, scale, axis)| {
-                    el.child(draw_vertical_axis(scale, axis, margins.right_axis_width))
-                }),
-        )
-        // Bottom axis
-        .child(
-            div()
-                .flex()
-                .child(div().flex_none().w(px(margins.left_axis_width)))
-                .child(render_axis(&freq_scale, &bottom_axis, plot_width, &theme))
-                .when(margins.right_axis_width > 0.0, |el| {
-                    el.child(div().flex_none().w(px(margins.right_axis_width)))
-                }),
-        )
-        .when(has_bands && !compact, |el| {
-            el.child(frequency_band_key(ui_theme, text_scale))
-        })
+    let (x_ticks, y_ticks) = grid_tickvals
+        .map(|(x, y)| (x.clone(), y.clone()))
+        .unwrap_or_default();
+    let secondary_domain = secondary_axis.as_ref().map(|cfg| cfg.domain);
+    let y_axis2 = secondary_axis.map(|cfg| AxisLayout {
+        title: cfg.title.into(),
+        range: Some(cfg.domain),
+        log: false,
+        tick_values: cfg.tick_values,
+        tick_text: Vec::new(),
+    });
+    let plot = PlotData {
+        traces,
+        layout: PlotLayout {
+            title: None,
+            x_axis: AxisLayout {
+                title: "Frequency (Hz)".into(),
+                range: Some(freq_domain),
+                log: true,
+                tick_values: x_ticks,
+                tick_text: Vec::new(),
+            },
+            y_axis: AxisLayout {
+                title: "SPL (dB)".into(),
+                range: Some(spl_domain),
+                log: false,
+                tick_values: y_ticks,
+                tick_text: Vec::new(),
+            },
+            y_axis2,
+            annotations: annotations.to_vec(),
+            fit_annotations: clip_plot,
+            polar_radial_range: None,
+            hide_zero_line: false,
+            subplots: Vec::new(),
+        },
+    };
+    let def = GraphDef {
+        measurement: "CEA2034",
+        label: "CEA2034",
+        renderer: GraphRenderer::FrequencyChart,
+        y_title: "SPL (dB)",
+        y_step: 5.0,
+    };
+    let text_size = if text_scale > 1.15 {
+        PlotTextSize::Large
+    } else {
+        PlotTextSize::Standard
+    };
+    let options = GraphDisplayOptions {
+        grid: show_grid,
+        text_size,
+        spl_range: SplRangeOption::Auto,
+        ..GraphDisplayOptions::default()
+    };
+    let domains = FrequencyDomains {
+        log_x: true,
+        x: freq_domain,
+        y: spl_domain,
+        secondary: secondary_domain,
+    };
+    let cursor = cursor.map(|mut c| {
+        c.range = Some(freq_domain);
+        c.domains = Some(domains);
+        c
+    });
+    let overlay = brush_overlay.map(|overlay| {
+        let sel = overlay.selection;
+        div()
+            .absolute()
+            .left(px(sel.x0 as f32))
+            .top(px(sel.y0 as f32))
+            .w(px(sel.width() as f32))
+            .h(px(sel.height() as f32))
+            .bg(ui_theme.accent_muted)
+            .border_1()
+            .border_color(ui_theme.accent)
+            .into_any_element()
+    });
+    generic::frequency_chart_full(
+        &plot,
+        &def,
+        &HashSet::new(),
+        (chart_width, chart_height),
+        ui_theme,
+        &options,
+        (cursor, overlay),
+        compact,
+    )
 }
 
 #[cfg(test)]
@@ -874,6 +500,7 @@ mod tests {
 #[cfg(test)]
 mod marker_tests {
     use super::*;
+    use d3rs::scale::{LinearScale, LogScale};
 
     #[test]
     fn markers_use_screen_spacing_without_changing_curve_samples() {

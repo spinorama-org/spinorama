@@ -159,15 +159,24 @@ impl RenderOnce for Coverage {
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .child(format!("{label} coverage at −6 dB")),
                                         )
-                                        .child(crate::render::generic::render_generic_freq_chart(
-                                            &plot,
-                                            &DEF,
-                                            &HashSet::new(),
-                                            cell,
-                                            (cell / 1.8).clamp(110.0, 200.0),
-                                            &theme,
-                                            &options,
-                                        ))
+                                        .child({
+                                            let (cov_w, cov_h) =
+                                                spinorama_dsp::plot_style::fit_aspect_box(
+                                                    cell,
+                                                    260.0,
+                                                    spinorama_dsp::plot_style::FREQ_PLOT_ASPECT,
+                                                    110.0,
+                                                );
+                                            crate::render::generic::render_generic_freq_chart(
+                                                &plot,
+                                                &DEF,
+                                                &HashSet::new(),
+                                                cov_w,
+                                                cov_h,
+                                                &theme,
+                                                &options,
+                                            )
+                                        })
                                         .child(
                                             div().flex().children(
                                                 crate::types::GRAPH_CATALOG

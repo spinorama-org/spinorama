@@ -657,68 +657,23 @@ impl GraphDisplayOptions {
     }
 }
 
-/// Moving-average smoothing over a log-spaced frequency axis,
-/// mirroring `smooth_octaves` in the server renderer: the window
-/// spans `octaves` of the sampled grid and `NaN`s are preserved.
+/// True fractional-octave moving-average smoothing over a frequency axis in Hz,
+/// shared with `spinorama-api` via `spinorama_dsp::plot_style`.
 #[must_use]
 pub fn smooth_octaves_xy(freq: &[f64], values: &[f64], octaves: f64) -> Vec<f64> {
-    if octaves <= 0.0 || values.len() < 3 || freq.len() != values.len() {
-        return values.to_vec();
-    }
-    let (fmin, fmax) = (freq[0], freq[freq.len() - 1]);
-    if fmin <= 0.0 || fmax <= fmin {
-        return values.to_vec();
-    }
-    #[expect(clippy::cast_precision_loss, reason = "point counts fit in f64")]
-    let points_per_octave = values.len() as f64 / (fmax / fmin).log2();
-    #[expect(clippy::cast_possible_truncation, reason = "window size is small")]
-    #[expect(clippy::cast_sign_loss, reason = "window size is positive")]
-    let half = ((octaves * points_per_octave) / 2.0).round() as usize;
-    if half == 0 {
-        return values.to_vec();
-    }
-    let mut out = Vec::with_capacity(values.len());
-    for i in 0..values.len() {
-        if !values[i].is_finite() {
-            out.push(f64::NAN);
-            continue;
-        }
-        let lo = i.saturating_sub(half);
-        let hi = (i + half).min(values.len() - 1);
-        let (mut sum, mut count) = (0.0, 0_usize);
-        for v in &values[lo..=hi] {
-            if v.is_finite() {
-                sum += v;
-                count += 1;
-            }
-        }
-        #[expect(clippy::cast_precision_loss, reason = "window size fits in f64")]
-        out.push(if count > 0 {
-            sum / count as f64
-        } else {
-            f64::NAN
-        });
-    }
-    out
+    spinorama_dsp::plot_style::smooth_octaves(freq, values, octaves)
 }
 
-/// Trend/helper trace test, matching the server renderer (name is
-/// matched loosely on the lower-cased trace name).
+/// Trend/helper trace test, shared across the workspace.
 #[must_use]
 pub fn is_trend_trace(lower_name: &str) -> bool {
-    lower_name.contains("band")
-        || lower_name.contains("midrange")
-        || lower_name.contains("linear interpolation")
-        || lower_name.contains("linear regression")
-        || lower_name.contains("regression")
-        || lower_name.contains("trend")
-        || lower_name.ends_with(" slope")
+    spinorama_dsp::plot_style::is_trend_trace(lower_name)
 }
 
-/// Recommended-zone test, matching the server renderer.
+/// Recommended-zone test, shared across the workspace.
 #[must_use]
 pub fn is_zone_trace(lower_name: &str) -> bool {
-    lower_name.starts_with("recommended") || lower_name.ends_with(" zone")
+    spinorama_dsp::plot_style::is_zone_trace(lower_name)
 }
 
 fn is_freq_axis(x: &[f64]) -> bool {
@@ -1174,10 +1129,10 @@ mod tests {
 
     fn trace(name: &str) -> GenericTrace {
         let mut trace = GenericTrace::new(TraceKind::Scatter, name);
-        trace.x = (0..64)
-            .map(|i| 20.0 * (1000f64).powf(i as f64 / 63.0))
+        trace.x = (0..256)
+            .map(|i| 20.0 * (1000f64).powf(i as f64 / 255.0))
             .collect();
-        trace.y = (0..64)
+        trace.y = (0..256)
             .map(|i| if i % 2 == 0 { 80.0 } else { 84.0 })
             .collect();
         trace
@@ -1244,7 +1199,7 @@ mod tests {
         assert!(out.layout.annotations.is_empty());
         assert_eq!(out.traces[0].color, D3Color::rgb(217, 64, 64));
         assert_eq!(out.traces[0].mode, TraceMode::LinesMarkers);
-        let mid = out.traces[0].y[32];
+        let mid = out.traces[0].y[128];
         assert!(
             (mid - 82.0).abs() < 1.5,
             "smoothing pulls the ripple to 82: {mid}"

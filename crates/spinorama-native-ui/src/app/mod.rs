@@ -4,7 +4,6 @@
 )]
 
 use super::render::{
-    freq_spl_plot_margins,
     legend::LegendLayout,
     plot_text::{render_axis, render_glyph_text},
     render_freq_spl_plot,

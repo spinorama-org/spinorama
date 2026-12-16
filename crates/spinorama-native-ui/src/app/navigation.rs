@@ -2344,6 +2344,10 @@ impl SpinoramaApp {
     }
 
     fn command_search_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        self.command_search_button_sized(false, cx)
+    }
+
+    fn command_search_button_sized(&self, large: bool, cx: &mut Context<Self>) -> Stateful<Div> {
         if self.uses_mobile_palette() || cfg!(any(target_os = "ios", target_os = "android")) {
             Self::icon_control_action(
                 "command-palette-open",
@@ -2354,7 +2358,11 @@ impl SpinoramaApp {
                         .text_color(cx.theme().text_primary),
                 )
                 .variant(IconButtonVariant::Outline)
-                .size(IconButtonSize::Md),
+                .size(if large {
+                    IconButtonSize::Lg
+                } else {
+                    IconButtonSize::Md
+                }),
                 "Search app",
                 cx,
                 |app, window, cx| app.toggle_command_palette(window, cx),
@@ -2368,7 +2376,11 @@ impl SpinoramaApp {
             Self::plot_control_action(
                 "command-palette-open",
                 Button::new("command-palette-open", shortcut)
-                    .size(ButtonSize::Sm)
+                    .size(if large {
+                        ButtonSize::Lg
+                    } else {
+                        ButtonSize::Sm
+                    })
                     .variant(ButtonVariant::Outline),
                 "Search app",
                 cx,
@@ -2867,7 +2879,7 @@ impl SpinoramaApp {
                         ),
                 )
             })
-            .child(self.command_search_button(cx));
+            .child(self.command_search_button_sized(true, cx));
         let design = cx.design();
         div()
             .id("browse-header")
@@ -4441,16 +4453,11 @@ impl SpinoramaApp {
                 |el| el.child(self.product_expand_button(cx)),
             )
             .when(frequency_plot, |el| {
-                let size = if compact_plot_toolbar {
-                    ButtonSize::Sm
-                } else {
-                    ButtonSize::Md
-                };
                 el.child(Self::plot_control(
                     "zoom-frequency",
                     Button::new("zoom-frequency", "+")
                         .variant(ButtonVariant::Outline)
-                        .size(size),
+                        .size(ButtonSize::Sm),
                     "Zoom in on frequency",
                     cx,
                     |app| app.zoom_frequency(0.5, 2.0),
@@ -4465,7 +4472,7 @@ impl SpinoramaApp {
                             "Reset view"
                         },
                     )
-                    .size(size),
+                    .size(ButtonSize::Sm),
                     "Reset plot view",
                     cx,
                     Self::reset_plot_view,
@@ -4900,6 +4907,7 @@ mod tests {
                 .unwrap(),
             );
             app.headphones.load = LoadState::Loaded;
+            app.browse.kind = None;
             app.browse.search.sort = crate::analytics::Rank::Name;
             app
         });

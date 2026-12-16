@@ -63,22 +63,22 @@ impl SpinoramaApp {
         let position = options
             .visible_legend()
             .filter(|_| traces().next().is_some());
-        let layout = LegendLayout::for_names(
+        let mut layout = LegendLayout::for_names(
             self.content_width,
             gap,
             options,
             traces().map(|(_, trace)| trace.name.as_str()),
             cx,
         );
-        let width = layout.plot_width;
+        let initial_width = layout.plot_width;
         let legend_strip = full && position.is_some() && !layout.is_side();
         let full_body_height = self.content_height
             - design.spacing.card_padding * 2.0
             - HEADPHONE_PLOT_HEADER_HEIGHT
             - CONTROL_ROW_HEIGHT
             - gap * 2.0;
-        let height = if full {
-            let axis = interactive_frequency_axis_height(width, options.text_size.scale());
+        let max_height = if full {
+            let axis = interactive_frequency_axis_height(initial_width, options.text_size.scale());
             let legend = if legend_strip {
                 CONTROL_ROW_HEIGHT + gap
             } else {
@@ -86,8 +86,17 @@ impl SpinoramaApp {
             };
             (full_body_height - axis - legend).clamp(MIN_FIELD_HEIGHT, 560.0)
         } else {
-            (width * 0.56).clamp(200.0, 440.0)
+            (self.content_height * 0.62).clamp(200.0, 560.0)
         };
+        let min_h = if full { MIN_FIELD_HEIGHT } else { 200.0 };
+        let (fitted_w, height) = spinorama_dsp::plot_style::fit_aspect_box(
+            initial_width,
+            max_height,
+            spinorama_dsp::plot_style::FREQ_PLOT_ASPECT,
+            min_h,
+        );
+        let width = fitted_w.max(initial_width.min(220.0));
+        layout.plot_width = width;
 
         let compact = full && super::use_phone_display(self.content_width);
         let zoom_button = |id, label, short| {
@@ -215,7 +224,7 @@ impl SpinoramaApp {
         );
         body.child(layout.arrange(
             div().flex().flex_col().gap(px(gap)),
-            div().child(chart),
+            div().flex().justify_center().child(chart),
             legend,
         ))
         .when(!self.chart_only, |el| el.child(self.plot_attribution_footer(cx)))

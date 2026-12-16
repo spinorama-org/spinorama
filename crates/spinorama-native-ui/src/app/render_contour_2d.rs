@@ -12,11 +12,7 @@ impl SpinoramaApp {
 
         let contour_data = self.active_contour_data()?;
         let interactive = probe.is_some();
-        let texture_axes = if cfg!(target_family = "wasm") {
-            self.contour_axes()
-        } else {
-            probe.as_ref().map(|(axes, _)| *axes)
-        };
+        let texture_axes = probe.as_ref().map(|(axes, _)| *axes);
 
         let freq_count = contour_data.freq_count;
         let angle_count = contour_data.angle_count;
@@ -106,26 +102,23 @@ impl SpinoramaApp {
             });
         }
 
-        // Published pictures keep a 1.6 width/height ratio on the
-        // contour area itself (the Python layout), not on the whole
-        // frame: derive the height from the available vertical space
-        // (leaving room for title, x axis, and colorbar) and size
-        // the width from it.
-        let (available_width, desired_height) = if self.chart_only {
-            // The heatmap element adds its own vertical extent on
-            // top of the requested height, so the sizing constant is
-            // wider than the 1.6 target; measured field ratio lands
-            // at ~1.6 (verified on rendered PNGs).
-            let max_h = self.content_height * 0.72;
-            let w = self.content_width.min(max_h * 1.82);
-            (w, w / 1.82)
+        // Keep a constant 1.6 width/height ratio on the inner contour field
+        // across static pictures, speaker views, and standalone views: derive
+        // both frame width and height proportionally from available space.
+        let max_h = if self.chart_only {
+            self.content_height * 0.72
         } else if self.page == navigation::Page::Speaker {
-            let w = self.content_width;
-            (w, (w * 0.62).min(self.content_height * 0.65))
+            self.content_height * 0.65
         } else {
-            let w = self.content_width;
-            (w, (w * 0.375).min(self.content_height * 0.5))
+            self.content_height * 0.58
         };
+        let (fitted_w, desired_height) = spinorama_dsp::plot_style::fit_aspect_box(
+            self.content_width,
+            max_h,
+            spinorama_dsp::plot_style::CONTOUR_FRAME_ASPECT,
+            frequency_panel::MIN_FIELD_HEIGHT,
+        );
+        let available_width = fitted_w.max(self.content_width.min(220.0));
         let font_scale = (available_width / 800.0).clamp(0.7, 1.2);
         let display = self.speaker_display();
         let colors = contour_views::ContourColors {
@@ -219,29 +212,41 @@ impl SpinoramaApp {
         };
         let colorbar_layout = ColorbarLayout::new(
             display,
-            available_width,
+            self.content_width,
             chart_width * 0.75,
             label_sz,
             14.0 * font_scale,
             compact.then_some(gap),
         );
-        let chart_height = if compact {
+        let (chart_width, chart_height) = if compact {
             let colorbar = if display.colorbar && !side_colorbar {
                 gap + colorbar_layout.height()
             } else {
                 0.0
             };
-            let available = self.content_height
+            let available = (self.content_height
                 - frequency_panel::graph_picker_height(ds)
                 - gap
                 - frequency_axis.total_size()
-                - colorbar;
-            desired_height
-                .min(chart_width / 1.6)
+                - colorbar)
+                .max(1.0);
+            let min_h = (frequency_panel::MIN_FIELD_HEIGHT - 24.0)
                 .min(available)
-                .max(frequency_panel::MIN_FIELD_HEIGHT)
+                .max(1.0);
+            let (fw, fh) = spinorama_dsp::plot_style::fit_aspect_box(
+                chart_width,
+                desired_height.min(available),
+                spinorama_dsp::plot_style::FREQ_PLOT_ASPECT,
+                min_h,
+            );
+            (fw.max(chart_width.min(180.0)), fh)
         } else {
-            desired_height.min(chart_width / 1.6)
+            spinorama_dsp::plot_style::fit_aspect_box(
+                chart_width,
+                desired_height,
+                spinorama_dsp::plot_style::FREQ_PLOT_ASPECT,
+                frequency_panel::MIN_FIELD_HEIGHT,
+            )
         };
 
         let angle_ticks: Vec<f64> = (-180..=180)
@@ -273,11 +278,11 @@ impl SpinoramaApp {
         let angle_scale = LinearScale::new()
             .domain(angle_min, angle_max)
             .range(0.0, f64::from(chart_height));
-        // Heatmap coordinates run down the screen; the angle axis runs up.
-        let field_angle_scale = if self.chart_only {
-            angle_scale
-        } else {
+        // GPU2D heatmap flips y internally; GPUI quad heatmap on Android runs down the screen.
+        let field_angle_scale = if cfg!(target_os = "android") && !self.chart_only {
             angle_scale.range(f64::from(chart_height), 0.0)
+        } else {
+            angle_scale
         };
 
         let color_scale = colormap.color_scale();
@@ -348,8 +353,10 @@ impl SpinoramaApp {
 
         Some(
             div()
+                .w_full()
                 .flex()
                 .flex_col()
+                .items_center()
                 .gap(px(gap))
                 .when(show_title, |el| {
                     el.child(

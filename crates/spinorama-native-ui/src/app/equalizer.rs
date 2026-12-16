@@ -1290,15 +1290,23 @@ impl SpinoramaApp {
             y_step: 0.0,
         };
         let options = self.plot_defaults(crate::preferences::PlotFamily::Frequency);
+        let (chart_w, chart_h) = spinorama_dsp::plot_style::fit_aspect_box(
+            self.content_width,
+            340.0,
+            spinorama_dsp::plot_style::FREQ_PLOT_ASPECT,
+            160.0,
+        );
         div()
             .id("eq-generated-response")
             .debug_selector(|| "eq-generated-response".into())
+            .flex()
+            .justify_center()
             .child(crate::render::generic::render_generic_freq_chart(
                 &plot,
                 &graph,
                 &std::collections::HashSet::new(),
-                self.content_width,
-                260.0,
+                chart_w,
+                chart_h,
                 &cx.theme(),
                 &options,
             ))
@@ -1427,18 +1435,26 @@ impl SpinoramaApp {
         };
         let theme = cx.theme();
         let options = self.plot_defaults(crate::preferences::PlotFamily::Frequency);
+        let (chart_w, chart_h) = spinorama_dsp::plot_style::fit_aspect_box(
+            self.content_width,
+            340.0,
+            spinorama_dsp::plot_style::FREQ_PLOT_ASPECT,
+            160.0,
+        );
         let chart = crate::render::generic::render_generic_freq_chart(
             &plot,
             &def,
             &std::collections::HashSet::new(),
-            self.content_width,
-            260.0,
+            chart_w,
+            chart_h,
             &theme,
             &options,
         );
         div()
             .id("eq-comparison-chart")
             .debug_selector(|| "eq-comparison-chart".into())
+            .flex()
+            .justify_center()
             .child(chart)
     }
 

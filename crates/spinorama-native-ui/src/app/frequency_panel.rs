@@ -1,5 +1,5 @@
 use super::{SpinoramaApp, navigation::Page};
-use crate::render::{freq_spl_bottom_axis_height, legend::LegendLayout};
+use crate::render::legend::LegendLayout;
 use crate::types::{GraphRenderer, LoadState, PlotSection};
 use gpui::prelude::*;
 use gpui::{AnyElement, App, Context, Div, FontWeight, div, px};
@@ -145,33 +145,52 @@ impl SpinoramaApp {
         } else {
             ds.spacing.section_gap * 1.5
         };
-        let legend = LegendLayout::for_names(self.content_width, gap, display, names, cx);
-        let width = legend.plot_width;
+        let mut legend = LegendLayout::for_names(self.content_width, gap, display, names, cx);
+        let initial_width = legend.plot_width;
         let title_size = ds.typography.large_size * self.font_scale();
         let title_row = compact.then(|| (title_size * 1.25).ceil());
         let legend_row = (compact && display.legend && !legend.is_side()).then(|| {
             // One scrollable row with the same padding on either side of the text.
             (12.0 * self.font_scale() * 1.25).ceil().max(18.0) + ds.spacing.control_padding_y * 2.0
         });
-        let text_scale = self.freq_spl_text_scale(width);
-        let margins = crate::render::freq_spl_plot_margins(width, true, text_scale);
-        let data_width = crate::render::plot_area_width(width, &margins);
-        let preferred = (data_width / 1.8).min(self.content_height * height_fraction);
+        let text_scale = display.text_size.scale();
         // The bottom axis labels render below the field, so the
         // field must leave room for them within the content slot.
-        let axis = freq_spl_bottom_axis_height(width, text_scale);
-        let height = title_row.map_or(
-            preferred
+        let axis = if self.supports_frequency_inspection() {
+            crate::render::interactive_frequency_axis_height(initial_width, text_scale)
+        } else {
+            crate::render::generic::preview_frequency_axis_height(initial_width, text_scale)
+        };
+        let vertical_budget = if !display.legend || legend.is_side() {
+            // No legend above or below the plot: only leave room for the title row and axis.
+            (self.content_height - 56.0 - axis).max(self.content_height * height_fraction)
+        } else {
+            self.content_height * height_fraction
+        };
+        let max_height = title_row.map_or(
+            vertical_budget
                 .min(self.content_height - axis)
                 .max(MIN_FIELD_HEIGHT),
             |title_row| {
-                let legend = legend_row.map_or(0.0, |height| height + gap);
-                let available = self.content_height - title_row - gap - legend - axis;
+                let legend_h = legend_row.map_or(0.0, |height| height + gap);
+                let available = self.content_height - title_row - gap - legend_h - axis;
                 // Compact plots give their axes and legend priority. The plot reduces vertical
                 // tick density as the field shrinks and still needs a nonzero scale range.
-                preferred.min(available).max(1.0)
+                vertical_budget.min(available).max(1.0)
             },
         );
+        let min_h = if title_row.is_some() {
+            1.0
+        } else {
+            MIN_FIELD_HEIGHT
+        };
+        let (fitted_w, height) = spinorama_dsp::plot_style::fit_aspect_box(
+            initial_width,
+            max_height,
+            spinorama_dsp::plot_style::FREQ_PLOT_ASPECT,
+            min_h,
+        );
+        legend.plot_width = fitted_w.max(initial_width.min(220.0));
         FrequencyPanel {
             legend,
             height,
@@ -192,17 +211,23 @@ impl SpinoramaApp {
         ds: &DesignSystem,
     ) -> Div {
         let gap = px(panel.gap);
-        let plot = div().flex().flex_col().gap(gap).child(chart).when(
-            self.freq_spl_zoom.is_zoomed() && panel.title_row.is_none(),
-            |el| {
-                el.child(
-                    div()
-                        .text_size(px(ds.typography.small_size * self.font_scale()))
-                        .text_color(theme.text_secondary)
-                        .child("Zoomed (double-click to reset)"),
-                )
-            },
-        );
+        let plot = div()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(gap)
+            .child(chart)
+            .when(
+                self.freq_spl_zoom.is_zoomed() && panel.title_row.is_none(),
+                |el| {
+                    el.child(
+                        div()
+                            .text_size(px(ds.typography.small_size * self.font_scale()))
+                            .text_color(theme.text_secondary)
+                            .child("Zoomed (double-click to reset)"),
+                    )
+                },
+            );
         let legend = legend.map(|legend| {
             if let Some(height) = panel.legend_row {
                 let height = px(height);

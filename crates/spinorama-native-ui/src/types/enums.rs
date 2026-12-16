@@ -3,9 +3,9 @@ use serde::{Deserialize, Serialize};
 /// Contour rendering mode
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ContourRenderMode {
-    #[default]
     Isoline,
     Surface,
+    #[default]
     Heatmap,
 }
 

@@ -52,7 +52,7 @@ impl SpinoramaApp {
         let unmeasured: Vec<_> = display_plot
             .iter()
             .flat_map(|plot| &plot.traces)
-            .filter(|trace| trace.visible && !self.chart_only)
+            .filter(|trace| trace.visible)
             .filter_map(crate::types::GenericTrace::unmeasured_band)
             .collect();
         let overlay_curves = display_plot.as_ref().map_or_else(Vec::new, |plot| {
@@ -93,15 +93,13 @@ impl SpinoramaApp {
                 let size = this.cea_marker_sizes.get(name).copied().unwrap_or(7.0);
                 Some((*symbol, size))
             } else if display.markers {
-                const SYMBOLS: [d3rs::shape::SymbolType; 6] = [
-                    d3rs::shape::SymbolType::Circle,
-                    d3rs::shape::SymbolType::Square,
-                    d3rs::shape::SymbolType::Diamond,
-                    d3rs::shape::SymbolType::Triangle,
-                    d3rs::shape::SymbolType::Cross,
-                    d3rs::shape::SymbolType::Star,
-                ];
-                Some((SYMBOLS[index % SYMBOLS.len()], 7.0))
+                let symbol_name = spinorama_dsp::plot_style::marker_symbol_for(name).unwrap_or(
+                    spinorama_dsp::plot_style::SCAN_SYMBOLS
+                        [index % spinorama_dsp::plot_style::SCAN_SYMBOLS.len()],
+                );
+                let symbol =
+                    crate::api::plotly_symbol(symbol_name).unwrap_or(d3rs::shape::SymbolType::Circle);
+                Some((symbol, 7.0))
             } else {
                 None
             }
@@ -109,10 +107,8 @@ impl SpinoramaApp {
 
         let height_fraction = if self.chart_only {
             0.78
-        } else if self.page == navigation::Page::Speaker {
-            0.72
         } else {
-            0.6
+            0.72
         };
         let panel = self.frequency_panel(height_fraction, CEA2034_CURVES.iter().copied(), cx);
         let chart_width = panel.legend.plot_width;
@@ -317,7 +313,7 @@ impl SpinoramaApp {
                 .map(|sel| BrushOverlay { selection: sel }),
             &theme,
             display.grid,
-            self.freq_spl_text_scale(chart_width),
+            display.text_size.scale(),
             !self.chart_only,
             self.compact_frequency_plot(),
             self.speaker_frequency_cursor(),

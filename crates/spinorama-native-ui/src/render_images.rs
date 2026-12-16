@@ -10,14 +10,12 @@
 
 // Rust guideline compliant 2026-02-21
 
-use crate::api::{contour_plot_data, extract_cea2034_curves_original, parse_plot, plotly_symbol};
+use crate::api::{contour_plot_data, parse_plot};
 use crate::app::SpinoramaApp;
 use crate::headless::{draw_capture, make_context, open_app_window};
 use crate::types::{
     ContourRenderMode, GRAPH_CATALOG, GraphRenderer, LoadState, PlotSection, graph_for_measurement,
 };
-use d3rs::color::D3Color;
-use d3rs::zoom::ZoomState;
 use gpui::{AnyWindowHandle, HeadlessAppContext, WindowHandle};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -32,11 +30,10 @@ const HEIGHT: f32 = 800.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum GraphKind {
-    Cea2034,
     Contour {
         plane: &'static str,
     },
-    /// Any other catalog graph, rendered through the generic views.
+    /// Any catalog graph, rendered through the unified generic views.
     Generic {
         graph_index: usize,
     },
@@ -50,7 +47,6 @@ fn classify(stem: &str) -> Option<GraphKind> {
                 .iter()
                 .position(|graph| graph.measurement == "CEA2034")?,
         }),
-        "filters_spin_noeq" | "filters_spin_auto" => Some(GraphKind::Cea2034),
         "SPL Horizontal Contour" | "SPL Horizontal Contour Normalized" => {
             Some(GraphKind::Contour {
                 plane: "Horizontal",
@@ -142,79 +138,6 @@ fn title_text(plot: &Value) -> Option<String> {
     Some(raw.replace("<br>", " ").replace("<br/>", " "))
 }
 
-fn axis_range(plot: &Value, axis: &str) -> Option<(f64, f64)> {
-    let range = plot.pointer(&format!("/layout/{axis}/range"))?.as_array()?;
-    Some((range.first()?.as_f64()?, range.get(1)?.as_f64()?))
-}
-
-fn parse_hex_color(text: &str) -> Option<D3Color> {
-    let hex = text.strip_prefix('#')?;
-    if hex.len() != 6 {
-        return None;
-    }
-    let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
-    let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
-    let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
-    Some(D3Color::rgb(r, g, b))
-}
-
-fn tickvals(plot: &Value, axis: &str) -> Vec<f64> {
-    plot.pointer(&format!("/layout/{axis}/tickvals"))
-        .and_then(Value::as_array)
-        .map_or_default(|items| items.iter().filter_map(Value::as_f64).collect())
-}
-
-fn trace_markers(
-    plot: &Value,
-) -> (
-    HashMap<String, d3rs::shape::SymbolType>,
-    HashMap<String, f32>,
-) {
-    let mut symbols = HashMap::new();
-    let mut sizes = HashMap::new();
-    if let Some(traces) = plot.get("data").and_then(Value::as_array) {
-        for trace in traces {
-            let Some(name) = trace.get("name").and_then(Value::as_str) else {
-                continue;
-            };
-            if let Some(symbol) = trace
-                .pointer("/marker/symbol")
-                .and_then(Value::as_str)
-                .and_then(plotly_symbol)
-            {
-                symbols.insert(name.to_string(), symbol);
-                sizes.insert(
-                    name.to_string(),
-                    trace
-                        .pointer("/marker/size")
-                        .and_then(Value::as_f64)
-                        .unwrap_or(7.0) as f32,
-                );
-            }
-        }
-    }
-    (symbols, sizes)
-}
-
-fn trace_colors(plot: &Value) -> HashMap<String, D3Color> {
-    let mut colors = HashMap::new();
-    if let Some(traces) = plot.get("data").and_then(Value::as_array) {
-        for trace in traces {
-            let Some(name) = trace.get("name").and_then(Value::as_str) else {
-                continue;
-            };
-            let color_text = trace
-                .pointer("/line/color")
-                .or_else(|| trace.pointer("/marker/color"))
-                .and_then(Value::as_str);
-            if let Some(color) = color_text.and_then(parse_hex_color) {
-                colors.insert(name.to_string(), color);
-            }
-        }
-    }
-    colors
-}
-
 fn render_one(
     cx: &mut HeadlessAppContext,
     handle: &WindowHandle<SpinoramaApp>,
@@ -226,46 +149,6 @@ fn render_one(
 ) -> Result<image::RgbaImage, String> {
     let title = title_text(plot);
     match kind {
-        GraphKind::Cea2034 => {
-            let curves = extract_cea2034_curves_original(plot, "CEA2034")?;
-            let cea_plot = parse_plot(plot)?;
-            let colors = trace_colors(plot);
-            let (marker_symbols, marker_sizes) = trace_markers(plot);
-            let grid_tickvals = {
-                let x = tickvals(plot, "xaxis");
-                let y = tickvals(plot, "yaxis");
-                if x.is_empty() && y.is_empty() {
-                    None
-                } else {
-                    Some((x, y))
-                }
-            };
-            let (x0, x1) = axis_range(plot, "xaxis").map_or((20.0, 20_000.0), |(lo, hi)| {
-                (10f64.powf(lo), 10f64.powf(hi))
-            });
-            let (y0, y1) = axis_range(plot, "yaxis").unwrap_or((-40.0, 10.0));
-            let di_domain = axis_range(plot, "yaxis2").unwrap_or((-5.0, 45.0));
-            handle
-                .update(cx, |state, _window, _cx| {
-                    state.chart_only = true;
-                    state.selected_speaker = Some(speaker.to_string());
-                    state.selected_version = Some(version.to_string());
-                    state.speakers_load_state = LoadState::Loaded;
-                    state.versions_load_state = LoadState::Loaded;
-                    state.data_load_state = LoadState::Loaded;
-                    state.current_section = PlotSection::CEA2034;
-                    state.title_override = title;
-                    state.trace_colors = colors;
-                    state.cea_marker_symbols = marker_symbols;
-                    state.cea_marker_sizes = marker_sizes;
-                    state.cea_grid_tickvals = grid_tickvals;
-                    state.di_domain = di_domain;
-                    state.freq_spl_zoom = ZoomState::new(x0, x1, y0, y1).with_log_x(true);
-                    state.cea2034_curves = curves;
-                    state.cea_plot = Some(cea_plot);
-                })
-                .map_err(|e| format!("inject CEA2034 data: {e}"))?;
-        }
         GraphKind::Generic { graph_index } => {
             let def = &GRAPH_CATALOG[graph_index];
             let generic = parse_plot(plot)?;
@@ -469,12 +352,32 @@ mod tests {
             .position(|g| g.measurement == "Horizontal Directivity")
             .expect("catalog has directivity");
         assert!(is_directivity(GraphKind::Generic { graph_index: index }));
-        assert!(!is_directivity(GraphKind::Cea2034));
+        assert!(!is_directivity(GraphKind::Contour {
+            plane: "Horizontal"
+        }));
     }
 
     #[test]
-    fn spin_filters_use_cea_renderer() {
-        assert_eq!(classify("filters_spin_auto"), Some(GraphKind::Cea2034));
-        assert_eq!(classify("filters_spin_noeq"), Some(GraphKind::Cea2034));
+    fn spin_filters_use_generic_renderer() {
+        let auto_idx = GRAPH_CATALOG
+            .iter()
+            .position(|g| g.measurement == "filters_spin_auto")
+            .expect("catalog has filters_spin_auto");
+        let noeq_idx = GRAPH_CATALOG
+            .iter()
+            .position(|g| g.measurement == "filters_spin_noeq")
+            .expect("catalog has filters_spin_noeq");
+        assert_eq!(
+            classify("filters_spin_auto"),
+            Some(GraphKind::Generic {
+                graph_index: auto_idx
+            })
+        );
+        assert_eq!(
+            classify("filters_spin_noeq"),
+            Some(GraphKind::Generic {
+                graph_index: noeq_idx
+            })
+        );
     }
 }

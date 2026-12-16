@@ -41,29 +41,11 @@ fn dash_for(name: Option<&str>) -> Option<StrokeDashArray> {
 }
 
 fn nice_step(range: f64) -> f64 {
-    let raw = range / 5.0;
-    if raw <= 0.0 {
-        return 1.0;
-    }
-    let mag = 10f64.powf(raw.log10().floor());
-    for step in [1.0, 2.0, 5.0, 10.0] {
-        if mag * step >= raw {
-            return mag * step;
-        }
-    }
-    mag * 10.0
+    spinorama_dsp::plot_style::nice_step(range)
 }
 
 fn frequency_y_step(span: f64, explicit_step: f64) -> f64 {
-    if explicit_step > 0.0 {
-        explicit_step
-    } else if span <= 60.0 {
-        // Keep the site's 5 dB interval on ordinary SPL plots while giving
-        // narrow ranges enough labels to show the scale.
-        nice_step(span).min(5.0)
-    } else {
-        nice_step(span)
-    }
+    spinorama_dsp::plot_style::frequency_y_step(span, explicit_step)
 }
 
 fn phase_tick_step(span: f64, height: f32, label_size: f32) -> f64 {
@@ -339,6 +321,32 @@ pub(crate) fn frequency_chart_with_overlay(
     options: &GraphDisplayOptions,
     (cursor, overlay): (Option<FrequencyCursor>, Option<gpui::AnyElement>),
 ) -> Div {
+    frequency_chart_full(
+        plot,
+        def,
+        hidden,
+        (chart_width, chart_height),
+        ui_theme,
+        options,
+        (cursor, overlay),
+        false,
+    )
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "internal unified 2D frequency chart entry point"
+)]
+pub(crate) fn frequency_chart_full(
+    plot: &PlotData,
+    def: &GraphDef,
+    hidden: &HashSet<String>,
+    (chart_width, chart_height): (f32, f32),
+    ui_theme: &Theme,
+    options: &GraphDisplayOptions,
+    (cursor, overlay): (Option<FrequencyCursor>, Option<gpui::AnyElement>),
+    compact_band_key: bool,
+) -> Div {
     let theme = ChartTheme::from_theme(ui_theme);
     let scale = (chart_width / 800.0).clamp(0.7, 1.2);
     let interactive = cursor.is_some();
@@ -401,7 +409,38 @@ pub(crate) fn frequency_chart_with_overlay(
             "DI (dB)" => 5.0,
             _ => nice_step(y2_domain.1 - y2_domain.0),
         };
-        let axis = vertical_axis(AxisConfig::right(), y2_domain, step).with_title(title);
+        let mut axis = vertical_axis(AxisConfig::right(), y2_domain, step).with_title(title);
+        if let Some(explicit_ticks) = plot
+            .layout
+            .y_axis2
+            .as_ref()
+            .map(|a| &a.tick_values)
+            .filter(|t| !t.is_empty())
+        {
+            let mut filtered = explicit_ticks.clone();
+            if compact_axes {
+                let label_spacing = f64::from(label_size) * 1.35;
+                let min_interval = (y2_domain.1 - y2_domain.0) * label_spacing
+                    / f64::from(chart_height.max(1.0));
+                let eff_step = step * (min_interval / step).ceil().max(1.0);
+                if eff_step > step {
+                    filtered.retain(|v| (*v % eff_step).abs() < f64::EPSILON);
+                }
+            }
+            axis = axis.with_tick_values(filtered);
+        } else if title == "DI (dB)" && y2_domain.1 > 20.0 {
+            // Scientific CEA2034 convention: label DI ticks up to 20 dB so the
+            // upper SPL curve region stays uncluttered.
+            let label_spacing = f64::from(label_size) * 1.35;
+            let eff_step = if compact_axes {
+                let min_interval = (y2_domain.1 - y2_domain.0) * label_spacing
+                    / f64::from(chart_height.max(1.0));
+                step * (min_interval / step).ceil().max(1.0)
+            } else {
+                step
+            };
+            axis = axis.with_tick_values(ticks((y2_domain.0, 20.0), eff_step));
+        }
         if phase_axis {
             axis.with_formatter(level_formatter(step))
         } else {
@@ -457,8 +496,9 @@ pub(crate) fn frequency_chart_with_overlay(
             ((v - x_domain.0) / (x_domain.1 - x_domain.0)) as f32 * plot_width
         }
     };
-    let y_to_px =
-        |v: f64| -> f32 { ((y_domain.1 - v) / (y_domain.1 - y_domain.0)) as f32 * chart_height };
+    let y_to_px_for = |v: f64, domain: (f64, f64)| -> f32 {
+        ((domain.1 - v) / (domain.1 - domain.0)) as f32 * chart_height
+    };
     type FillPoly = (Vec<(f32, f32)>, gpui::Rgba, f32);
     let mut fills: Vec<FillPoly> = Vec::new();
     let visible_scatter: Vec<&GenericTrace> = plot
@@ -471,18 +511,24 @@ pub(crate) fn frequency_chart_with_overlay(
         if interactive && trace.unmeasured_band().is_some() {
             continue;
         }
+        let fill_domain = if trace.secondary_axis && has_secondary {
+            y2_domain
+        } else {
+            y_domain
+        };
         let color = trace.fill_color.unwrap_or(trace.color).to_rgba();
         let mut poly: Vec<(f32, f32)> = trace
             .points()
             .iter()
-            .map(|&(x, y)| (x_to_px(x), y_to_px(y)))
+            .map(|&(x, y)| (x_to_px(x), y_to_px_for(y, fill_domain)))
             .collect();
         match fill {
             TraceFill::ToSelf => {}
             TraceFill::ToZeroY => {
                 if let (Some(&(fx, _)), Some(&(lx, _))) = (poly.first(), poly.last()) {
-                    poly.push((lx, y_to_px(0.0_f64.clamp(y_domain.0, y_domain.1))));
-                    poly.push((fx, y_to_px(0.0_f64.clamp(y_domain.0, y_domain.1))));
+                    let zero = y_to_px_for(0.0_f64.clamp(fill_domain.0, fill_domain.1), fill_domain);
+                    poly.push((lx, zero));
+                    poly.push((fx, zero));
                 }
             }
             TraceFill::ToNextY => {
@@ -491,7 +537,7 @@ pub(crate) fn frequency_chart_with_overlay(
                         .points()
                         .iter()
                         .rev()
-                        .map(|&(x, y)| (x_to_px(x), y_to_px(y)))
+                        .map(|&(x, y)| (x_to_px(x), y_to_px_for(y, fill_domain)))
                         .collect();
                     poly.extend(prev);
                 }
@@ -741,8 +787,19 @@ pub(crate) fn frequency_chart_with_overlay(
                     .color
                     .unwrap_or(d3rs::color::D3Color::from_hex(0x222222))
                     .to_rgba();
+                let is_dark = ui_theme.variant == gpui_ui_kit::theme::ThemeVariant::Dark;
+                let text_color = if is_dark {
+                    Hsla::from(ui_theme.text_primary)
+                } else {
+                    Hsla::from(color)
+                };
+                let box_bg = if is_dark {
+                    ui_theme.background
+                } else {
+                    gpui::rgba(0xffffffe0)
+                };
                 let font_size = (10.0 * scale).round();
-                let cfg = GlyphTextConfig::horizontal(font_size, Hsla::from(color));
+                let cfg = GlyphTextConfig::horizontal(font_size, text_color);
                 let anchor = (x_to_px(a.x), y_px(a.y));
                 let preferred = a.label.map(|(x, y)| (x_to_px(x), y_px(y))).or_else(|| {
                     plot.layout
@@ -836,7 +893,7 @@ pub(crate) fn frequency_chart_with_overlay(
                             .top(px(center.1 - height / 2.0))
                             .w(px(width))
                             .h(px(height))
-                            .bg(gpui::rgba(0xffffffe0))
+                            .bg(box_bg)
                             .border_1()
                             .border_color(color)
                             .child(label_text),
@@ -915,7 +972,7 @@ pub(crate) fn frequency_chart_with_overlay(
         });
     }
 
-    let x_title = if compact_spl {
+    let mut x_title = if compact_spl {
         format!("Hz · {:.0} to {:.0} dB", y_domain.0, y_domain.1)
     } else if log_x
         || plot.layout.x_axis.title.contains("Hz")
@@ -925,6 +982,9 @@ pub(crate) fn frequency_chart_with_overlay(
     } else {
         plot.layout.x_axis.title.clone()
     };
+    if compact_band_key && has_bands && !compact_spl {
+        x_title = "Frequency (Hz) · Shading outside the valid range".to_owned();
+    }
     let compact_frequency_labels = interactive && x_domain.1 - x_domain.0 < 1000.0;
     let x_formatter = if interactive {
         formatter_for(x_domain)
@@ -987,7 +1047,7 @@ pub(crate) fn frequency_chart_with_overlay(
                     .into_any_element()
                 }),
         )
-        .when(has_bands, |el| {
+        .when(has_bands && !compact_band_key, |el| {
             el.child(super::frequency_band_key(ui_theme, text_scale))
         })
 }

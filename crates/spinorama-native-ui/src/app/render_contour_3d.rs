@@ -68,17 +68,13 @@ impl SpinoramaApp {
             .billboard_labels(interactive_contour && cfg!(target_os = "android"))
             .plot_type(SurfacePlotType::Cartesian) // Set plot type
             .camera_position(
-                // Published pictures sit further back so the whole
-                // surface (incl. the low front edge) fits the frame
-                // instead of being truncated at the bottom.
-                if self.chart_only { 7.8 } else { 5.0 },
+                5.4,
                 self.surface_rotation_azimuth,
                 self.surface_rotation_elevation,
             );
 
-        // The camera lives in the shared state (config distance only
-        // seeds new elements); published pictures pull it back so
-        // the front edge of the surface fits the frame.
+        // Keep initial camera framing consistent between static pictures and
+        // non-fitted 3D views so the front edge is never clipped.
         if self.chart_only {
             let mut state = self.surface_state.borrow_mut();
             state.controls.distance = 5.4;
@@ -225,14 +221,22 @@ impl SpinoramaApp {
                 .child(surface_view);
         }
 
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .gap(px(ds.spacing.control_gap))
-            .when(!interactive_contour, |el| {
-                el.child(
+        if !interactive_contour {
+            let (standalone_w, standalone_h) = spinorama_dsp::plot_style::fit_aspect_box(
+                self.content_width,
+                (self.content_height - 80.0).max(200.0),
+                spinorama_dsp::plot_style::SURFACE_3D_ASPECT,
+                200.0,
+            );
+            return div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(ds.spacing.control_gap))
+                .child(
                     div()
+                        .w_full()
                         .text_size(px(ds.typography.large_size * s))
                         .font_weight(FontWeight::BOLD)
                         .text_color(theme.text_primary)
@@ -241,7 +245,31 @@ impl SpinoramaApp {
                             self.selected_speaker.as_deref().unwrap_or("Unknown")
                         )),
                 )
-            })
+                .when(show_camera_controls, |el| {
+                    el.child(
+                        div().w_full().child(
+                            self.render_camera_controls(
+                                directivity_controls::OrbitPlot::Surface,
+                                cx,
+                            ),
+                        ),
+                    )
+                })
+                .child(
+                    div()
+                        .w(px(standalone_w))
+                        .h(px(standalone_h))
+                        .flex()
+                        .flex_col()
+                        .child(surface_view),
+                );
+        }
+
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .gap(px(ds.spacing.control_gap))
             .when(show_camera_controls, |el| {
                 el.child(self.render_camera_controls(directivity_controls::OrbitPlot::Surface, cx))
             })
