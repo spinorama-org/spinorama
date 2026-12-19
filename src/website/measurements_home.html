@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Spinorama — Speaker &amp; Headphone Measurements</title>
-  <meta name="description" content="Download the native Spinorama app for macOS, Linux, and Windows for instant offline speaker &amp; headphone measurements, 120 fps 3D directivity, and AutoEQ — or launch the WebGPU web app." />
+  <title>Spinorama Measurements — Project Sunset (Unavailable in 2027)</title>
+  <meta name="description" content="Spinorama Measurements (measurements.spinorama.org) is being sunset and will become unavailable in 2027. Interested parties are welcome to take over the open-source codebase on GitHub." />
   <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
   <style>
     :root {
@@ -18,6 +18,12 @@
       --accent-fg: #f6f6f2;
       --badge-bg: #e4ebe7;
       --badge-fg: #1b3530;
+      --warn-bg: #fdf6ea;
+      --warn-border: #c97a2b;
+      --warn-badge-bg: #f6e1c2;
+      --warn-badge-fg: #7c3a0a;
+      --warn-accent: #9a4408;
+      --warn-accent-fg: #ffffff;
       --ok: #1b7a4e;
       --shadow: 0 6px 28px rgba(24, 26, 24, 0.08);
     }
@@ -33,6 +39,12 @@
         --accent-fg: #0e1614;
         --badge-bg: #202c28;
         --badge-fg: #b9ddd2;
+        --warn-bg: #231b12;
+        --warn-border: #d9822b;
+        --warn-badge-bg: #3b2814;
+        --warn-badge-fg: #f7c582;
+        --warn-accent: #e09145;
+        --warn-accent-fg: #160e05;
         --ok: #6dd3a0;
         --shadow: 0 10px 34px rgba(0, 0, 0, 0.4);
       }
@@ -79,41 +91,54 @@
       margin: 0 auto;
       padding: 36px 24px 80px;
     }
-    .hero {
-      display: grid;
-      grid-template-columns: 1.15fr 0.85fr;
-      gap: 40px;
-      align-items: center;
-      margin-bottom: 64px;
+    .sunset-hero {
+      background: var(--warn-bg);
+      border: 2px solid var(--warn-border);
+      border-radius: 18px;
+      padding: 36px 40px;
+      margin-bottom: 56px;
+      box-shadow: var(--shadow);
     }
     @media (max-width: 860px) {
-      .hero { grid-template-columns: 1fr; gap: 28px; }
+      .sunset-hero { padding: 26px 22px; }
       .wrap { padding: 24px 16px 60px; }
     }
-    .badge {
+    .sunset-badge {
       display: inline-block;
       font-size: 12px;
-      font-weight: 600;
-      letter-spacing: 0.04em;
+      font-weight: 700;
+      letter-spacing: 0.06em;
       text-transform: uppercase;
-      padding: 4px 11px;
+      padding: 5px 12px;
       border-radius: 999px;
-      background: var(--badge-bg);
-      color: var(--badge-fg);
-      margin-bottom: 14px;
+      background: var(--warn-badge-bg);
+      color: var(--warn-badge-fg);
+      margin-bottom: 16px;
     }
-    h1 {
-      margin: 0 0 14px;
-      font-size: clamp(2rem, 4.2vw, 3rem);
+    .sunset-hero h1 {
+      margin: 0 0 16px;
+      font-size: clamp(1.9rem, 4vw, 2.85rem);
       font-weight: 700;
       letter-spacing: -0.025em;
-      line-height: 1.12;
+      line-height: 1.14;
     }
-    .lead {
-      margin: 0 0 24px;
+    .sunset-hero .lead {
+      margin: 0 0 14px;
+      max-width: 780px;
       font-size: 1.08rem;
+      color: var(--text);
+    }
+    .sunset-hero .sunset-details {
+      margin: 0 0 26px;
+      max-width: 780px;
+      font-size: 0.98rem;
       color: var(--muted);
     }
+    .btn-warn {
+      background: var(--warn-accent);
+      color: var(--warn-accent-fg);
+    }
+    .btn-warn:hover { opacity: 0.92; }
     .cta-row {
       display: flex;
       flex-wrap: wrap;
@@ -157,9 +182,6 @@
       text-decoration: underline;
       text-underline-offset: 3px;
     }
-    .platforms .soon {
-      opacity: 0.72;
-    }
     .static-link {
       font-size: 0.88rem;
       color: var(--muted);
@@ -167,18 +189,6 @@
     .static-link a {
       text-decoration: underline;
       text-underline-offset: 3px;
-    }
-    .hero-visual {
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 18px;
-      overflow: hidden;
-      box-shadow: var(--shadow);
-    }
-    .hero-visual img {
-      display: block;
-      width: 100%;
-      height: auto;
     }
     h2 {
       margin: 0 0 10px;
@@ -269,45 +279,45 @@
   </nav>
 
   <main class="wrap">
-    <section class="hero">
-      <div>
-        <span class="badge">Native Rust + GPUI App</span>
-        <h1>Explore 1,100+ loudspeaker &amp; headphone measurements natively.</h1>
-        <p class="lead">
-          Get the full Spinorama experience with the native desktop app &mdash;
-          instant startup, offline catalog, 120&nbsp;fps 3D directivity, and local
-          AutoEQ export. Prefer to stay in your browser? Launch the same Rust app
-          via WebGPU.
-        </p>
+    <section class="sunset-hero" role="region" aria-labelledby="sunset-heading">
+      <span class="sunset-badge">Project Sunset &middot; Unavailable in 2027</span>
+      <h1 id="sunset-heading">Spinorama Measurements is being sunset.</h1>
+      <p class="lead">
+        <strong>measurements.spinorama.org</strong> is no longer actively maintained and
+        <strong>will be taken offline and become unavailable in 2027</strong>.
+      </p>
+      <p class="sunset-details">
+        All source code, measurement pipelines, and open data are available on GitHub.
+        Any interested party or community member is welcome to fork the repository,
+        host a mirror, or take over maintenance of the project. In the meantime, you can
+        still access the catalog below or download the native app to keep an offline copy.
+      </p>
 
-        <div class="cta-row">
-          <a id="primary-download" class="btn btn-primary" href="${releases_url}">
-            Download Native App
-          </a>
-          <a class="btn btn-secondary" href="/app/">
-            Launch Web App (WebGPU) &rarr;
-          </a>
-        </div>
-
-        <div class="platforms">
-          <span>Desktop:</span>
-          <a href="${releases_url}">macOS</a>
-          <a href="${releases_url}">Linux</a>
-          <a href="${releases_url}">Windows</a>
-          <span class="soon">&middot; iOS &amp; Android coming soon</span>
-        </div>
-
-        <p class="static-link">
-          No WebGPU or want plain HTML?
-          <a href="/index.html?static=1">Browse the static catalog</a> &middot;
-          <a href="/scores.html">Rankings</a> &middot;
-          <a href="/compare.html?static=1">Compare</a>
-        </p>
+      <div class="cta-row">
+        <a class="btn btn-warn" href="https://github.com/spinorama-org/spinorama">
+          Take Over on GitHub &#8599;
+        </a>
+        <a id="primary-download" class="btn btn-primary" href="${releases_url}">
+          Download Native App
+        </a>
+        <a class="btn btn-secondary" href="/app/">
+          Launch Web App (WebGPU) &rarr;
+        </a>
       </div>
 
-      <div class="hero-visual">
-        <img src="/portal/project-spinorama.webp" alt="Spinorama native measurement viewer" width="1200" height="733" />
+      <div class="platforms">
+        <span>Offline native desktop app:</span>
+        <a href="${releases_url}">macOS</a>
+        <a href="${releases_url}">Linux</a>
+        <a href="${releases_url}">Windows</a>
       </div>
+
+      <p class="static-link">
+        Browse while still online:
+        <a href="/index.html?static=1">Static catalog</a> &middot;
+        <a href="/scores.html">Rankings</a> &middot;
+        <a href="/compare.html?static=1">Compare</a>
+      </p>
     </section>
 
     <section aria-labelledby="why-native">

@@ -101,12 +101,13 @@ describe(`deployed website at ${site.origin}`, () => {
         expect(appResponse.headers()['cross-origin-embedder-policy']).toBe('require-corp');
     });
 
-    test('portal at dev.spinorama.org shows 4 projects and 301-redirects measurement routes', async () => {
+    test('portal at dev.spinorama.org shows all project sections and 301-redirects measurement routes', async () => {
         const portalResponse = await page.goto(portal.href);
         expect(portalResponse.status()).toBe(200);
-        expect(await page.locator('.card').count()).toBe(4);
+        expect(await page.locator('.card').count()).toBe(9);
         const landingResponse = await page.goto(site.href);
         expect(landingResponse.status()).toBe(200);
+        expect(await page.locator('.sunset-hero').isVisible()).toBe(true);
         expect(await page.locator('#primary-download').isVisible()).toBe(true);
         const redirectResponse = await context.request.get(new URL('/scores.html', portal).href, { maxRedirects: 0 });
         expect(redirectResponse.status()).toBe(301);

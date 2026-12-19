@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Spinorama — Engineering from first principles</title>
-  <meta name="description" content="Four open-source projects by Pierre Aubert: Spinorama loudspeaker measurements, SotF audio DSP, Sonium multi-physics simulation, and GPUI-Toolkit." />
+  <meta name="description" content="Open-source projects by Pierre Aubert: SotF audio DSP, Sonium multi-physics simulation, GPUI-Toolkit, SystemWide audio routing, plus beta and archived projects." />
   <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
   <style>
     :root {
@@ -19,6 +19,8 @@
       --accent-fg: #f6f6f2;
       --pill-bg: #e8ebe3;
       --pill-fg: #1b3530;
+      --archive-bg: #ebe9e1;
+      --archive-fg: #5c5749;
       --shadow: 0 2px 10px rgba(24, 26, 24, 0.05);
       --shadow-hover: 0 12px 32px rgba(24, 26, 24, 0.12);
     }
@@ -35,6 +37,8 @@
         --accent-fg: #0e1614;
         --pill-bg: #202a26;
         --pill-fg: #b9ddd2;
+        --archive-bg: #272520;
+        --archive-fg: #c9bfa7;
         --shadow: 0 2px 12px rgba(0, 0, 0, 0.25);
         --shadow-hover: 0 14px 36px rgba(0, 0, 0, 0.45);
       }
@@ -194,6 +198,56 @@
       text-decoration: none;
     }
     .btn-primary:hover { opacity: 0.9; }
+    .btn-muted {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 8px 14px;
+      border-radius: 10px;
+      background: var(--pill-bg);
+      color: var(--pill-fg);
+      font-weight: 600;
+      text-decoration: none;
+    }
+    .btn-archive {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 8px 14px;
+      border-radius: 10px;
+      background: var(--archive-bg);
+      color: var(--archive-fg);
+      font-weight: 600;
+      text-decoration: none;
+    }
+    .btn-archive:hover { opacity: 0.88; }
+    .section-divider {
+      display: flex;
+      align-items: center;
+      gap: 18px;
+      margin: 52px 0 26px;
+    }
+    .section-divider::before,
+    .section-divider::after {
+      content: "";
+      flex: 1;
+      height: 1px;
+      background: var(--border);
+    }
+    .section-divider h2 {
+      margin: 0;
+      font-size: 0.84rem;
+      font-weight: 700;
+      letter-spacing: 0.12em;
+      text-transform: uppercase;
+      color: var(--muted);
+    }
+    .card-archive {
+      opacity: 0.92;
+    }
+    .card-archive:hover {
+      opacity: 1;
+    }
     .link-subtle {
       color: var(--muted);
       text-decoration: none;
@@ -221,6 +275,8 @@
     sub = ".dev" if is_dev else ""
     url_spinorama = f"https://measurements{sub}.spinorama.org/"
     url_sotf = f"https://sotf{sub}.spinorama.org/"
+    url_systemwide = f"https://sotf{sub}.spinorama.org/systemwide"
+    url_audio_plugins = f"https://sotf{sub}.spinorama.org/audio-plugins"
     url_sonium = f"https://sonium{sub}.spinorama.org/"
     url_gpui = f"https://gpui-toolkit{sub}.spinorama.org/"
   %>
@@ -236,8 +292,8 @@
       </div>
       <h1>Engineering from <em>first principles.</em></h1>
       <p class="lead">
-        Four open-source projects exploring loudspeaker measurement, audio DSP,
-        multi-physics simulation, and native Rust interfaces.
+        Open-source projects exploring audio DSP, multi-physics simulation,
+        native Rust interfaces, and developer tools.
       </p>
     </header>
 
@@ -306,22 +362,134 @@
       </article>
 
       <article class="card">
+        <a class="card-media" href="${url_systemwide}">
+          <img src="/portal/project-systemwide.webp" alt="SystemWide — system-wide audio DSP and routing" width="1200" height="750" />
+        </a>
+        <div class="card-body">
+          <div class="card-head">
+            <h2 class="card-title"><a href="${url_systemwide}">SystemWide</a></h2>
+            <span class="card-tag">System-Wide Audio DSP</span>
+          </div>
+          <p class="card-desc">
+            Apply SotF room correction, headphone EQ, and DSP chains across every
+            application on your system with low-latency native audio routing.
+          </p>
+          <div class="card-actions">
+            <a class="btn-primary" href="${url_systemwide}">Explore SystemWide &rarr;</a>
+            <a class="link-subtle" href="https://github.com/pierreaubert/sotf-systemwide">Source &#8599;</a>
+            <a class="link-subtle" href="https://github.com/pierreaubert/sotf-systemwide/issues">Contribute &#8599;</a>
+          </div>
+        </div>
+      </article>
+    </section>
+
+    <div class="section-divider" aria-hidden="false">
+      <h2 id="beta">Beta</h2>
+    </div>
+
+    <section class="grid" aria-labelledby="beta">
+      <article class="card">
+        <div class="card-media">
+          <img src="/portal/project-relou.webp" alt="Relou — Emacs clone written in Rust" width="1200" height="750" />
+        </div>
+        <div class="card-body">
+          <div class="card-head">
+            <h3 class="card-title">Relou</h3>
+            <span class="card-tag">Emacs Clone in Rust</span>
+          </div>
+          <p class="card-desc">
+            A modern Emacs clone written in Rust, combining familiar Emacs editing
+            workflows with native performance. Public release coming later.
+          </p>
+          <div class="card-actions">
+            <span class="btn-muted">Coming soon</span>
+          </div>
+        </div>
+      </article>
+
+      <article class="card">
+        <a class="card-media" href="${url_audio_plugins}">
+          <img src="/portal/project-audio-plugins.webp" alt="Audio Plugins — modular DSP plugins from sotf-daw" width="1200" height="750" />
+        </a>
+        <div class="card-body">
+          <div class="card-head">
+            <h3 class="card-title"><a href="${url_audio_plugins}">Audio Plugins</a></h3>
+            <span class="card-tag">DSP Suite (sotf-daw)</span>
+          </div>
+          <p class="card-desc">
+            A modular collection of audio DSP plugins from sotf-daw &mdash; EQ,
+            dynamics, convolution, spatial upmixing, and metering in Rust.
+          </p>
+          <div class="card-actions">
+            <a class="btn-primary" href="${url_audio_plugins}">Explore Plugins &rarr;</a>
+            <a class="link-subtle" href="https://github.com/pierreaubert/sotf-daw">Source &#8599;</a>
+            <a class="link-subtle" href="https://github.com/pierreaubert/sotf-daw/issues">Contribute &#8599;</a>
+          </div>
+        </div>
+      </article>
+
+      <article class="card">
+        <a class="card-media" href="https://github.com/pierreaubert/r2factor">
+          <img src="/portal/project-r2factor.webp" alt="R2factor — Rust codebase refactoring tool" width="1200" height="750" />
+        </a>
+        <div class="card-body">
+          <div class="card-head">
+            <h3 class="card-title"><a href="https://github.com/pierreaubert/r2factor">R2factor</a></h3>
+            <span class="card-tag">Rust Refactoring Tool</span>
+          </div>
+          <p class="card-desc">
+            Automatically split large Rust source files into clean, focused modules
+            to keep codebases maintainable for both humans and LLMs.
+          </p>
+          <div class="card-actions">
+            <a class="btn-primary" href="https://github.com/pierreaubert/r2factor">View on GitHub &#8599;</a>
+            <a class="link-subtle" href="https://github.com/pierreaubert/r2factor/issues">Contribute &#8599;</a>
+          </div>
+        </div>
+      </article>
+    </section>
+
+    <div class="section-divider" aria-hidden="false">
+      <h2 id="archive">Archive</h2>
+    </div>
+
+    <section class="grid" aria-labelledby="archive">
+      <article class="card card-archive">
         <a class="card-media" href="${url_spinorama}">
           <img src="/portal/project-spinorama.webp" alt="Spinorama — loudspeaker measurement curves" width="1200" height="733" />
         </a>
         <div class="card-body">
           <div class="card-head">
-            <h2 class="card-title"><a href="${url_spinorama}">Spinorama</a></h2>
-            <span class="card-tag">Speaker Measurements</span>
+            <h3 class="card-title"><a href="${url_spinorama}">Spinorama</a></h3>
+            <span class="card-tag">Sunset in 2027</span>
           </div>
           <p class="card-desc">
-            Understand loudspeakers and headphones through standardized CTA-2034
-            measurements. Browse, compare, and analyse data natively or in WebGPU.
+            Standardized CTA-2034 loudspeaker and headphone measurements. This site
+            is being sunset and will go offline in 2027 &mdash; open for community takeover on GitHub.
           </p>
           <div class="card-actions">
-            <a class="btn-primary" href="${url_spinorama}">Explore Spinorama &rarr;</a>
+            <a class="btn-archive" href="${url_spinorama}">Visit Archive &rarr;</a>
             <a class="link-subtle" href="https://github.com/spinorama-org/spinorama">Source &#8599;</a>
-            <a class="link-subtle" href="https://github.com/spinorama-org/spinorama/issues">Contribute &#8599;</a>
+            <a class="link-subtle" href="https://github.com/spinorama-org/spinorama/issues">Take over &#8599;</a>
+          </div>
+        </div>
+      </article>
+
+      <article class="card card-archive">
+        <a class="card-media" href="https://github.com/pierreaubert/stkopt">
+          <img src="/portal/project-stkopt.webp" alt="StkOpt — Polkadot staking optimizer in Rust" width="1200" height="750" />
+        </a>
+        <div class="card-body">
+          <div class="card-head">
+            <h3 class="card-title"><a href="https://github.com/pierreaubert/stkopt">StkOpt</a></h3>
+            <span class="card-tag">Polkadot Staking Optimizer</span>
+          </div>
+          <p class="card-desc">
+            A cross-platform staking optimizer for Polkadot written in Rust,
+            built as a TUI, desktop, and iOS application.
+          </p>
+          <div class="card-actions">
+            <a class="btn-archive" href="https://github.com/pierreaubert/stkopt">View on GitHub &#8599;</a>
           </div>
         </div>
       </article>

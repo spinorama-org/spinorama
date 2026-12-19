@@ -698,8 +698,8 @@ def main():
             item_filename = cpaths.CPATH_DIST + "/" + item_name
             write_if_different(item_content, item_filename, force=False)
 
-        # Write 4-project portal page (dist/portal/index.html) and its assets,
-        # plus the measurements subdomain app-download landing page.
+        # Write portal page (dist/portal/index.html) and its assets,
+        # plus the measurements subdomain sunset & app-download landing page.
         portal_src_dir = Path(cpaths.CPATH_WEBSITE) / "portal"
         portal_dst_dir = Path(cpaths.CPATH_DIST) / "portal"
         portal_dst_dir.mkdir(parents=True, exist_ok=True)
