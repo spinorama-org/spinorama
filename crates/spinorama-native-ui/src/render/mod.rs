@@ -20,6 +20,7 @@ mod callouts;
 pub mod generic;
 pub(crate) mod legend;
 pub(crate) mod plot_text;
+pub(crate) mod raster_cache;
 
 pub(crate) fn curve_color(
     color: D3Color,

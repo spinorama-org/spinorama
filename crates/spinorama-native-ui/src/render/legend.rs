@@ -74,15 +74,17 @@ impl LegendLayout {
             let full = names
                 .iter()
                 .map(|name| entry_width(LegendLabels::Full.format(name)));
-            let crowded = if auto_side
-                || matches!(
-                    display.legend_position,
-                    LegendPosition::Left | LegendPosition::Right
-                ) {
-                full.into_iter().any(|entry| entry > side_width)
-            } else {
-                full.sum::<f32>() > width
-            };
+            let crowded = (width < 550.0 && names.len() > 1)
+                || if auto_side
+                    || matches!(
+                        display.legend_position,
+                        LegendPosition::Left | LegendPosition::Right
+                    )
+                {
+                    full.into_iter().any(|entry| entry > side_width)
+                } else {
+                    full.sum::<f32>() > width
+                };
             labels = if crowded {
                 LegendLabels::Short
             } else {

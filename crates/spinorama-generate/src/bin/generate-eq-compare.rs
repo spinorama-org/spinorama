@@ -142,9 +142,12 @@ fn parse_args() -> Result<Args> {
 
 /// Locates the generated metadata JSON like Python `find_metadata_file`.
 ///
-/// With `flags_ADD_HASH = False` that is `dist/json/metadata.json`; the
-/// hashed `metadata-<5 hex>.json` variant is accepted as a fallback so
-/// hashed builds still resolve.
+/// The full catalogue under `dist-private/json` wins when present:
+/// the published `dist/json/metadata.json` omits licence-restricted
+/// measurements, whose private EQ-comparison payloads must still be
+/// generated. With `flags_ADD_HASH = False` the public fallback is
+/// `dist/json/metadata.json`; the hashed `metadata-<5 hex>.json`
+/// variant is accepted as a fallback so hashed builds still resolve.
 ///
 /// # Errors
 ///
@@ -152,6 +155,14 @@ fn parse_args() -> Result<Args> {
 fn find_metadata_file(args: &Args) -> Result<PathBuf> {
     if let Some(path) = &args.metadata_json {
         return Ok(path.clone());
+    }
+    let private = args
+        .data_dir
+        .join("dist-private")
+        .join("json")
+        .join("metadata.json");
+    if private.is_file() {
+        return Ok(private);
     }
     let json_dir = args.data_dir.join("dist").join("json");
     let plain = json_dir.join("metadata.json");
@@ -391,7 +402,7 @@ struct SpeakerJob {
     model: String,
     dir_name: String,
     /// Default measurement's `public_api` flag (the EQ comparison
-    /// derives from it); restricted exports monochrome.
+    /// derives from it); restricted speakers get no public picture.
     public_api: bool,
 }
 
@@ -410,7 +421,13 @@ fn process_speaker(args: &Args, job: &SpeakerJob, metadata_json: &Path) -> Resul
         .join("speakers")
         .join(&job.dir_name)
         .join("eq_compare.webp");
-    let emit_public = std::env::var("SPINORAMA_EMIT_PUBLIC_IMAGES").map_or(true, |v| v != "0");
+    if !job.public_api {
+        // Deploys never delete speaker images: drop any stale public
+        // picture from an unrestricted past.
+        let _ = std::fs::remove_file(&public_path);
+    }
+    let emit_public =
+        job.public_api && std::env::var("SPINORAMA_EMIT_PUBLIC_IMAGES").map_or(true, |v| v != "0");
     // Python keys staleness off the public WebP; with public images
     // disabled the private JSON is the only output to key off.
     let cache_output = if emit_public {
@@ -480,11 +497,10 @@ fn process_speaker(args: &Args, job: &SpeakerJob, metadata_json: &Path) -> Resul
         let png_path = stage_png_dir.join("eq_compare.png");
         let png_bytes = std::fs::read(&png_path)
             .with_context(|| format!("reading rendered {}", png_path.display()))?;
-        let webp_bytes = webp::attributed_webp_with_access(
+        let webp_bytes = webp::attributed_webp(
             &png_bytes,
             &webp::attribution_text(WEBP_SOURCE),
             args.font.as_deref(),
-            !job.public_api,
         )?;
         write_atomic(&public_path, &webp_bytes)?;
         log(

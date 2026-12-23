@@ -17,7 +17,8 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
     func startGPUI(startupTarget: StartupTarget) {
         guard displayLink == nil else { return }
         spinorama_ios_start(exportEqFile, shareLink,
-                            startupTarget.rawValue, reportStartupFrame)
+                            startupTarget.rawValue, reportStartupFrame,
+                            setCaptureProtected)
 
         displayLink = CADisplayLink(target: self, selector: #selector(renderFrame))
         displayLink?.add(to: .main, forMode: .common)
@@ -54,6 +55,57 @@ private let startupSignposter = OSSignposter(subsystem: "org.spinorama.apps", ca
 
 private func reportStartupFrame(_ content: UnsafePointer<CChar>) {
     startupSignposter.emitEvent("Startup content ready", "\(String(cString: content), privacy: .public)")
+}
+
+private var captureProtectedEnabled = false
+private var captureShieldView: UIView?
+private var captureObserver: NSObjectProtocol?
+
+private func updateCaptureShield() {
+    let shouldHide = captureProtectedEnabled && UIScreen.main.isCaptured
+    guard let keyWindow = UIApplication.shared.connectedScenes
+        .compactMap({ $0 as? UIWindowScene })
+        .flatMap(\.windows)
+        .first(where: \.isKeyWindow) else {
+        return
+    }
+    if shouldHide {
+        if captureShieldView == nil {
+            let shield = UIView(frame: keyWindow.bounds)
+            shield.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            shield.backgroundColor = .systemBackground
+            let label = UILabel()
+            label.text = "Protected measurement"
+            label.textColor = .secondaryLabel
+            label.translatesAutoresizingMaskIntoConstraints = false
+            shield.addSubview(label)
+            NSLayoutConstraint.activate([
+                label.centerXAnchor.constraint(equalTo: shield.centerXAnchor),
+                label.centerYAnchor.constraint(equalTo: shield.centerYAnchor),
+            ])
+            keyWindow.addSubview(shield)
+            captureShieldView = shield
+        }
+    } else {
+        captureShieldView?.removeFromSuperview()
+        captureShieldView = nil
+    }
+}
+
+private func setCaptureProtected(_ enabled: Bool) {
+    DispatchQueue.main.async {
+        captureProtectedEnabled = enabled
+        if captureObserver == nil {
+            captureObserver = NotificationCenter.default.addObserver(
+                forName: UIScreen.capturedDidChangeNotification,
+                object: nil,
+                queue: .main
+            ) { _ in
+                updateCaptureShield()
+            }
+        }
+        updateCaptureShield()
+    }
 }
 
 func activeModalPresenter() -> UIViewController? {

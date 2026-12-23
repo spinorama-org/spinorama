@@ -65,7 +65,7 @@ impl SpinoramaApp {
             .show_grid(self.surface_show_grid)
             .axis_text_scale(text_scale)
             .show_colorbar(!interactive_contour && (self.chart_only || display.colorbar))
-            .billboard_labels(interactive_contour && cfg!(target_os = "android"))
+            .billboard_labels(interactive_contour)
             .plot_type(SurfacePlotType::Cartesian) // Set plot type
             .camera_position(
                 5.4,

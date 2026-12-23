@@ -56,18 +56,33 @@ impl SpinoramaApp {
             return contour;
         }
 
+        let (line1, line2) =
+            self.speaker_graph_title_lines(&format!("{} Contour", self.contour_plane_label));
         div()
             .flex()
             .flex_col()
             .gap(px(ds.spacing.section_gap * 2.0))
             .child(
                 div()
-                    .text_size(px(ds.typography.large_size * s))
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(theme.text_primary)
+                    .flex()
+                    .flex_col()
                     .child(
-                        self.speaker_graph_title(&format!("{} Contour", self.contour_plane_label)),
-                    ),
+                        div()
+                            .text_size(px(ds.typography.large_size * s))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(theme.text_primary)
+                            .truncate()
+                            .child(line1),
+                    )
+                    .when_some(line2.filter(|t| !t.is_empty()), |el, meta| {
+                        el.child(
+                            div()
+                                .text_sm()
+                                .text_color(theme.text_secondary)
+                                .truncate()
+                                .child(meta),
+                        )
+                    }),
             )
             // SPL Horizontal Contour (new format, -180 to +180)
             .when_some(spl_contour, |el, contour_div| el.child(contour_div))

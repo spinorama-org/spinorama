@@ -160,6 +160,8 @@ export function isDefaultOptions(options) {
 
 function showPicture(target) {
     target.img.hidden = false;
+    const wrapper = target.img.closest?.('.directivity-plot, .eq-graph');
+    if (wrapper && wrapper.style.display === 'none') wrapper.style.display = '';
 }
 
 export function initGraphOptions() {
@@ -173,10 +175,11 @@ export function initGraphOptions() {
     };
     updateGroupDelayVisibility();
     const targets = [...document.querySelectorAll('.graph img, .graph-grid img, .directivity-plot img, .eq-graph img')].map(img => {
-        const staticSrc = img.getAttribute('src');
+        const staticSrc = img.getAttribute('data-src') || img.getAttribute('src');
+        if (!staticSrc) return null;
         const path = new URL(staticSrc, window.location.href).pathname.replace(/\.webp$/, '.html');
         return { img, staticSrc, info: parseGraphPath(path) };
-    }).filter(target => target.info && isDynamicMeasurement(target.info.measurement));
+    }).filter(target => target && target.info && isDynamicMeasurement(target.info.measurement));
     if (!targets.length) { bar.remove(); return; }
     const options = loadOptions();
     const isContourLike = name => name.includes(' Contour') || name.includes(' Globe');
@@ -238,8 +241,8 @@ export function initGraphOptions() {
     const visible = new Set();
     let rendering = false;
     for (const target of targets) {
-        target.wanted = target.staticSrc;
-        target.applied = target.staticSrc;
+        target.wanted = null;
+        target.applied = null;
         target.status = document.createElement('span');
         target.status.setAttribute('role', 'status');
         target.img.after(target.status);
@@ -330,19 +333,14 @@ export function initGraphOptions() {
         }
     };
     const updateImage = (target) => {
-        const { img, staticSrc, info } = target;
+        const { img, info } = target;
         const effective = { ...options,
             annotations: info.measurement.startsWith('CEA2034') ? options.annotations : true,
             dark: document.documentElement.dataset.theme === 'dark',
             colorful: localStorage.getItem('spinorama-graph-colors') === 'color',
         };
-        const needsOverlay = info.measurement === 'On Axis' && img.hasAttribute('data-phase-available') && effective.group_delay !== false;
-        const needsSurface = info.measurement.endsWith(' 3D');
-        const isGlobe = info.measurement.includes(' Globe');
-        const defaults = isDefaultOptions(effective);
-        const needsDynamic = info.measurement === 'Group Delay' || needsOverlay || needsSurface || isGlobe || !defaults;
-        const source = needsDynamic ? buildGraphUrl(info, effective, 1400) : staticSrc;
-        target.useSavedPictureOnError = defaults && isGlobe;
+        const source = buildGraphUrl(info, effective, 1400);
+        target.useSavedPictureOnError = false;
         target.fallback = source;
         target.wanted = source;
         target.failed = false;

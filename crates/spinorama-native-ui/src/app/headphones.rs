@@ -671,23 +671,46 @@ impl SpinoramaApp {
         self.headphones.plot = Plot::Loading;
         cx.notify();
         let generation = self.headphones.generation;
-        let public = self.headphone_plot_publication().unwrap_or(true);
+        let restricted = self.headphones.displayed_is_restricted();
         let public_figure = self
             .headphones
             .catalog
             .as_ref()
             .is_some_and(|catalog| catalog.allows_public_figure(&graph));
-        let mut assets = self.public_assets();
+        let display = self.headphone_display();
+        let dark = cx.theme().variant.is_dark();
+        let assets = self.public_assets();
         let task = self.data_task(
             async move {
-                if assets.online
-                    && !graph.origin.eq_ignore_ascii_case("ErinsAudioCorner")
-                    && let Ok(plot) = crate::api::fetch_headphone_plot(&graph, public_figure).await
-                {
+                if assets.online {
+                    let plot = crate::api::fetch_headphone_plot(&graph, public_figure).await?;
+                    if !restricted {
+                        let measurement = graph.view.graph_name(graph.deviation);
+                        let def = crate::types::GraphDef {
+                            measurement,
+                            label: measurement,
+                            renderer: crate::types::GraphRenderer::FrequencyChart,
+                            y_title: if graph.deviation {
+                                "Deviation (dB)"
+                            } else {
+                                "SPL (dB)"
+                            },
+                            y_step: 0.0,
+                        };
+                        if let Some(bytes) = crate::render::raster_cache::render_plot_raster(
+                            &plot, &def, &display, dark, 900, 560,
+                        ) {
+                            let _ =
+                                assets.save_generated_picture(&graph.url("webp"), &bytes, false);
+                        }
+                    }
                     return Ok(Plot::Interactive(Box::new(plot)));
                 }
-                assets.online &= public;
-                assets.picture(graph.url("webp")).await.map(Plot::Picture)
+                // Offline-only: read locally generated raster cache for unrestricted headphones.
+                assets
+                    .read_cached_picture(&graph.url("webp"), restricted)
+                    .map(Plot::Picture)
+                    .ok_or_else(|| "Connect to load headphone measurements.".into())
             },
             cx,
         );
@@ -1305,10 +1328,7 @@ impl SpinoramaApp {
                     gpui_ui_kit::table::Column::new("brand", "Name")
                         .min_width(px(if compact_table { 160.0 } else { 180.0 }))
                         .cell_render(
-                            move |row: &(String, String, String, String, String),
-                                  index,
-                                  _,
-                                  _| {
+                            move |row: &(String, String, String, String, String), index, _, _| {
                                 let global = index_offset + index;
                                 let name = row.0.clone();
                                 let open = open_entity.clone();
@@ -1322,9 +1342,7 @@ impl SpinoramaApp {
                                         "headphone-result-cell".into(),
                                         global as u64,
                                     ))
-                                    .debug_selector(move || {
-                                        format!("headphone-result-{global}")
-                                    })
+                                    .debug_selector(move || format!("headphone-result-{global}"))
                                     .child(
                                         Button::new(
                                             gpui::ElementId::NamedInteger(

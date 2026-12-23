@@ -213,14 +213,11 @@ impl SpinoramaApp {
         {
             spl_domain = (spl_domain.1 - span, spl_domain.1);
         }
-        let mut cea_annotations: Vec<crate::types::Annotation> = if display.annotations {
-            display_plot
-                .as_ref()
-                .map_or_else(Vec::new, |plot| plot.layout.annotations.clone())
-        } else {
-            Vec::new()
-        };
-        if cea_annotations.is_empty() && display.annotations {
+        let mut cea_notes: Vec<crate::types::Annotation> = self
+            .generic_plot
+            .as_ref()
+            .map_or_else(Vec::new, |plot| plot.layout.annotations.clone());
+        if cea_notes.is_empty() && !self.chart_only {
             // The placement solver is far too slow to rerun per repaint.
             let mut hidden_key: Vec<String> = self.hidden_cea2034_curves.iter().cloned().collect();
             hidden_key.sort();
@@ -242,7 +239,7 @@ impl SpinoramaApp {
                 .as_ref()
                 .filter(|cache| cache.key == key)
                 .map(|cache| cache.annotations.clone());
-            cea_annotations = cached.unwrap_or_else(|| {
+            cea_notes = cached.unwrap_or_else(|| {
                 let solved = cea_derived_annotations(
                     &self.cea2034_curves,
                     &colors,
@@ -257,9 +254,13 @@ impl SpinoramaApp {
                 solved
             });
         }
-        let title = self.speaker_graph_title("CEA2034");
-        let has_notes =
-            !self.chart_only && frequency_interaction::has_chart_notes(&cea_annotations);
+        let cea_annotations: Vec<crate::types::Annotation> = if display.annotations {
+            cea_notes.clone()
+        } else {
+            Vec::new()
+        };
+        let title = self.speaker_graph_title_lines("CEA2034 (Spinorama)");
+        let has_notes = !self.chart_only && frequency_interaction::has_chart_notes(&cea_notes);
         let showing_notes = has_notes && self.chart_notes_open();
         let action = has_notes.then(|| {
             Self::chart_notes_button("cea-notes-toggle", showing_notes, cx).into_any_element()
@@ -288,11 +289,7 @@ impl SpinoramaApp {
                 .child(header)
                 .child(Self::render_chart_notes(
                     "cea-notes-list",
-                    frequency_interaction::chart_notes(
-                        &cea_annotations,
-                        ["SPL (dB)", "DI (dB)"],
-                        None,
-                    ),
+                    frequency_interaction::chart_notes(&cea_notes, ["SPL (dB)", "DI (dB)"], None),
                     height,
                     display.text_size.scale(),
                     cx,

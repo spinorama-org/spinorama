@@ -45,6 +45,7 @@ from generate_common import (
     get_custom_logger,
     find_metadata_file,
     find_metadata_chunks,
+    public_only,
     sort_metadata_per_score,
     sort_metadata_per_date,
 )
@@ -61,7 +62,7 @@ def find_original_speaker_name(sanitized_name):
     return None
 
 
-SITEPROD = "https://www.spinorama.org"
+SITEPROD = "https://measurements.spinorama.org"
 SITEDEV = "https://dev.spinorama.org"
 CACHE_VERSION = "v50"
 
@@ -270,6 +271,71 @@ RADAR_FILTER = [
     "SPL Horizontal Radar",
     "SPL Vertical Radar",
 ]
+
+
+def prune_nonpublic_speaker_files(meta, catalogue=None):
+    """Delete public artefacts of measurements absent from ``meta``.
+
+    Builds are incremental and deploys never delete speaker images,
+    so without this step the pages and pictures of a measurement
+    that became licence-restricted would stay on the public site
+    forever. Only positively identified catalogue speakers are
+    touched; anything else under ``dist/speakers`` is left alone.
+    Returns the removed paths.
+    """
+    if catalogue is None:
+        catalogue = extradata
+    root = cpaths.CPATH_DIST_SPEAKERS
+    removed = []
+    if not os.path.isdir(root):
+        return removed
+    for sanitized in sorted(os.listdir(root)):
+        speaker_dir = os.path.join(root, sanitized)
+        if not os.path.isdir(speaker_dir) or sanitized in (
+            "score",
+            "assets",
+            "stats",
+            "compare",
+            "logos",
+            "pictures",
+        ):
+            continue
+        name = next(
+            (c for c in catalogue if sanitize_filename(c) == sanitized), None
+        )
+        if name is None and sanitized in meta:
+            name = sanitized
+        if name is None:
+            continue
+        if name not in meta:
+            # No public measurement at all: nothing may remain.
+            shutil.rmtree(speaker_dir)
+            removed.append(speaker_dir)
+            continue
+        public_versions = set(meta[name].get("measurements", {}))
+        for origin in sorted(os.listdir(speaker_dir)):
+            origin_dir = os.path.join(speaker_dir, origin)
+            if not os.path.isdir(origin_dir):
+                continue
+            kept_version = False
+            for entry in sorted(os.listdir(origin_dir)):
+                path = os.path.join(origin_dir, entry)
+                if os.path.isdir(path):
+                    if entry.removesuffix("_eq") in public_versions:
+                        kept_version = True
+                    else:
+                        shutil.rmtree(path)
+                        removed.append(path)
+                elif entry.startswith("index_") and entry.endswith(".html"):
+                    version = entry[len("index_") : -len(".html")].removesuffix("_eq")
+                    if version not in public_versions:
+                        os.remove(path)
+                        removed.append(path)
+            if not kept_version:
+                # Includes origin-level derived files (filters_*).
+                shutil.rmtree(origin_dir)
+                removed.append(origin_dir)
+    return removed
 
 
 def generate_measurement(
@@ -571,6 +637,15 @@ def main():
     with open(metadata_json_filename, "r") as f:
         meta = json.load(f)
 
+    with open(eqdata_json_filename, "r") as f:
+        meta_eqs = json.load(f)
+        for k, v in meta_eqs.items():
+            if "eqs" in v and k in meta:
+                meta[k]["eqs"] = v["eqs"]
+
+    # Licence-restricted measurements never appear on the public site.
+    meta = public_only(meta)
+
     # Keep the filter in sync when building without just update-website.
     os.makedirs(cpaths.CPATH_BUILD_WEBSITE, exist_ok=True)
     write_if_different(
@@ -578,17 +653,17 @@ def main():
         os.path.join(cpaths.CPATH_BUILD_WEBSITE, "reviewers.html"),
     )
 
-    with open(eqdata_json_filename, "r") as f:
-        meta_eqs = json.load(f)
-        for k, v in meta_eqs.items():
-            if "eqs" in v:
-                meta[k]["eqs"] = v["eqs"]
-
     # load versions for various css and js files
     versions = get_versions("{}/update_3rdparties.sh".format(cpaths.CPATH_SCRIPTS))
 
     # get a list of js files
     jsfiles = get_files(cpaths.CPATH_WEBSITE, "js")
+
+    # Remove stale public artefacts of non-public measurements first,
+    # so the scan below (and the deployed tree) cannot resurrect them.
+    pruned = prune_nonpublic_speaker_files(meta)
+    if pruned:
+        logger.info("Pruned %d non-public speaker artefact paths", len(pruned))
 
     # only build a dictionnary will all graphs
     main_df = {}
@@ -621,6 +696,21 @@ def main():
                 for graph in graphs:
                     g = os.path.splitext(os.path.basename(graph))[0]
                     main_df[speaker_name][origin_name][default_name][g] = {}
+
+    # Never generate pages for measurements missing from the public
+    # catalogue: stale graph directories of restricted measurements
+    # must not resurrect them on the site.
+    for speaker_name in list(main_df):
+        public_versions = set(meta.get(speaker_name, {}).get("measurements", {}))
+        for origin_name in list(main_df[speaker_name]):
+            for default_name in list(main_df[speaker_name][origin_name]):
+                base = default_name.removesuffix("_eq")
+                if base not in public_versions:
+                    del main_df[speaker_name][origin_name][default_name]
+            if not main_df[speaker_name][origin_name]:
+                del main_df[speaker_name][origin_name]
+        if not main_df[speaker_name]:
+            del main_df[speaker_name]
 
     # configure Mako
     mako_templates = TemplateLookup(
@@ -743,6 +833,8 @@ def main():
                             hp_meta[k]["eqs"] = v["eqs"]
                         if k in hp_meta and "default_eq" in v:
                             hp_meta[k]["default_eq"] = v["default_eq"]
+
+            hp_meta = public_only(hp_meta)
 
             # headphone index page
             for hp_page in ("headphone_index", "headphone_eqs", "headphone_scores"):

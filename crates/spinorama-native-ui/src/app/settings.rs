@@ -72,6 +72,8 @@ pub(super) struct Settings {
     pack_status: Option<String>,
     pack_failures: Vec<(String, String)>,
     brand_query: String,
+    #[cfg(not(target_family = "wasm"))]
+    api_token_draft: String,
 }
 
 struct PinDragPreview(String);
@@ -176,21 +178,11 @@ impl SpinoramaApp {
             install_theme(variant, false, cx);
             return;
         }
-        let Some(appearance) = self.local_state.values().appearance else {
-            // The miniapp also exposes theme selection through the platform menu.
-            let current = cx.try_global::<ThemeState>();
-            let mut variant = cx.theme().variant;
-            let system = current.is_some_and(|state| state.follow_system);
-            if system && variant == ThemeVariant::for_platform_appearance(variant.is_dark()) {
-                variant = if variant.is_dark() {
-                    ThemeVariant::Dark
-                } else {
-                    ThemeVariant::Light
-                };
-            }
-            install_theme(variant, system, cx);
-            return;
-        };
+        let appearance = self
+            .local_state
+            .values()
+            .appearance
+            .unwrap_or(Appearance::Light);
         let system = appearance == Appearance::System;
         if system && self.settings.appearance_observer.is_none() {
             let app = cx.entity().downgrade();
@@ -652,6 +644,7 @@ impl SpinoramaApp {
                                 (Appearance::Dark, "Dark"),
                             ];
                             let selected = appearance
+                                .or(Some(Appearance::Light))
                                 .and_then(|current| {
                                     THEMES
                                         .iter()
@@ -768,7 +761,7 @@ impl SpinoramaApp {
     }
 
     fn render_storage_settings(&self, cx: &mut Context<Self>) -> Div {
-        div()
+        let content = div()
             .flex()
             .flex_col()
             .gap(px(cx.design().spacing.section_gap))
@@ -778,8 +771,134 @@ impl SpinoramaApp {
                 "Downloads",
                 cx,
                 |app| app.open_saved_category(super::navigation::SavedCategory::Downloads),
-            )))
-            .child(self.render_reset_app_settings(cx))
+            )));
+        #[cfg(not(target_family = "wasm"))]
+        let content = content.child(self.render_api_access_settings(cx));
+        content.child(self.render_reset_app_settings(cx))
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn save_api_token_from_settings(&mut self, cx: &mut Context<Self>) {
+        let draft = self.settings.api_token_draft.clone();
+        match crate::api::save_app_token(&draft) {
+            Ok(()) => {
+                self.settings.api_token_draft.clear();
+                self.gallery.invalidate_for_auth_change(cx);
+                self.settings.notice =
+                    Some("API key saved to the OS keyring. Open graphs will retry.".into());
+            }
+            Err(error) => {
+                self.settings.notice = Some(error);
+            }
+        }
+        cx.notify();
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn clear_api_token_from_settings(&mut self, cx: &mut Context<Self>) {
+        match crate::api::clear_app_token() {
+            Ok(()) => {
+                self.settings.api_token_draft.clear();
+                self.gallery.invalidate_for_auth_change(cx);
+                self.settings.notice = Some("Saved API key removed from the OS keyring.".into());
+            }
+            Err(error) => {
+                self.settings.notice = Some(error);
+            }
+        }
+        cx.notify();
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn render_api_access_settings(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let source = crate::api::app_token_source();
+        let status = match source {
+            crate::api::TokenSource::Env => {
+                "Credential source: SPINORAMA_APP_TOKEN environment variable"
+            }
+            crate::api::TokenSource::Keyring => "Credential source: Saved in OS keyring",
+            crate::api::TokenSource::None => "Credential source: Not configured",
+        };
+        let endpoint = crate::api::api_base().unwrap_or(crate::api::API_BASE_URL);
+        let editor = cx.entity().clone();
+        let submit = cx.entity().clone();
+        let narrow = self.form_width(cx) < 460.0;
+        div()
+            .id("settings-api-access")
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p_3()
+            .rounded_md()
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.surface)
+            .child(Self::settings_heading("API access", cx))
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(theme.text_secondary)
+                    .child(format!("Endpoint: {endpoint}")),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(theme.text_secondary)
+                    .child(status),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme.text_muted)
+                    .child("Stored only in your OS keyring (never written to JSON preferences)."),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .max_w(px(520.0))
+                    .when(narrow, |row| row.flex_col())
+                    .when(!narrow, |row| row.items_center())
+                    .child(
+                        div().flex_1().min_w_0().child(with_software_keyboard(
+                            Input::new("settings-api-token")
+                                .aria_label("API key or app token")
+                                .placeholder("Paste API key or app token")
+                                .value(self.settings.api_token_draft.clone())
+                                .on_text_change(move |value, _, cx| {
+                                    editor.update(cx, |app, cx| {
+                                        app.settings.api_token_draft = value.into();
+                                        cx.notify();
+                                    });
+                                })
+                                .on_submit(move |value, _, cx| {
+                                    submit.update(cx, |app, cx| {
+                                        app.settings.api_token_draft = value.into();
+                                        app.save_api_token_from_settings(cx);
+                                    });
+                                }),
+                        )),
+                    )
+                    .child(Self::plot_control_action(
+                        "settings-save-api-token",
+                        Button::new("settings-save-api-token", "Save key").full_width(narrow),
+                        "Save key",
+                        cx,
+                        |app, _, cx| app.save_api_token_from_settings(cx),
+                    ))
+                    .when(source == crate::api::TokenSource::Keyring, |row| {
+                        row.child(Self::plot_control_action(
+                            "settings-clear-api-token",
+                            Button::new("settings-clear-api-token", "Clear key")
+                                .variant(ButtonVariant::Secondary)
+                                .full_width(narrow),
+                            "Clear key",
+                            cx,
+                            |app, _, cx| app.clear_api_token_from_settings(cx),
+                        ))
+                    }),
+            )
     }
 
     fn render_pinned_category(&self, cx: &mut Context<Self>) -> Div {
@@ -1199,7 +1318,7 @@ impl SpinoramaApp {
                     .variant(ButtonVariant::Destructive)
                     .on_click_event(cx.listener(|app, _, _, cx| {
                         app.reset_plot_preferences(|preferences| {
-                            preferences.appearance = Some(Appearance::System);
+                            preferences.appearance = Some(Appearance::Light);
                             preferences.theme = None;
                             preferences.language = None;
                             preferences.graph_options = Some(GraphDisplayOptions::default());
@@ -1778,6 +1897,27 @@ mod tests {
     use crate::app::navigation::Page;
     use crate::preferences::LocalState;
     use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext, size};
+
+    #[gpui::test]
+    async fn fresh_preferences_default_to_light_theme(cx: &mut TestAppContext) {
+        cx.set_global(ThemeState::with_variant(ThemeVariant::Dark));
+        cx.set_global(gpui_design::DesignSystemState::new());
+        let directory = tempfile::tempdir().unwrap();
+        let window = cx.add_window(|_, cx| {
+            let mut app =
+                SpinoramaApp::with_local_state(LocalState::open(Some(directory.path())), cx);
+            app.page = Page::Browse;
+            app
+        });
+        cx.simulate_window_resize(window.into(), size(px(1200.0), px(800.0)));
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        cx.run_until_parked();
+        window
+            .update(&mut cx, |_, _, cx| {
+                assert_eq!(cx.theme().variant, ThemeVariant::Light);
+            })
+            .unwrap();
+    }
 
     #[gpui::test]
     async fn phone_settings_apply_and_persist_theme_and_plot_text(cx: &mut TestAppContext) {

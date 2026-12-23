@@ -272,13 +272,11 @@ impl SpinoramaApp {
         let theme = cx.theme();
         let sidebar = layout.is_side();
         let font_size = (12.0 * self.font_scale()).round();
-        let minimum = if crate::app::use_phone_display(self.content_width)
-            && !self.compact_frequency_plot()
-        {
-            32.0
-        } else {
-            18.0
-        };
+        let (gap, padding, minimum) = frequency_panel::compact_legend_spacing(
+            self.content_width,
+            self.compact_frequency_plot(),
+            &ds,
+        );
         let row_height = (font_size * 1.25).ceil().max(minimum);
         let labels = layout.labels;
 
@@ -287,8 +285,8 @@ impl SpinoramaApp {
             .flex_wrap()
             .justify_center()
             .items_center()
-            .gap(px(ds.spacing.section_gap))
-            .p(px(ds.spacing.card_padding))
+            .gap(px(gap))
+            .p(px(padding))
             .bg(theme.muted)
             .rounded(px(ds.corners.md))
             .children(CEA2034_CURVES.iter().enumerate().map(|(index, &name)| {

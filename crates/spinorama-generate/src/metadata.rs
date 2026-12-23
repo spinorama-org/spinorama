@@ -305,15 +305,16 @@ pub struct Measurement {
     pub parameters: Option<Parameters>,
     /// Extra flags.
     pub extras: Option<Extras>,
-    /// Whether trace data may be served by the public API and rendered
-    /// in colour on the web. Absent means `true`; `false` restricts the
-    /// measurement to black-and-white pictures on the web and to the
+    /// Whether the measurement may be published at all. Absent means
+    /// `true`; `false` makes it invisible without a token: absent from
+    /// the public catalogue, the website and its rankings, public
+    /// pictures and the anonymous API, and reachable only through the
     /// authenticated native-app API (licence-restricted data).
     pub public_api: Option<bool>,
 }
 
 impl Measurement {
-    /// Whether the public API may distribute this measurement's traces.
+    /// Whether this measurement may be published without a token.
     #[must_use]
     pub fn is_public_api(&self) -> bool {
         self.public_api != Some(false)
@@ -401,9 +402,9 @@ pub struct CatalogueEntry {
     pub min_valid_freq: Option<f64>,
     /// Highest valid frequency from acquisition metadata.
     pub max_valid_freq: Option<f64>,
-    /// Whether the public API may distribute this measurement
-    /// (`public_api` in `meta.toml`); restricted measurements export
-    /// black-and-white public pictures.
+    /// Whether this measurement may be published without a token
+    /// (`public_api` in `meta.toml`); restricted measurements get no
+    /// public pictures.
     pub public_api: bool,
 }
 

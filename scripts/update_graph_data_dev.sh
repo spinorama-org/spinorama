@@ -33,7 +33,11 @@ if [ -d "$REPO_ROOT/dist-private/headphones" ]; then
     dev_rsync -az "$REPO_ROOT/dist-private/headphones/" "$HOST:$DATA_DIR/headphones-graphs/"
 fi
 echo "Syncing catalogues, origins.toml, and API startup script"
-dev_rsync -az --include='metadata*.json*' --include='headphone*.json*' --exclude='*' \
+# Full speaker catalogues live in dist-private/json; dist/json omits
+# licence-restricted measurements.
+dev_rsync -az --include='metadata*.json*' --include='eqdata.json*' --exclude='*' \
+    "$REPO_ROOT/dist-private/json/" "$HOST:$DATA_DIR/assets/"
+dev_rsync -az --include='headphone*.json*' --exclude='*' \
     "$REPO_ROOT/dist/json/" "$HOST:$DATA_DIR/assets/"
 if [ -d "$REPO_ROOT/datas/headphones" ]; then
     dev_rsync -az "$REPO_ROOT/datas/headphones/" "$HOST:$DATA_DIR/assets/headphones/"

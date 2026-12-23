@@ -52,17 +52,18 @@ it('shows or hides group-delay graphs according to the saved preference', async 
     expect(query.get('render_version')).toBe('20');
 });
 
-it('requests the default on-axis overlay only when phase measurements exist', async () => {
+it('renders every graph via the API including on-axis phase overlays when present', async () => {
     document.body.innerHTML = `<form id="graph-options"></form><div class="graph-grid">
         <img data-phase-available src="/speakers/Phase/Lab/test/On%20Axis.webp">
         <img src="/speakers/NoPhase/Lab/test/On%20Axis.webp">
     </div>`;
     initGraphOptions();
     await flush();
-    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(fetch).toHaveBeenCalledTimes(2);
     const [withPhase, withoutPhase] = document.querySelectorAll('img');
     expect(new URL(withPhase.dataset.renderUrl, location.href).searchParams.get('group_delay')).toBe('1');
-    expect(withoutPhase.getAttribute('src')).toBe('/speakers/NoPhase/Lab/test/On%20Axis.webp');
+    expect(new URL(withoutPhase.dataset.renderUrl, location.href).searchParams.get('measurement')).toBe('On Axis');
+    expect(withoutPhase.getAttribute('src')).toBe('blob:picture');
 });
 
 it('renders the default 3D graph using the corrected frequency axis', async () => {
@@ -74,7 +75,7 @@ it('renders the default 3D graph using the corrected frequency axis', async () =
     expect(url.searchParams.get('measurement')).toBe('SPL Horizontal Contour 3D');
 });
 
-it('renders the default Globe using the polar layout and can fall back to the saved picture', async () => {
+it('renders the default Globe via the API and reports errors without falling back to static files', async () => {
     const saved = '/speakers/Example/Lab/test/SPL%20Vertical%20Globe%20Normalized.webp';
     document.body.innerHTML = `<form id="graph-options"></form><div class="graph"><img src="${saved}"></div>`;
     fetch.mockResolvedValueOnce({ ok: false, status: 404 });
@@ -84,8 +85,7 @@ it('renders the default Globe using the polar layout and can fall back to the sa
     const query = new URL(fetch.mock.calls[0][0], location.href).searchParams;
     expect(query.get('measurement')).toBe('SPL Vertical Globe Normalized');
     expect(query.get('render_version')).toBe('21');
-    expect(img.getAttribute('src')).toBe(saved);
-    expect(img.style.visibility).toBe('');
+    expect(document.querySelector('[role="status"]').textContent).toContain('could not be loaded');
     window.dispatchEvent(new Event('spinorama-config-change'));
     await flush();
     expect(img.getAttribute('src')).toBe('blob:picture');
@@ -93,8 +93,10 @@ it('renders the default Globe using the polar layout and can fall back to the sa
 
 it('serializes a speaker grid and refreshes contour images after changes', async () => {
     let finish;
-    fetch.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
     initGraphOptions();
+    await flush();
+    fetch.mockClear();
+    fetch.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
     change('annotations', false);
     await flush();
     change('trend', false);
@@ -115,7 +117,8 @@ it('serializes a speaker grid and refreshes contour images after changes', async
     expect(new URL(contour.dataset.renderUrl, location.href).searchParams.get('measurement')).toBe('SPL Horizontal Contour');
     change('annotations', true); change('trend', true); change('zones', true);
     await flush();
-    expect(reference.getAttribute('src')).toBe('/speakers/Example/Lab/test/CEA2034.webp');
+    expect(reference.getAttribute('src')).toBe('blob:picture');
+    expect(new URL(reference.dataset.renderUrl, location.href).searchParams.get('trend')).toBe('1');
 });
 
 it('honors Retry-After on 503 and does not display a default graph on permanent failure', async () => {
@@ -159,37 +162,39 @@ it('defers hidden speaker graphs until they enter the viewport', async () => {
 });
 
 
-it('reveals the matching static image when options reset during an outstanding fetch', async () => {
+it('re-renders default options via the API when options reset during an outstanding fetch', async () => {
     let finish;
-    fetch.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
     initGraphOptions();
+    await flush();
+    fetch.mockClear();
+    fetch.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
     change('annotations', false);
     await flush();
     const image = document.querySelector('img');
     change('annotations', true);
     finish(picture());
     await flush();
-    expect(image.getAttribute('src')).toBe('/speakers/Example/Lab/test/CEA2034.webp');
+    expect(image.getAttribute('src')).toBe('blob:picture');
+    expect(new URL(image.dataset.renderUrl, location.href).searchParams.get('annotations')).toBe('1');
     expect(image.style.visibility).toBe('');
     expect(document.querySelector('[role="status"]').textContent).toBe('');
-    expect(fetch).toHaveBeenCalledTimes(1);
 });
 
 
 it('retains the last successful picture when a response cannot be decoded', async () => {
+    initGraphOptions();
+    await flush();
+    const image = document.querySelector('img');
+    expect(image.getAttribute('src')).toBe('blob:picture');
+    URL.createObjectURL.mockReturnValue('blob:bad');
     vi.stubGlobal('Image', class {
         set src(value) { queueMicrotask(() => this.onerror()); }
     });
-    initGraphOptions();
     change('annotations', false);
     await flush();
-    const image = document.querySelector('img');
     expect(document.querySelector('[role="status"]').textContent).toContain('could not be loaded');
-    expect(image.getAttribute('src')).toBe('/speakers/Example/Lab/test/CEA2034.webp');
-    change('annotations', true);
-    await flush();
-    expect(image.style.visibility).toBe('');
-    expect(URL.revokeObjectURL).toHaveBeenCalled();
+    expect(image.getAttribute('src')).toBe('blob:picture');
+    expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:bad');
 });
 
 
@@ -207,7 +212,8 @@ it('refreshes visible graph images when the menu color preference changes', asyn
     expect(new URL(image.dataset.renderUrl, location.href).searchParams.get('colorful')).toBe('1');
     document.querySelector('[data-graph-colors="black"]').click();
     await flush();
-    expect(image.getAttribute('src')).toBe('/speakers/Example/Lab/test/CEA2034.webp');
+    expect(new URL(image.dataset.renderUrl, location.href).searchParams.get('colorful')).toBe('0');
+    expect(image.getAttribute('src')).toBe('blob:picture');
 });
 
 
@@ -251,7 +257,7 @@ it('refreshes headphone pictures when the theme changes', async () => {
     document.documentElement.dataset.theme = 'light';
 });
 
-it('keeps licence-restricted graphs on pictures and never calls the trace API', async () => {
+it('keeps licence-restricted graphs monochrome via the render API and never calls the trace API', async () => {
     document.body.dataset.productName = 'Example';
     document.body.innerHTML = `<form id="graph-options"><input type="checkbox" name="trend" checked></form><div class="graph-grid">
         <img data-public-api="false" src="/speakers/Example/Lab/test/CEA2034.webp">
@@ -264,5 +270,6 @@ it('keeps licence-restricted graphs on pictures and never calls the trace API', 
     expect(img.nextElementSibling?.tagName).not.toBe('DIV');
     const urls = fetch.mock.calls.map(call => String(call[0]));
     expect(urls.some(url => url.startsWith('/v1/'))).toBe(false);
+    expect(urls.every(url => url.startsWith('/graph-render/graph.webp?'))).toBe(true);
     delete document.body.dataset.productName;
 });

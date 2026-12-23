@@ -621,6 +621,47 @@ def sort_metadata_per_score(meta):
     return {k: meta[k] for k in keys_sorted_score}
 
 
+def public_only(meta):
+    """Drop licence-restricted (``public_api`` false) measurements.
+
+    The published ``dist/json`` catalogue already excludes them; this
+    keeps every public consumer correct against an unfiltered
+    catalogue too. Restricted measurements are invisible without a
+    token -- no speaker page, index card, ranking entry, search hit
+    or EQ export -- so a speaker left with no public measurement
+    disappears entirely, and one whose default was restricted is
+    repointed at its first public measurement without the fields
+    derived from the restricted spin.
+    """
+    out = {}
+    for name, record in meta.items():
+        if "measurements" not in record:
+            out[name] = record
+            continue
+        measurements = record.get("measurements") or {}
+        kept = {
+            version: measurement
+            for version, measurement in measurements.items()
+            if measurement.get("public_api", True) is not False
+            and measurement.get("origin")
+        }
+        if not kept:
+            continue
+        public = dict(record)
+        public["measurements"] = kept
+        if public.get("default_measurement") not in kept:
+            public["default_measurement"] = next(iter(kept))
+            for key in ("default_eq", "eqs", "nearest"):
+                public.pop(key, None)
+        out[name] = public
+    for record in out.values():
+        if "nearest" in record:
+            record["nearest"] = [
+                pair for pair in record["nearest"] if len(pair) > 1 and pair[1] in out
+            ]
+    return out
+
+
 def find_metadata_file():
     if not flags_ADD_HASH:
         return [cpaths.CPATH_DIST_METADATA_JSON, cpaths.CPATH_DIST_EQDATA_JSON]

@@ -697,10 +697,14 @@ impl SpinoramaApp {
                     .on_click(move |_, cx| crate::links::open_website(&url, cx))
             }))
             .child(div().flex().flex_wrap().gap_2()
-                .child(Button::new("help-source", "Source code")
-                    .on_click(|_, cx| links::open_website("https://github.com/spinorama-org/spinorama", cx)))
-                .child(Button::new("help-bugs", "Report a bug")
-                    .on_click(|_, cx| links::open_website("https://github.com/spinorama-org/spinorama/issues", cx))));
+                .child(div().flex().items_center().gap_1()
+                    .child(super::icons::WebsiteIcon::Github.element(px(16.0)).text_color(theme.text_secondary))
+                    .child(Button::new("help-source", "Source code")
+                        .on_click(|_, cx| links::open_website("https://github.com/spinorama-org/spinorama", cx))))
+                .child(div().flex().items_center().gap_1()
+                    .child(super::icons::WebsiteIcon::Bug.element(px(16.0)).text_color(theme.text_secondary))
+                    .child(Button::new("help-bugs", "Report a bug")
+                        .on_click(|_, cx| links::open_website("https://github.com/spinorama-org/spinorama/issues", cx)))));
         self.render_help_body(body, cx)
     }
 

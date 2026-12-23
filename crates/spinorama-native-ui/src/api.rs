@@ -93,37 +93,111 @@ async fn get(url: &str) -> Result<Value, String> {
     get_inner(url, None).await.map_err(ApiError::into_message)
 }
 
-/// Bearer token for the authenticated `/v1/app` routes, which serve
-/// licence-restricted (`public_api = false`) measurements in colour.
-/// Provisioned out of band: `SPINORAMA_APP_TOKEN` env var, else the
-/// OS keyring entry `spinorama/app-token`. The server only stores
-/// the token's SHA-256 (`SPINORAMA_APP_TOKEN_SHA256`).
-fn app_token() -> Option<&'static str> {
+/// Source of the active API key or app bearer token.
+#[cfg(not(target_family = "wasm"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TokenSource {
+    Env,
+    Keyring,
+    None,
+}
+
+#[cfg(not(target_family = "wasm"))]
+const TOKEN_KEYRING_SERVICE: &str = "spinorama";
+#[cfg(not(target_family = "wasm"))]
+const TOKEN_KEYRING_ACCOUNT: &str = "app-token";
+
+#[cfg(not(target_family = "wasm"))]
+fn env_app_token() -> Option<String> {
+    std::env::var("SPINORAMA_APP_TOKEN")
+        .ok()
+        .map(|token| token.trim().to_owned())
+        .filter(|token| !token.is_empty())
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn load_initial_token() -> (TokenSource, Option<String>) {
+    if let Some(token) = env_app_token() {
+        return (TokenSource::Env, Some(token));
+    }
+    if let Some(token) = keyring::Entry::new(TOKEN_KEYRING_SERVICE, TOKEN_KEYRING_ACCOUNT)
+        .and_then(|entry| entry.get_password())
+        .ok()
+        .map(|token| token.trim().to_owned())
+        .filter(|token| !token.is_empty())
+    {
+        return (TokenSource::Keyring, Some(token));
+    }
+    (TokenSource::None, None)
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn token_store() -> &'static std::sync::RwLock<(TokenSource, Option<String>)> {
+    static TOKEN: std::sync::OnceLock<std::sync::RwLock<(TokenSource, Option<String>)>> =
+        std::sync::OnceLock::new();
+    TOKEN.get_or_init(|| std::sync::RwLock::new(load_initial_token()))
+}
+
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn app_token_source() -> TokenSource {
+    token_store()
+        .read()
+        .map(|guard| guard.0)
+        .unwrap_or(TokenSource::None)
+}
+
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn save_app_token(token: &str) -> Result<(), String> {
+    let trimmed = token.trim();
+    if trimmed.is_empty() {
+        return Err("Enter a non-empty API key or app token.".into());
+    }
+    let entry = keyring::Entry::new(TOKEN_KEYRING_SERVICE, TOKEN_KEYRING_ACCOUNT)
+        .map_err(|error| format!("Could not access OS keyring: {error}"))?;
+    entry
+        .set_password(trimmed)
+        .map_err(|error| format!("Could not save API key to OS keyring: {error}"))?;
+    if let Ok(mut guard) = token_store().write() {
+        *guard = (TokenSource::Keyring, Some(trimmed.to_owned()));
+    }
+    Ok(())
+}
+
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn clear_app_token() -> Result<(), String> {
+    let entry = keyring::Entry::new(TOKEN_KEYRING_SERVICE, TOKEN_KEYRING_ACCOUNT)
+        .map_err(|error| format!("Could not access OS keyring: {error}"))?;
+    match entry.delete_credential() {
+        Ok(()) | Err(keyring::Error::NoEntry) => {}
+        Err(error) => return Err(format!("Could not clear API key from OS keyring: {error}")),
+    }
+    let fallback = match env_app_token() {
+        Some(token) => (TokenSource::Env, Some(token)),
+        None => (TokenSource::None, None),
+    };
+    if let Ok(mut guard) = token_store().write() {
+        *guard = fallback;
+    }
+    Ok(())
+}
+
+/// Bearer token for authenticated API calls (`/v1` when an API key is required,
+/// and `/v1/app` for licence-restricted `public_api = false` measurements).
+/// Provisioned via `SPINORAMA_APP_TOKEN` or the OS keyring entry `spinorama/app-token`.
+fn app_token() -> Option<String> {
     #[cfg(target_family = "wasm")]
     {
         None
     }
     #[cfg(not(target_family = "wasm"))]
     {
-        static TOKEN: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
-        TOKEN
-            .get_or_init(|| {
-                if let Ok(token) = std::env::var("SPINORAMA_APP_TOKEN") {
-                    let token = token.trim();
-                    return (!token.is_empty()).then(|| token.to_owned());
-                }
-                keyring::Entry::new("spinorama", "app-token")
-                    .and_then(|entry| entry.get_password())
-                    .ok()
-                    .filter(|token| !token.trim().is_empty())
-            })
-            .as_deref()
+        token_store().read().ok().and_then(|guard| guard.1.clone())
     }
 }
 
-/// GET `path` on the public API; when that fails and an app token is
-/// provisioned, retry on the authenticated `/v1/app` mirror (the
-/// public API hides `public_api = false` measurements entirely).
+/// GET `path` on the public API; when that fails and a token is provisioned,
+/// retry `/v1/{path}` with Bearer auth on HTTP 401 and also retry `/v1/app/{path}`
+/// for licence-restricted (`public_api = false`) measurements.
 async fn get_path(path: &str) -> Result<Value, String> {
     get_path_response(path)
         .await
@@ -137,9 +211,22 @@ enum ApiError {
 }
 
 impl ApiError {
+    fn is_unauthorized(&self) -> bool {
+        matches!(self, Self::Http(error) if error.status() == Some(reqwest::StatusCode::UNAUTHORIZED))
+    }
+
     fn into_message(self) -> String {
         match self {
-            Self::Http(error) => error.to_string(),
+            Self::Http(error) => match error.status() {
+                Some(status) => format!(
+                    "HTTP {} {}",
+                    status.as_u16(),
+                    status.canonical_reason().unwrap_or("")
+                )
+                .trim()
+                .to_owned(),
+                None => error.to_string(),
+            },
             Self::Message(message) => message,
         }
     }
@@ -157,9 +244,16 @@ async fn get_path_response(path: &str) -> Result<Value, ApiError> {
         Ok(value) => Ok(value),
         Err(public_error) => match app_token() {
             Some(token) => {
-                let url = api_url(&format!("app/{path}"))
+                if public_error.is_unauthorized()
+                    && let Ok(value) = get_inner(&url, Some(&token)).await
+                {
+                    return Ok(value);
+                }
+                let app_url = api_url(&format!("app/{path}"))
                     .map_err(|error| ApiError::Message(error.into()))?;
-                get_inner(&url, Some(token)).await.map_err(|_| public_error)
+                get_inner(&app_url, Some(&token))
+                    .await
+                    .map_err(|_| public_error)
             }
             None => Err(public_error),
         },
@@ -182,7 +276,7 @@ async fn get_inner(url: &str, token: Option<&str>) -> Result<Value, ApiError> {
     }
 }
 
-pub const API_BASE_URL: &str = "https://api.spinorama.org/v1";
+pub const API_BASE_URL: &str = "https://measurements.spinorama.org/v1";
 pub const ENV_API_BASE_URL: &str = "SPINORAMA_API_BASE";
 
 #[cfg(not(target_family = "wasm"))]
@@ -382,10 +476,13 @@ impl SpeakerPlots<'_> {
         match fetch_measurement_plot_data(self.speaker, self.version, graph).await {
             Ok(value) => Ok(value),
             Err(api_error) => {
-                let source = self.public_source.ok_or(api_error)?;
+                let source = self.public_source.ok_or_else(|| api_error.clone())?;
                 let url = crate::comparison::figure_url(source, graph, "json");
                 let url = crate::public_assets::dev_asset_url(&url).unwrap_or(url);
-                normalize(get(&url).await?)
+                match get(&url).await {
+                    Ok(value) => normalize(value),
+                    Err(_) => Err(api_error),
+                }
             }
         }
     }
@@ -1734,5 +1831,16 @@ mod tests {
         assert_eq!(data.angles.last(), Some(&180.0));
         assert_eq!(data.spl.len(), data.angle_count * data.freq_count);
         assert!(data.freq_count > 100);
+    }
+
+    #[test]
+    fn api_base_defaults_to_measurements_host() {
+        assert_eq!(API_BASE_URL, "https://measurements.spinorama.org/v1");
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn save_app_token_rejects_blank_input() {
+        assert!(save_app_token("   ").is_err());
     }
 }

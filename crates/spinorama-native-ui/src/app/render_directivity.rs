@@ -207,7 +207,7 @@ impl SpinoramaApp {
         } else {
             "Vertical"
         };
-        let title = self.speaker_graph_title(&format!("{direction} SPL"));
+        let title = self.speaker_graph_title_lines(&format!("{direction} SPL"));
         let header = self.frequency_header(&panel, title, None, false, cx);
         if self.frequency_values_open() {
             return self.render_frequency_values(header, plot_curves.iter(), cx);
@@ -258,13 +258,11 @@ impl SpinoramaApp {
         cx: &mut Context<Self>,
     ) -> Div {
         let font_size = (10.0 * self.font_scale()).round();
-        let minimum = if crate::app::use_phone_display(self.content_width)
-            && !self.compact_frequency_plot()
-        {
-            32.0
-        } else {
-            16.0
-        };
+        let (gap, padding, minimum) = frequency_panel::compact_legend_spacing(
+            self.content_width,
+            self.compact_frequency_plot(),
+            ds,
+        );
         let row_height = (font_size * 1.25).ceil().max(minimum);
         let marker_width = 18.0;
         let marker_height = 3.0;
@@ -275,8 +273,8 @@ impl SpinoramaApp {
             .flex_wrap()
             .justify_center()
             .items_center()
-            .gap(px(ds.spacing.section_gap))
-            .p(px(ds.spacing.card_padding))
+            .gap(px(gap))
+            .p(px(padding))
             .bg(theme.muted)
             .rounded(px(ds.corners.md))
             .children(legend_items.iter().map(|item| {

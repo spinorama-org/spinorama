@@ -28,6 +28,8 @@ mod imp {
     type ReportStartupFrame = extern "C" fn(*const c_char);
     #[cfg(target_os = "ios")]
     type SaveSession = unsafe extern "C" fn(*mut c_void, *const c_char);
+    #[cfg(target_os = "ios")]
+    type CaptureProtector = extern "C" fn(bool);
 
     #[cfg(target_os = "ios")]
     thread_local! {
@@ -145,6 +147,7 @@ mod imp {
         #[cfg(target_os = "ios")] share_link: Option<ShareLink>,
         #[cfg(target_os = "ios")] startup_target: i32,
         #[cfg(target_os = "ios")] report_startup_frame: Option<ReportStartupFrame>,
+        #[cfg(target_os = "ios")] set_capture_protected: Option<CaptureProtector>,
     ) {
         ffi_guard(|| {
             oslog::OsLogger::new("org.spinorama.apps")
@@ -155,7 +158,7 @@ mod imp {
             log::info!("spinorama_ios_start: registering app callback");
             gpui_ios::ios::ffi::set_app_callback(Box::new(move |cx: &mut App| {
                 log::info!("GPUI app callback: setting up Spinorama");
-                cx.set_global(ThemeState::with_variant(ThemeVariant::Dark));
+                cx.set_global(ThemeState::with_variant(ThemeVariant::Light));
                 #[cfg(target_os = "ios")]
                 {
                     sync_status_bar(cx);
@@ -172,6 +175,12 @@ mod imp {
                 if let Some(share) = share_link {
                     spinorama_native_ui::set_link_sharer(cx, move |url| {
                         CString::new(url).is_ok_and(|url| share(url.as_ptr()))
+                    });
+                }
+                #[cfg(target_os = "ios")]
+                if let Some(protect) = set_capture_protected {
+                    spinorama_native_ui::set_ios_capture_protector(move |enabled| {
+                        protect(enabled);
                     });
                 }
                 let open_result = cx.open_window(

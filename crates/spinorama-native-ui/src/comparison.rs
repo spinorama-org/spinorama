@@ -298,6 +298,7 @@ pub(crate) struct PictureOptions {
     pub(crate) fit_cell: bool,
     pub(crate) static_images: [Option<bool>; 2],
     pub(crate) public_figures: [bool; 2],
+    pub(crate) restricted: [bool; 2],
     pub(crate) presentation: Presentation,
 }
 
@@ -547,87 +548,166 @@ impl Request {
         pictures: PictureOptions,
     ) -> Result<Comparison, String> {
         let [a, b] = &self.measurements;
-        if supports_overlay(self.graph) {
-            if assets.online {
+        if assets.online {
+            if supports_overlay(self.graph) {
                 let left = load_plot(a, self.graph, pictures.public_figures[0]);
                 let right = load_plot(b, self.graph, pictures.public_figures[1]);
                 #[cfg(not(target_family = "wasm"))]
                 let (left, right) = tokio::join!(left, right);
                 #[cfg(target_family = "wasm")]
                 let (left, right) = (left.await, right.await);
-                match (left, right) {
+                cache_comparison_plots(
+                    assets,
+                    [a, b],
+                    self.graph,
+                    [left.as_ref().ok(), right.as_ref().ok()],
+                    pictures,
+                );
+                return match (left, right) {
                     (Ok(left), Ok(right)) if compatible(&left, &right, self.graph) => {
-                        return Ok(Comparison::Curves(Box::new([left, right])));
+                        Ok(Comparison::Curves(Box::new([left, right])))
                     }
                     (left, right) if left.is_ok() || right.is_ok() => {
-                        return Ok(Comparison::PairedData(Box::new([
+                        Ok(Comparison::PairedData(Box::new([
                             left.ok().map(|plot| PairedPlot::Frequency(Box::new(plot))),
                             right.ok().map(|plot| PairedPlot::Frequency(Box::new(plot))),
-                        ])));
+                        ])))
                     }
-                    _ => {}
+                    _ => Err(
+                        "This graph is unavailable from the API for both measurements. Try another graph or version."
+                            .into(),
+                    ),
+                };
+            }
+            if let Some(def) = graph_for_name(self.graph) {
+                match def.renderer {
+                    GraphRenderer::Contour | GraphRenderer::Surface3d | GraphRenderer::Sphere => {
+                        let left = load_contour(a, def.measurement, pictures.public_figures[0]);
+                        let right = load_contour(b, def.measurement, pictures.public_figures[1]);
+                        #[cfg(not(target_family = "wasm"))]
+                        let (left, right) = tokio::join!(left, right);
+                        #[cfg(target_family = "wasm")]
+                        let (left, right) = (left.await, right.await);
+                        let colors = crate::app::contour_views::ContourColors {
+                            palette: pictures.display.contour_palette,
+                            bands: pictures.display.contour_bands,
+                        };
+                        let globe = def.renderer == GraphRenderer::Sphere;
+                        for (measurement, contour, restricted) in [
+                            (a, left.as_ref().ok(), pictures.restricted[0]),
+                            (b, right.as_ref().ok(), pictures.restricted[1]),
+                        ] {
+                            if restricted {
+                                continue;
+                            }
+                            if let Some(grid) = contour
+                                && let Some(rgba) =
+                                    crate::app::contour_views::preview_raster(grid, colors, globe)
+                                && let Some(bytes) =
+                                    crate::render::raster_cache::encode_bgra_png(&rgba)
+                            {
+                                let _ = assets.save_generated_picture(
+                                    &image_url(measurement, self.graph),
+                                    &bytes,
+                                    false,
+                                );
+                            }
+                        }
+                        if left.is_ok() || right.is_ok() {
+                            return Ok(Comparison::PairedData(Box::new([
+                                left.ok().map(PairedPlot::Contour),
+                                right.ok().map(PairedPlot::Contour),
+                            ])));
+                        }
+                    }
+                    GraphRenderer::PolarChart => {
+                        let left = load_plot(a, def.measurement, pictures.public_figures[0]);
+                        let right = load_plot(b, def.measurement, pictures.public_figures[1]);
+                        #[cfg(not(target_family = "wasm"))]
+                        let (left, right) = tokio::join!(left, right);
+                        #[cfg(target_family = "wasm")]
+                        let (left, right) = (left.await, right.await);
+                        let left = left.ok().filter(|plot| !plot.traces.is_empty());
+                        let right = right.ok().filter(|plot| !plot.traces.is_empty());
+                        cache_comparison_plots(
+                            assets,
+                            [a, b],
+                            self.graph,
+                            [left.as_ref(), right.as_ref()],
+                            pictures,
+                        );
+                        if left.is_some() || right.is_some() {
+                            return Ok(Comparison::PairedData(Box::new([
+                                left.map(|plot| PairedPlot::Polar(Box::new(plot))),
+                                right.map(|plot| PairedPlot::Polar(Box::new(plot))),
+                            ])));
+                        }
+                    }
+                    _ => {
+                        let left = load_plot(a, def.measurement, pictures.public_figures[0]);
+                        let right = load_plot(b, def.measurement, pictures.public_figures[1]);
+                        #[cfg(not(target_family = "wasm"))]
+                        let (left, right) = tokio::join!(left, right);
+                        #[cfg(target_family = "wasm")]
+                        let (left, right) = (left.await, right.await);
+                        let left = left.ok().filter(|plot| !plot.traces.is_empty());
+                        let right = right.ok().filter(|plot| !plot.traces.is_empty());
+                        cache_comparison_plots(
+                            assets,
+                            [a, b],
+                            self.graph,
+                            [left.as_ref(), right.as_ref()],
+                            pictures,
+                        );
+                        if left.is_some() || right.is_some() {
+                            return Ok(Comparison::PairedData(Box::new([
+                                left.map(|plot| PairedPlot::Frequency(Box::new(plot))),
+                                right.map(|plot| PairedPlot::Frequency(Box::new(plot))),
+                            ])));
+                        }
+                    }
                 }
             }
-            if pictures.presentation == Presentation::Overlay
-                && let Some(image) = self.load_overlay(assets, pictures).await
-            {
-                return Ok(Comparison::Overlay(image));
-            }
-        } else if assets.online
-            && let Some(def) = graph_for_name(self.graph)
+            return Err(
+                "This graph is unavailable from the API for both measurements. Try another graph or version."
+                    .into(),
+            );
+        }
+
+        // Offline mode: read locally cached raster images for unrestricted measurements only.
+        if pictures.restricted.iter().any(|&r| r) {
+            return Err("Licence-restricted measurements require an online connection.".into());
+        }
+        let offline = assets.offline();
+        if supports_overlay(self.graph)
+            && pictures.presentation == Presentation::Overlay
+            && let Some(image) = self.load_overlay(&offline, pictures).await
         {
-            match def.renderer {
-                GraphRenderer::Contour | GraphRenderer::Surface3d | GraphRenderer::Sphere => {
-                    let left = load_contour(a, def.measurement, pictures.public_figures[0]);
-                    let right = load_contour(b, def.measurement, pictures.public_figures[1]);
-                    #[cfg(not(target_family = "wasm"))]
-                    let (left, right) = tokio::join!(left, right);
-                    #[cfg(target_family = "wasm")]
-                    let (left, right) = (left.await, right.await);
-                    if left.is_ok() || right.is_ok() {
-                        return Ok(Comparison::PairedData(Box::new([
-                            left.ok().map(PairedPlot::Contour),
-                            right.ok().map(PairedPlot::Contour),
-                        ])));
-                    }
-                }
-                GraphRenderer::PolarChart => {
-                    let left = load_plot(a, def.measurement, pictures.public_figures[0]);
-                    let right = load_plot(b, def.measurement, pictures.public_figures[1]);
-                    #[cfg(not(target_family = "wasm"))]
-                    let (left, right) = tokio::join!(left, right);
-                    #[cfg(target_family = "wasm")]
-                    let (left, right) = (left.await, right.await);
-                    let left = left.ok().filter(|plot| !plot.traces.is_empty());
-                    let right = right.ok().filter(|plot| !plot.traces.is_empty());
-                    if left.is_some() || right.is_some() {
-                        return Ok(Comparison::PairedData(Box::new([
-                            left.map(|plot| PairedPlot::Polar(Box::new(plot))),
-                            right.map(|plot| PairedPlot::Polar(Box::new(plot))),
-                        ])));
-                    }
-                }
-                _ => {}
-            }
+            return Ok(Comparison::Overlay(image));
         }
         if supports_shared_axes(self.graph)
-            && let Some(images) = self.load_shared_axes(assets, pictures).await
+            && let Some(images) = self.load_shared_axes(&offline, pictures).await
         {
             return Ok(Comparison::Pair(PairedPictures::SharedAxes(images)));
         }
-        let left = load_picture(assets, a, self.graph, pictures, pictures.static_images[0]);
-        let right = load_picture(assets, b, self.graph, pictures, pictures.static_images[1]);
-        #[cfg(not(target_family = "wasm"))]
-        let (left, right) = tokio::join!(left, right);
-        #[cfg(target_family = "wasm")]
-        let (left, right) = (left.await, right.await);
-        if left.is_err() && right.is_err() {
-            Err(match (assets.online, pictures.presentation) {
-                (true, _) => {
-                    "This graph is unavailable for both measurements. Try another graph or version."
+        let left =
+            match offline.read_cached_picture(&image_url(a, self.graph), pictures.restricted[0]) {
+                Some(img) => Ok(img),
+                None => {
+                    load_picture(&offline, a, self.graph, pictures, pictures.static_images[0]).await
                 }
-                (false, Presentation::Paired) => "Connect to load the individual plot images.",
-                (false, Presentation::Overlay) => "Connect to load this comparison.",
+            };
+        let right =
+            match offline.read_cached_picture(&image_url(b, self.graph), pictures.restricted[1]) {
+                Some(img) => Ok(img),
+                None => {
+                    load_picture(&offline, b, self.graph, pictures, pictures.static_images[1]).await
+                }
+            };
+        if left.is_err() && right.is_err() {
+            Err(match pictures.presentation {
+                Presentation::Paired => "Connect to load the individual plot images.",
+                Presentation::Overlay => "Connect to load this comparison.",
             }
             .into())
         } else {
@@ -635,6 +715,39 @@ impl Request {
                 left.ok(),
                 right.ok(),
             ])))
+        }
+    }
+}
+
+fn cache_comparison_plots(
+    assets: &PublicAssets,
+    measurements: [&MeasurementRef; 2],
+    graph: &str,
+    plots: [Option<&PlotData>; 2],
+    pictures: PictureOptions,
+) {
+    let Some(def) = graph_for_name(graph) else {
+        return;
+    };
+    for index in 0..2 {
+        if pictures.restricted[index] {
+            continue;
+        }
+        if let Some(plot) = plots[index]
+            && let Some(bytes) = crate::render::raster_cache::render_plot_raster(
+                plot,
+                def,
+                &pictures.display,
+                pictures.dark,
+                900,
+                560,
+            )
+        {
+            let _ = assets.save_generated_picture(
+                &image_url(measurements[index], graph),
+                &bytes,
+                false,
+            );
         }
     }
 }
@@ -696,8 +809,13 @@ fn picture_url(
         fields.push(("dark", "1"));
     }
     let palette = options.palette.label().to_ascii_lowercase();
-    if options.palette != GraphPalette::Default {
-        fields.extend([("colorful", "1"), ("palette", &palette)]);
+    if options.palette == GraphPalette::Monochrome {
+        fields.extend([("colorful", "0"), ("palette", "monochrome")]);
+    } else {
+        fields.push(("colorful", "1"));
+        if options.palette != GraphPalette::Default {
+            fields.push(("palette", &palette));
+        }
     }
     if options.text_size == PlotTextSize::Large {
         fields.push(("fontdelta", "4"));
@@ -792,27 +910,6 @@ pub(crate) fn figure_url(measurement: &MeasurementRef, graph: &str, extension: &
         encode(measurement.image_origin()),
         encode(&measurement.version),
         encode(graph)
-    )
-}
-
-pub(crate) fn detail_image_url(measurement: &MeasurementRef, graph: &str) -> String {
-    let speaker = asset_speaker(&measurement.speaker);
-    let model = urlencoding::encode(&speaker);
-    if matches!(graph, "spider" | "eq_compare") {
-        format!("{SITE}speakers/{model}/{graph}.webp")
-    } else if graph.starts_with("filters_") {
-        let origin = urlencoding::encode(measurement.image_origin());
-        format!("{SITE}speakers/{model}/{origin}/{graph}.webp")
-    } else {
-        image_url(measurement, graph)
-    }
-}
-
-pub(crate) fn eq_overview_url(speaker: &str) -> String {
-    let speaker = asset_speaker(speaker);
-    format!(
-        "{SITE}speakers/{}/eq_compare.webp",
-        urlencoding::encode(&speaker)
     )
 }
 
@@ -1341,7 +1438,20 @@ mod tests {
                 ..Default::default()
             },
         );
+        assert!(overlay.contains("&colorful=1"));
         assert!(overlay.ends_with("&phase_wrap=0&phase_remove_delay=0"));
+        let monochrome = request.comparison_image_url(
+            "compare-render/compare.webp",
+            "900",
+            PictureOptions {
+                display: GraphDisplayOptions {
+                    palette: GraphPalette::Monochrome,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        );
+        assert!(monochrome.contains("&colorful=0&palette=monochrome"));
         let styled = request.comparison_image_url(
             "compare-render/compare.webp",
             "900",
@@ -1790,5 +1900,44 @@ mod tests {
         }
         b.layout.y_axis.title = "Group Delay (ms)".into();
         assert!(!compatible(&a, &b, "CEA2034"));
+    }
+
+    #[test]
+    fn offline_comparison_refuses_licence_restricted_measurements() {
+        use sha2::{Digest, Sha256};
+
+        let catalog: Catalog = serde_json::from_str(crate::catalog::FIXTURE).unwrap();
+        let request = Request {
+            measurements: [
+                catalog.default_measurement("A & B / One").unwrap(),
+                catalog.default_measurement("Other Two").unwrap(),
+            ],
+            graph: "CEA2034",
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let url = image_url(&request.measurements[0], request.graph);
+        let path = dir.path().join(format!("{:x}.asset", Sha256::digest(&url)));
+        image::RgbaImage::from_pixel(2, 2, image::Rgba([10, 20, 30, 255]))
+            .save_with_format(path, image::ImageFormat::Png)
+            .unwrap();
+
+        let assets = PublicAssets::new(Some(dir.path().into()), false);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let restricted = PictureOptions {
+            restricted: [true, false],
+            ..Default::default()
+        };
+        assert!(runtime.block_on(request.load(&assets, restricted)).is_err());
+
+        let unrestricted = PictureOptions {
+            restricted: [false, false],
+            ..Default::default()
+        };
+        assert!(matches!(
+            runtime.block_on(request.load(&assets, unrestricted)).unwrap(),
+            Comparison::Pair(PairedPictures::Independent([Some(left), None])) if left.saved
+        ));
     }
 }

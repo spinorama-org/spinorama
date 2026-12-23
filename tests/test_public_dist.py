@@ -257,6 +257,25 @@ class PublicDistTests(unittest.TestCase):
 
             self.assertEqual(check_public_dist.find_private_data(root), [])
 
+    def test_rejects_restricted_measurements_in_public_catalogue(self):
+        catalogue = {
+            "Test Speaker": {
+                "brand": "Test",
+                "model": "Speaker",
+                "measurements": {
+                    "eac": {"origin": "ErinsAudioCorner", "public_api": False}
+                },
+            }
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp) / "dist"
+            folder = root / "json"
+            folder.mkdir(parents=True)
+            metadata = folder / "metadata.json"
+            metadata.write_text(json.dumps(catalogue))
+
+            self.assertEqual(check_public_dist.find_private_data(root), [metadata])
+
     def test_checks_payload_schema_inside_every_supported_container(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)

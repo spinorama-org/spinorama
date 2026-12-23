@@ -45,6 +45,33 @@ impl FileAction {
     }
 }
 
+impl Equalizer {
+    pub(super) fn displays_restricted(
+        &self,
+        speaker_catalog: Option<&crate::catalog::Catalog>,
+        headphone_catalog: Option<&crate::headphones::HeadphoneCatalog>,
+    ) -> bool {
+        let Some(product) = self.product.as_deref() else {
+            return false;
+        };
+        match self.kind {
+            EqKind::Speaker => speaker_catalog
+                .and_then(|catalog| catalog.default_measurement(product))
+                .is_some_and(|measurement| {
+                    speaker_catalog.is_some_and(|catalog| {
+                        catalog
+                            .measurement_is_restricted(&measurement.speaker, &measurement.version)
+                    })
+                }),
+            EqKind::Headphone => headphone_catalog.is_some_and(|catalog| {
+                catalog.0.get(product).is_some_and(|headphone| {
+                    catalog.measurement_is_restricted(product, &headphone.default_measurement)
+                })
+            }),
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Equalizer {
     pub(super) kind: EqKind,
@@ -52,7 +79,7 @@ pub(super) struct Equalizer {
     loads: HashMap<EqKind, LibraryLoad>,
     pub(super) speakers: SpeakerListState,
     pub(super) headphones: HeadphoneSearch,
-    product: Option<String>,
+    pub(super) product: Option<String>,
     preset: Option<String>,
     draft: Option<editor::Draft>,
     show_preview: bool,
@@ -1219,8 +1246,11 @@ impl SpinoramaApp {
             },
         )
         .when(preview, |el| {
-            let url = crate::comparison::eq_overview_url(name);
-            let load_url = url.clone();
+            let measurement_pair = self
+                .browse_catalog()
+                .and_then(|catalog| catalog.default_measurement(name))
+                .and_then(|orig| self.speaker_gallery_pair(&orig.speaker, &orig.version));
+            let preview_width = (self.content_width - 24.0).clamp(240.0, 760.0);
             el.child(
                 Button::new(
                     "eq-toggle-preview",
@@ -1232,14 +1262,39 @@ impl SpinoramaApp {
                 )
                 .on_click_event(cx.listener(move |app, _, _, cx| {
                     app.eq.show_preview = !app.eq.show_preview;
-                    if app.eq.show_preview {
-                        app.ensure_public_picture(&load_url, true, cx);
-                    }
                     cx.notify();
                 })),
             )
             .when(self.eq.show_preview, |el| {
-                el.child(self.render_public_picture(&url, None, cx))
+                if let Some([orig, eq]) = measurement_pair {
+                    el.child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap_3()
+                            .child(super::speaker_figure::SpeakerFigure::new(
+                                cx.entity(),
+                                orig,
+                                "CEA2034",
+                                "Original",
+                                (preview_width * 0.48).max(260.0),
+                            ))
+                            .child(super::speaker_figure::SpeakerFigure::new(
+                                cx.entity(),
+                                eq,
+                                "CEA2034",
+                                "With EQ",
+                                (preview_width * 0.48).max(260.0),
+                            )),
+                    )
+                } else {
+                    el.child(
+                        div()
+                            .text_sm()
+                            .text_color(theme.text_secondary)
+                            .child("Reference vs EQ data is unavailable from the API."),
+                    )
+                }
             })
             .child(self.eq_diagnostics(name, cx))
         })

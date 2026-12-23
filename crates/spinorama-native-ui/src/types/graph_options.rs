@@ -555,6 +555,7 @@ pub struct GraphDisplayOptions {
     /// Show recommended-zone traces.
     pub zones: bool,
     /// Show payload annotations.
+    #[serde(default)]
     pub annotations: bool,
     /// Show grid lines.
     pub grid: bool,
@@ -615,7 +616,7 @@ impl Default for GraphDisplayOptions {
         Self {
             trend: true,
             zones: true,
-            annotations: true,
+            annotations: false,
             grid: true,
             legend: true,
             legend_position: LegendPosition::Auto,
@@ -1141,7 +1142,7 @@ mod tests {
     #[test]
     fn defaults_match_website_and_are_identity() {
         let defaults = GraphDisplayOptions::default();
-        assert!(defaults.trend && defaults.zones && defaults.annotations);
+        assert!(defaults.trend && defaults.zones && !defaults.annotations);
         assert!(defaults.grid && defaults.legend && defaults.colorbar && defaults.phase);
         assert_eq!(defaults.smooth, SmoothOption::None);
         assert_eq!(defaults.spl_range, SplRangeOption::Auto);
@@ -1150,6 +1151,25 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(apply_display_options(&plot, &defaults), plot);
+    }
+
+    #[test]
+    fn annotations_default_to_off() {
+        assert!(!GraphDisplayOptions::default().annotations);
+        let json = serde_json::json!({
+            "trend": true,
+            "zones": true,
+            "grid": true,
+            "legend": true,
+            "colorbar": true,
+            "phase": true,
+            "markers": false,
+            "smooth": "None",
+            "spl_range": "Auto",
+            "palette": "Default"
+        });
+        let parsed: GraphDisplayOptions = serde_json::from_value(json).unwrap();
+        assert!(!parsed.annotations);
     }
 
     #[test]

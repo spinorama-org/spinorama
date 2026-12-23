@@ -120,12 +120,13 @@ if name == 'generate-headphone-meta' and not pathlib.Path('score-ready').exists(
 def test_api_staging_propagates_transport_and_manifest_failures(tmp_path, failure):
     for tree in ["scripts", "conf/etc"]:
         shutil.copytree(ROOT / tree, tmp_path / tree)
-    for name in [
-        "metadata.json",
-        "headphone_metadata.json",
-        "eqdata.json",
-        "headphone_eqdata.json",
-    ]:
+    # Speaker catalogues stage from dist-private/json (the public
+    # copies omit licence-restricted measurements).
+    for name in ["metadata.json", "eqdata.json"]:
+        path = tmp_path / "dist-private/json" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("{}")
+    for name in ["headphone_metadata.json", "headphone_eqdata.json"]:
         path = tmp_path / "dist/json" / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("{}")

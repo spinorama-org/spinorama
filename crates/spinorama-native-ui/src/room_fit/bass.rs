@@ -164,8 +164,8 @@ impl Scene {
                 .unwrap_or("Sonium solver failed")
                 .to_string());
         }
-        let output: BassResponse = serde_json::from_slice(&stdout)
-            .map_err(|e| format!("Invalid Sonium response: {e}"))?;
+        let output: BassResponse =
+            serde_json::from_slice(&stdout).map_err(|e| format!("Invalid Sonium response: {e}"))?;
         if output.field.len() != GRID * GRID
             || output.seat_db.len() != SAMPLES
             || !output

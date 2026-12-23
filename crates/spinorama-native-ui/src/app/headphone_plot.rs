@@ -89,12 +89,13 @@ impl SpinoramaApp {
             (self.content_height * 0.62).clamp(200.0, 560.0)
         };
         let min_h = if full { MIN_FIELD_HEIGHT } else { 200.0 };
-        let (fitted_w, height) = spinorama_dsp::plot_style::fit_aspect_box(
-            initial_width,
-            max_height,
-            spinorama_dsp::plot_style::FREQ_PLOT_ASPECT,
-            min_h,
+        let aspect = super::frequency_panel::plot_aspect_for_viewport(
+            self.content_width,
+            self.content_height,
+            false,
         );
+        let (fitted_w, height) =
+            spinorama_dsp::plot_style::fit_aspect_box(initial_width, max_height, aspect, min_h);
         let width = fitted_w.max(initial_width.min(220.0));
         layout.plot_width = width;
 
@@ -227,6 +228,8 @@ impl SpinoramaApp {
             div().flex().justify_center().child(chart),
             legend,
         ))
-        .when(!self.chart_only, |el| el.child(self.plot_attribution_footer(cx)))
+        .when(!self.chart_only, |el| {
+            el.child(self.plot_attribution_footer(cx))
+        })
     }
 }

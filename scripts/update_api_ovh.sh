@@ -54,8 +54,11 @@ ssh ovhspin "mkdir -p '$DATA_DIR/assets/headphones' '$DATA_DIR/speakers' \
 
 rsync -arv ./scripts/spinorama-api-start.sh $RUN_TARGET
 rsync -arv ./datas/origins.toml $RUN_TARGET/datas/
-rsync -arv ./dist/json/metadata*.json* ./dist/json/headphone*.json* \
-    ./dist/json/eqdata.json* ./dist/json/headphone_eqdata.json* $DATA_TARGET/assets/
+# Speaker catalogues come from dist-private/json: the published
+# dist/json copies omit licence-restricted (public_api = false)
+# measurements, which only the authenticated API may serve.
+rsync -arv ./dist-private/json/metadata*.json* ./dist-private/json/eqdata.json* \
+    ./dist/json/headphone*.json* ./dist/json/headphone_eqdata.json* $DATA_TARGET/assets/
 rsync -arv ./datas/headphones/ $DATA_TARGET/assets/headphones/
 # Pristine curve JSON and trace bundles (private; the API and the compare
 # renderer read them, the public website never does).

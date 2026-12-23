@@ -42,6 +42,7 @@ from generate_common import (
     args2level,
     find_metadata_file,
     get_custom_logger,
+    public_only,
     sort_metadata_per_date,
 )
 
@@ -289,10 +290,10 @@ def load_metadata(logger):
     with open(eqdata_json_filename, "r") as f:
         meta_eqs = json.load(f)
         for k, v in meta_eqs.items():
-            if "eqs" in v:
+            if "eqs" in v and k in meta:
                 meta[k]["eqs"] = v["eqs"]
 
-    return meta
+    return public_only(meta)
 
 
 def get_thumbnail_base64(speaker_name, max_size_kb=5):

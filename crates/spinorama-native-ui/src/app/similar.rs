@@ -5,20 +5,21 @@ use super::navigation::Page;
 use super::published_picture::plot_picture;
 use crate::catalog::{Catalog, MeasurementRef, Metric};
 use crate::comparison::{
-    Comparison, ComparisonChart, GRAPHS, PairedPictures, PictureOptions, Request,
+    Comparison, ComparisonChart, GRAPHS, PairedPictures, PairedPlot, PictureOptions, Request,
     similar_website_link,
 };
 use crate::render::render_generic_freq_chart;
-use crate::types::graph_for_measurement;
+use crate::types::{GraphRenderer, graph_for_measurement, graph_for_name};
 use gpui::prelude::*;
 use gpui::{
-    App, Context, Div, Entity, FontWeight, ObjectFit, Role, ScrollHandle, SharedString, Stateful,
-    Task, WeakEntity, Window, div, img, px, uniform_list,
+    App, Context, Div, Entity, FontWeight, ObjectFit, RenderImage, Role, ScrollHandle,
+    SharedString, Stateful, Task, WeakEntity, Window, div, img, px, uniform_list,
 };
 use gpui_design::DesignExt;
 use gpui_ui_kit::theme::{ThemeExt, ThemeVariant};
 use gpui_ui_kit::{Button, ButtonVariant, Spinner, SpinnerSize};
 use std::collections::HashSet;
+use std::sync::Arc;
 
 struct Preview {
     request: Request,
@@ -56,7 +57,7 @@ impl Default for Similar {
 #[derive(Default)]
 struct ThumbnailState {
     pending: Option<Task<()>>,
-    images: Vec<crate::public_assets::PlotImage>,
+    result: Option<Result<Comparison, String>>,
 }
 
 #[derive(IntoElement)]
@@ -80,8 +81,9 @@ impl RenderOnce for NeighborThumbnail {
             .rounded_sm()
             .overflow_hidden();
         let options = self.app.read(cx).graph_defaults(self.request.graph);
+        let online = self.app.read(cx).online_requests;
         let key = format!(
-            "{}:{dark}:{options:?}",
+            "{}:{dark}:{online}:{options:?}",
             self.request
                 .website_link(crate::comparison::Presentation::Overlay)
         );
@@ -97,51 +99,22 @@ impl RenderOnce for NeighborThumbnail {
                     .measurements
                     .each_ref()
                     .map(|m| app.has_public_figure_source(m)),
+                restricted: request.measurements.each_ref().map(|m| {
+                    app.catalog
+                        .as_ref()
+                        .is_some_and(|c| c.measurement_is_restricted(&m.speaker, &m.version))
+                }),
                 ..Default::default()
             };
-            let task = app.data_task(
-                async move {
-                    if crate::comparison::supports_overlay(request.graph)
-                        && let Some(image) = request.load_overlay(&assets, pictures).await
-                    {
-                        return Ok(vec![image]);
-                    }
-                    if crate::comparison::supports_shared_axes(request.graph)
-                        && let Some(pair) = request.load_shared_axes(&assets, pictures).await
-                    {
-                        return Ok(Vec::from(pair));
-                    }
-                    let [a, b] = &request.measurements;
-                    let a = crate::comparison::load_picture(
-                        &assets,
-                        a,
-                        request.graph,
-                        pictures,
-                        pictures.static_images[0],
-                    );
-                    let b = crate::comparison::load_picture(
-                        &assets,
-                        b,
-                        request.graph,
-                        pictures,
-                        pictures.static_images[1],
-                    );
-                    #[cfg(not(target_family = "wasm"))]
-                    let (a, b) = tokio::join!(a, b);
-                    #[cfg(target_family = "wasm")]
-                    let (a, b) = (a.await, b.await);
-                    Ok([a, b].into_iter().filter_map(Result::ok).collect())
-                },
-                cx,
-            );
+            let task = app.data_task(async move { request.load(&assets, pictures).await }, cx);
             ThumbnailState {
-                images: Vec::new(),
+                result: None,
                 pending: Some(
                     cx.spawn(async move |preview: WeakEntity<ThumbnailState>, cx| {
-                        let images = task.await.unwrap_or_default();
+                        let result = task.await;
                         let _ = preview.update(cx, |preview, cx| {
                             preview.pending = None;
-                            preview.images = images;
+                            preview.result = Some(result);
                             cx.notify();
                         });
                     }),
@@ -149,32 +122,139 @@ impl RenderOnce for NeighborThumbnail {
             }
         });
         let state = state.read(cx);
-        if !state.images.is_empty() {
-            let width = if state.images.len() == 2 {
-                140.0
-            } else {
-                280.0
-            };
-            frame.children(state.images.iter().map(|image| {
+        match &state.result {
+            Some(Ok(Comparison::Curves(plots))) => {
+                if let Some(definition) = graph_for_measurement(self.request.graph) {
+                    let mut thumb_options = options;
+                    thumb_options.legend = false;
+                    thumb_options.annotations = false;
+                    let data = ComparisonChart::new(plots, definition, &thumb_options).overlay;
+                    frame.child(render_generic_freq_chart(
+                        &data,
+                        definition,
+                        &HashSet::new(),
+                        280.0,
+                        140.0,
+                        &theme,
+                        &thumb_options,
+                    ))
+                } else {
+                    frame.child(
+                        div()
+                            .text_sm()
+                            .text_color(theme.text_secondary)
+                            .child("Preview unavailable"),
+                    )
+                }
+            }
+            Some(Ok(Comparison::PairedData(plots))) => {
+                let def = graph_for_name(self.request.graph);
+                let mut thumb_options = options;
+                thumb_options.legend = false;
+                thumb_options.annotations = false;
+                let cells: Vec<_> = plots
+                    .iter()
+                    .flatten()
+                    .filter_map(|plot| match plot {
+                        PairedPlot::Frequency(data) | PairedPlot::Polar(data) => {
+                            let def = def?;
+                            Some(
+                                super::speaker_figure::plot_preview(
+                                    data,
+                                    def,
+                                    thumb_options,
+                                    140.0,
+                                    140.0,
+                                    cx,
+                                )
+                                .into_any_element(),
+                            )
+                        }
+                        PairedPlot::Contour(grid) => {
+                            let colors = super::contour_views::ContourColors {
+                                palette: options.contour_palette,
+                                bands: options.contour_bands,
+                            };
+                            let globe = def.is_some_and(|d| d.renderer == GraphRenderer::Sphere);
+                            let rgba = super::contour_views::preview_raster(grid, colors, globe)?;
+                            let image = Arc::new(RenderImage::new(vec![image::Frame::new(rgba)]));
+                            Some(
+                                img(image)
+                                    .w(px(140.0))
+                                    .h(px(140.0))
+                                    .object_fit(ObjectFit::Contain)
+                                    .into_any_element(),
+                            )
+                        }
+                    })
+                    .collect();
+                if cells.is_empty() {
+                    frame.child(
+                        div()
+                            .text_sm()
+                            .text_color(theme.text_secondary)
+                            .child("Preview unavailable"),
+                    )
+                } else {
+                    frame.children(cells)
+                }
+            }
+            Some(Ok(Comparison::Overlay(image))) => frame.child(
                 img(image.value.clone())
-                    .w(px(width))
+                    .w(px(280.0))
                     .h_full()
-                    .object_fit(ObjectFit::Contain)
-            }))
-        } else if state.pending.is_some() {
-            frame.child(Spinner::new().size(SpinnerSize::Sm))
-        } else {
-            frame.child(
+                    .object_fit(ObjectFit::Contain),
+            ),
+            Some(Ok(Comparison::Pair(pair))) => {
+                let images: Vec<_> = match pair {
+                    PairedPictures::SharedAxes(pair) => pair.iter().collect(),
+                    PairedPictures::Independent(pair) => pair.iter().flatten().collect(),
+                };
+                if images.is_empty() {
+                    frame.child(
+                        div()
+                            .text_sm()
+                            .text_color(theme.text_secondary)
+                            .child("Preview unavailable"),
+                    )
+                } else {
+                    let width = if images.len() == 2 { 140.0 } else { 280.0 };
+                    frame.children(images.into_iter().map(|image| {
+                        img(image.value.clone())
+                            .w(px(width))
+                            .h_full()
+                            .object_fit(ObjectFit::Contain)
+                    }))
+                }
+            }
+            None if state.pending.is_some() => frame.child(Spinner::new().size(SpinnerSize::Sm)),
+            _ => frame.child(
                 div()
                     .text_sm()
                     .text_color(theme.text_secondary)
                     .child("Preview unavailable"),
-            )
+            ),
         }
     }
 }
 
 impl Similar {
+    pub(super) fn displays_restricted(&self, catalog: &Catalog) -> bool {
+        if let Some(preview) = &self.preview
+            && preview.request.measurements.iter().any(|measurement| {
+                catalog.measurement_is_restricted(&measurement.speaker, &measurement.version)
+            })
+        {
+            return true;
+        }
+        self.reference
+            .as_deref()
+            .and_then(|name| catalog.default_measurement(name))
+            .is_some_and(|measurement| {
+                catalog.measurement_is_restricted(&measurement.speaker, &measurement.version)
+            })
+    }
+
     pub(super) fn invalidate_default_display(&mut self) {
         if self
             .preview
@@ -305,6 +385,11 @@ impl SpinoramaApp {
                 .measurements
                 .each_ref()
                 .map(|m| self.has_public_figure_source(m)),
+            restricted: request.measurements.each_ref().map(|m| {
+                self.catalog
+                    .as_ref()
+                    .is_some_and(|c| c.measurement_is_restricted(&m.speaker, &m.version))
+            }),
             ..Default::default()
         };
         let picture_dark = pictures.dark;
@@ -974,7 +1059,7 @@ mod tests {
         let overlay = concat!(
             "https://www.spinorama.org/compare-render/compare.webp?",
             "a_speaker=Test%20A&a_origin=ASR&a_version=asr&b_speaker=Test%20B&b_origin=ASR&b_version=asr",
-            "&measurement=On%20Axis&w=900&trend=1&zones=1&annotations=1&grid=1&legend=1&phase=1&markers=0&smooth=0&splrange=0",
+            "&measurement=On%20Axis&w=900&trend=1&zones=1&annotations=0&grid=1&legend=1&phase=1&markers=0&smooth=0&splrange=0&colorful=1",
         );
         let contour = "SPL Horizontal Contour";
         let side_a =
@@ -1114,11 +1199,15 @@ mod tests {
             cx.simulate_window_resize(window.into(), size(px(w), px(h)));
             cx.run_until_parked();
             let figure = cx.debug_bounds("similar-curve-figure").unwrap();
+            let fw = f32::from(figure.size.width);
+            let fh = f32::from(figure.size.height);
+            let expected_aspect = if crate::render::generic::is_small_graph(w) {
+                super::super::frequency_panel::PORTRAIT_PLOT_ASPECT
+            } else {
+                super::super::gallery::FIGURE_ASPECT_RATIO
+            };
             assert!(
-                (f32::from(figure.size.width)
-                    - f32::from(figure.size.height) * super::super::gallery::FIGURE_ASPECT_RATIO)
-                    .abs()
-                    < 2.,
+                (fw - fh * expected_aspect).abs() < 2.,
                 "Similar figure {figure:?}"
             );
             assert!(figure.size.height <= px(h) && figure.right() <= px(w));

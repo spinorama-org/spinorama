@@ -60,6 +60,8 @@ class Parameters(BaseModel):
 class Measurement(BaseModel):
     origin: Optional[str] = None
     format: Optional[str] = None
+    # Licence-restricted measurements are invisible without a token.
+    public_api: Optional[bool] = None
     quality: Optional[str] = None
     review: Optional[str] = None
     reviews: Dict[str, str] = Field(default_factory=dict)
@@ -160,7 +162,7 @@ def export_speaker_metadata(sm: SpeakerMetadata) -> Dict[str, Any]:
     brand, model, type, price, amount, shape, default_measurement, measurements, then other keys.
 
     For each measurement, key order:
-    origin, format, quality, reviews, review_published, extras, notes, data_acquisition, specifications, then other keys.
+    origin, format, public_api, quality, reviews, review_published, extras, notes, data_acquisition, specifications, then other keys.
 
     For specifications, key order:
     sensitivity, impedance, dispersion, SPL, size, weight, then other keys.
@@ -199,6 +201,7 @@ def export_speaker_metadata(sm: SpeakerMetadata) -> Dict[str, Any]:
         pref = [
             "origin",
             "format",
+            "public_api",
             "quality",
             "reviews",
             "review_published",

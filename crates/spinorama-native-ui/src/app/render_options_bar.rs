@@ -1222,7 +1222,7 @@ impl SpinoramaApp {
         let panel_available = if self.display_curves_open {
             has_curves
         } else {
-            display_panel
+            true
         };
         if self.display_open && !panel_available {
             self.close_display_panel();
@@ -1325,19 +1325,36 @@ impl SpinoramaApp {
             ]);
         }
         menus.push(OptionMenu::TextSize);
-        let controls = menus
-            .into_iter()
-            .map(|menu| {
-                if menu.is_toggle() {
-                    self.render_option_toggle(menu, cx)
-                } else {
-                    self.render_option_dropdown(menu, cx)
-                }
-            })
-            .collect::<Vec<_>>();
+        let is_primary_inline = |menu: OptionMenu| {
+            matches!(
+                menu,
+                OptionMenu::Trend
+                    | OptionMenu::Zones
+                    | OptionMenu::Annotations
+                    | OptionMenu::Grid
+                    | OptionMenu::Smooth
+                    | OptionMenu::SplRange
+                    | OptionMenu::GroupDelay
+                    | OptionMenu::Phase
+                    | OptionMenu::Colorbar
+                    | OptionMenu::ContourBands
+                    | OptionMenu::Colorscale
+            )
+        };
+        let render_menu = |menu: OptionMenu, cx: &mut Context<Self>| {
+            if menu.is_toggle() {
+                self.render_option_toggle(menu, cx)
+            } else {
+                self.render_option_dropdown(menu, cx)
+            }
+        };
         let save = self.save_display_button(cx);
         let reset = self.reset_display_button(ButtonSize::Sm, cx);
         if display_panel {
+            let controls = menus
+                .into_iter()
+                .map(|menu| render_menu(menu, cx))
+                .collect::<Vec<_>>();
             let (toolbar_reset, panel_reset) = if picker.is_some() {
                 (None, Some(reset))
             } else {
@@ -1385,6 +1402,18 @@ impl SpinoramaApp {
                     el.child(self.speaker_display_popup(content, true, cx))
                 });
         }
+        let (inline_menus, popover_menus): (Vec<_>, Vec<_>) =
+            menus.into_iter().partition(|&menu| is_primary_inline(menu));
+        let inline_controls = inline_menus
+            .into_iter()
+            .map(|menu| render_menu(menu, cx))
+            .collect::<Vec<_>>();
+        let popover_controls = popover_menus
+            .into_iter()
+            .map(|menu| render_menu(menu, cx))
+            .collect::<Vec<_>>();
+        let has_popover_options = !popover_controls.is_empty() || save.is_some();
+        let display_popup_open = self.display_open && !curves_open && has_popover_options;
         bar.children(picker)
             .child(
                 div()
@@ -1395,9 +1424,24 @@ impl SpinoramaApp {
                     .items_center()
                     .gap(px(ds.spacing.control_gap))
                     .overflow_x_scroll()
-                    .children(controls)
-                    .children(save),
+                    .children(inline_controls),
             )
+            .when(has_popover_options, |el| {
+                el.child(
+                    Self::plot_control(
+                        "phone-display",
+                        Button::new("phone-display", "Display")
+                            .size(ButtonSize::Sm)
+                            .variant(ButtonVariant::Secondary)
+                            .selected(display_popup_open),
+                        "More display options",
+                        cx,
+                        Self::toggle_display_panel,
+                    )
+                    .flex_none()
+                    .aria_expanded(display_popup_open),
+                )
+            })
             .when(has_curves, |el| el.child(self.speaker_curves_button(cx)))
             .child(reset)
             .when(curves_open, |el| {
@@ -1406,6 +1450,20 @@ impl SpinoramaApp {
                     .flex_col()
                     .min_h_0()
                     .children(self.speaker_curve_list(cx));
+                el.child(self.speaker_display_popup(content, false, cx))
+            })
+            .when(display_popup_open, |el| {
+                let content = div().flex().flex_col().min_h_0().child(
+                    div()
+                        .id("speaker-display-controls")
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .flex()
+                        .flex_wrap()
+                        .gap_2()
+                        .children(popover_controls)
+                        .children(save),
+                );
                 el.child(self.speaker_display_popup(content, false, cx))
             })
     }

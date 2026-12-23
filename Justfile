@@ -41,7 +41,6 @@ speaker_arg := if trim(SPEAKER) == "" { "" } else { "--speaker " + quote(SPEAKER
 version_arg := if trim(VERSION) == "" { "" } else { "--mversion " + quote(VERSION) }
 
 # List recipes and show how to override their settings.
-[group('install')]
 help:
     @{{ quote(just_executable()) }} --justfile {{ quote(justfile()) }} --list
     @echo 'Example: just SPEAKER="Topping MA4" images'
@@ -132,7 +131,7 @@ images: workspace-build renderer-build
 # Generate speaker and headphone JSON metadata catalogues.
 [group('generate')]
 metadata: workspace-build
-    if [ -d dist/speakers ]; then "$GENERATE_META_BIN" --metadata-dir "$METADATA_DIR" --measurements-root "$MEASUREMENTS_ROOT" --output-dir dist/json --public-plot-dir dist/speakers; else "$GENERATE_META_BIN" --metadata-dir "$METADATA_DIR" --measurements-root "$MEASUREMENTS_ROOT" --output-dir dist/json; fi
+    if [ -d dist/speakers ]; then "$GENERATE_META_BIN" --metadata-dir "$METADATA_DIR" --measurements-root "$MEASUREMENTS_ROOT" --output-dir dist/json --private-output-dir dist-private/json --public-plot-dir dist/speakers; else "$GENERATE_META_BIN" --metadata-dir "$METADATA_DIR" --measurements-root "$MEASUREMENTS_ROOT" --output-dir dist/json --private-output-dir dist-private/json; fi
     "$GENERATE_HEADPHONE_META_BIN" --datas-dir ./datas --output-dir dist/json
 
 # Regenerate graphs for the first 20 speakers on the local home page.
@@ -156,12 +155,12 @@ check-public-dist:
     "$PYTHON" scripts/check_public_dist.py dist
 
 # Build the macOS app and package it in a disk image.
-[group('build')]
+[group('native')]
 native-ui-macos:
     python3 crates/spinorama-native-ui/macos/package.py --cargo "$CARGO"
 
 # Package the Windows x86-64 release binary (override with WINDOWS_BINARY).
-[group('build')]
+[group('native')]
 native-ui-windows:
     @test -f "$WINDOWS_BINARY" || { echo "Build the Windows release binary first."; exit 1; }
     python3 crates/spinorama-native-ui/windows/check_shaders.py "$WINDOWS_BINARY"
@@ -171,7 +170,7 @@ native-ui-windows:
         crates/spinorama-native-ui/windows/installer.nsi
 
 # Build, install and launch on a booted iOS simulator (or pass its device UUID).
-[group('build')]
+[group('mobile')]
 ios-sim device="booted":
     #!/usr/bin/env bash
     set -euo pipefail
@@ -195,38 +194,38 @@ ios-sim device="booted":
     fi
 
 # Build an unsigned iOS device archive for local release checks.
-[group('build')]
+[group('mobile')]
 ios-archive build="2":
     "$PYTHON" -m scripts.prepare_testflight --unsigned {{ quote(build) }}
 
 # Export and verify a signed IPA using the App Store Connect profile and an unused build number.
-[group('build')]
+[group('mobile')]
 testflight profile build:
     "$PYTHON" -m scripts.prepare_testflight --profile {{ quote(profile) }} {{ quote(build) }}
 
 # Build and verify a signed Mac App Store package using the App Store Connect profile and an unused build number.
-[group('build')]
+[group('mobile')]
 mac-appstore profile build:
     "$PYTHON" -m scripts.prepare_mac_appstore --profile {{ quote(profile) }} {{ quote(build) }}
 
 # Build the x64 MSIX with the Windows SDK. Run just microsoft-store --help for Partner Center inputs.
-[group('build')]
+[group('mobile')]
 [positional-arguments]
 microsoft-store *args:
     @"$PYTHON" crates/spinorama-native-ui/windows/package_store.py "$@"
 
 # Package the Linux release binary for Debian or Ubuntu.
-[group('build')]
+[group('native')]
 native-ui-linux-deb:
     sh crates/spinorama-native-ui/linux/package-deb.sh {{ quote(absolute_path(LINUX_BINARY)) }}
 
 # Build and sign the Android release APK and AAB locally from env signing variables.
-[group('build')]
+[group('mobile')]
 native-ui-android-release:
     bash scripts/build_android_release.sh
 
 # Type-check the iOS and Android host crates (needs NDK for Android).
-[group('build')]
+[group('mobile')]
 native-ui-check-mobile:
     "$CARGO" check -p spinorama-native-ui-ios --target aarch64-apple-ios-sim
     bash crates/spinorama-native-ui/android/check.sh
@@ -257,17 +256,17 @@ build: _website-deps
     "$PYTHON" scripts/generate_html.py --optim
 
 # Build fast local assets and reuse existing speaker pages.
-[group('generate')]
+[group('dev')]
 build-dev: _website-deps
     "$PYTHON" scripts/generate_html.py --dev --sitedev="$DEV_URL" --skip-speakers
 
 # Build the complete local website, including speaker pages.
-[group('generate')]
+[group('dev')]
 build-dev-full: _website-deps
     "$PYTHON" scripts/generate_html.py --dev --sitedev="$DEV_URL"
 
 # Build optimized assets for dev.spinorama.org deployment.
-[group('generate')]
+[group('dev')]
 build-dev-site: _website-deps
     "$PYTHON" scripts/generate_html.py --dev --optim --sitedev="$DEPLOY_DEV_URL"
 
@@ -276,7 +275,7 @@ build-dev-site: _website-deps
 rebuild: images build-dev-full
 
 # Build and deploy the dev website and its nginx policy (validates public files).
-[group('deploy')]
+[group('dev')]
 deploy-dev: build-dev-site
     sh scripts/update_dev.sh
 
@@ -369,11 +368,11 @@ test-graph-dev:
     SPINORAMA_GRAPH_URL="$DEV_URL" node scripts/check_graph_preferences.mjs
 
 # Build local assets and start the graph-enabled development server.
-[group('build')]
+[group('dev')]
 dev: build-dev graph-dev
 
 # Alias for the local build-and-run workflow.
-[group('build')]
+[group('dev')]
 run: dev
 
 # Run Rust, Python, and frontend test suites.
@@ -436,17 +435,22 @@ lint: workspace-fmt workspace-clippy lint-python lint-js
 check: lint test
 
 # Render annotated images for one speaker (requires SPEAKER=...).
+[group('generate')]
 annotations: _require-speaker images
 
 # Run the repository cleanup script.
+[group('chores')]
 clean:
     ./scripts/cleanup.sh
 
 # Inventory confidential blobs in fetched Git history (fails until cleanup).
+
+[group('chores')]
 check-public-history:
     "$PYTHON" scripts/check_public_history.py
 
 # Print the Bash/Zsh commands that activate this checkout. Use eval "$(just env)".
+[group('install')]
 env:
     #!/usr/bin/env bash
     printf 'export SPIN=%q\n' "$PWD"
@@ -474,11 +478,13 @@ env:
     ACTIVATE
 
 # Rebuild the full website and deploy to dev by default. Pass --help for options.
+[group('deploy')]
 [positional-arguments]
 update-website *args:
     @{{ quote(just_executable()) }} _update website "$@"
 
 # Refresh headphone data, EQs, graphs and pages, then deploy. Pass --help for options.
+[group('headphones')]
 [positional-arguments]
 update-headphones *args:
     @{{ quote(just_executable()) }} _update headphones "$@"
@@ -565,7 +571,7 @@ _update workflow *args:
         ./scripts/update_pictures.sh
         step 'Generating speaker graphs' "$THEPYTHON" scripts/website_speaker_graphs.py "$release/generate-graph" \
             --metadata-dir datas/measurements --data-dir . "${force[@]}" "${limit[@]}" --render-png --render-webp
-        "$release/generate-meta" --metadata-dir datas/measurements --output-dir dist/json --public-plot-dir dist/speakers
+        "$release/generate-meta" --metadata-dir datas/measurements --output-dir dist/json --private-output-dir dist-private/json --public-plot-dir dist/speakers
         step 'Computing headphone EQ' "$release/generate-peq-headphone" --batch "${force[@]}"
         "$release/generate-headphone-meta" --datas-dir ./datas --output-dir dist/json
         "$release/generate-headphone-graph" --headphones "${force[@]}"

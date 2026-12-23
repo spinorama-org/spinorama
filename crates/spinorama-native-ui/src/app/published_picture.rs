@@ -74,15 +74,6 @@ impl SpinoramaApp {
         work
     }
 
-    pub(super) fn ensure_public_picture(
-        &mut self,
-        url: &str,
-        published: bool,
-        cx: &mut Context<Self>,
-    ) {
-        self.ensure_picture_rendition(url, published, None, cx);
-    }
-
     pub(super) fn ensure_picture_rendition(
         &mut self,
         url: &str,

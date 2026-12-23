@@ -641,6 +641,72 @@ fn cleanup_outputs(json_dir: &Path, expected: &[PathBuf]) {
     }
 }
 
+/// Builds the public catalogue: licence-restricted measurements
+/// (`public_api = false`) removed, speakers left with none dropped.
+///
+/// Mirrors the API server's public-record filter so the published
+/// `dist/json` files never name a restricted measurement: a speaker
+/// whose default measurement is restricted is repointed at its first
+/// public measurement and loses the fields derived from the default
+/// spin (`default_eq`, `eqs`, `nearest`), and similarity lists keep
+/// only neighbours that remain public. The full catalogue is written
+/// separately for the authenticated API.
+#[must_use]
+pub fn public_catalog(meta: &BTreeMap<String, Value>) -> BTreeMap<String, Value> {
+    let mut out: BTreeMap<String, Value> = BTreeMap::new();
+    for (name, record) in meta {
+        let Some(measurements) = record.get("measurements").and_then(Value::as_object) else {
+            continue;
+        };
+        let kept: Map<String, Value> = measurements
+            .iter()
+            .filter(|(_, measurement)| {
+                measurement.get("public_api").and_then(Value::as_bool) != Some(false)
+                    && measurement
+                        .get("origin")
+                        .and_then(Value::as_str)
+                        .is_some_and(|origin| !origin.is_empty())
+            })
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect();
+        if kept.is_empty() {
+            continue;
+        }
+        let mut public = record.clone();
+        if let Some(obj) = public.as_object_mut() {
+            let default_missing = obj
+                .get("default_measurement")
+                .and_then(Value::as_str)
+                .is_none_or(|default| !kept.contains_key(default));
+            obj.insert("measurements".to_owned(), Value::Object(kept));
+            if default_missing {
+                if let Some(first) = obj
+                    .get("measurements")
+                    .and_then(Value::as_object)
+                    .and_then(|m| m.keys().next().cloned())
+                {
+                    obj.insert("default_measurement".to_owned(), Value::from(first));
+                }
+                for key in ["default_eq", "eqs", "nearest"] {
+                    obj.remove(key);
+                }
+            }
+        }
+        out.insert(name.clone(), public);
+    }
+    let public_names: std::collections::BTreeSet<String> = out.keys().cloned().collect();
+    for record in out.values_mut() {
+        if let Some(nearest) = record.get_mut("nearest").and_then(Value::as_array_mut) {
+            nearest.retain(|pair| {
+                pair.get(1)
+                    .and_then(Value::as_str)
+                    .is_some_and(|other| public_names.contains(other))
+            });
+        }
+    }
+    out
+}
+
 /// Writes the speaker metadata JSON files (Python `dump_metadata`).
 ///
 /// `meta` maps speaker names to their full JSON objects (including

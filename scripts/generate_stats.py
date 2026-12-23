@@ -21,7 +21,7 @@ import json
 import sys
 
 import argparse
-from generate_common import get_custom_logger, args2level, find_metadata_file
+from generate_common import get_custom_logger, args2level, find_metadata_file, public_only
 
 VERSION = 0.7
 DEBUG_TYPE = False
@@ -324,6 +324,9 @@ def main():
         for k in jsmeta:
             if k in eqmeta:
                 jsmeta[k]["eqs"] = eqmeta[k].get("eqs", {})
+
+    # EQ exports are public: restricted measurements contribute nothing.
+    jsmeta = public_only(jsmeta)
 
     logger.warning("Data %s loaded (%d speakers)!", meta_filename, len(jsmeta))
 

@@ -134,10 +134,20 @@ fn parse_args() -> Result<Args> {
 
 /// Locates one generated JSON file, mirroring Python `find_metadata_file`.
 ///
-/// The unhashed `dist/json/<stem>.json` (what `generate-meta` writes and
-/// Python uses while `flags_ADD_HASH` is false) wins; otherwise the
-/// hashed `dist/json/<stem>-<5 hex>.json` variant is accepted.
+/// The full catalogue under `dist-private/json` wins when present:
+/// the published `dist/json` files omit licence-restricted
+/// measurements, whose private spider payloads must still be
+/// generated. Then the unhashed `dist/json/<stem>.json` (what
+/// `generate-meta` writes and Python uses while `flags_ADD_HASH` is
+/// false), otherwise the hashed `dist/json/<stem>-<5 hex>.json`
+/// variant is accepted.
 fn find_json(data_dir: &Path, stem: &str) -> Option<PathBuf> {
+    let private = data_dir
+        .join("dist-private/json")
+        .join(format!("{stem}.json"));
+    if private.is_file() {
+        return Some(private);
+    }
     let plain = data_dir.join("dist/json").join(format!("{stem}.json"));
     if plain.is_file() {
         return Some(plain);
@@ -431,7 +441,6 @@ fn emit_webp(
     speaker_dir_name: &str,
     seed: &str,
     wrote_json: bool,
-    monochrome: bool,
 ) {
     let webp_path = args
         .data_dir
@@ -454,11 +463,10 @@ fn emit_webp(
         let png =
             std::fs::read(&png_path).with_context(|| format!("reading {}", png_path.display()))?;
 
-        let bytes = webp::attributed_webp_with_access(
+        let bytes = webp::attributed_webp(
             &png,
             &webp::attribution_text("Generated EQ"),
             args.font.as_deref(),
-            monochrome,
         )?;
         if let Some(parent) = webp_path.parent() {
             std::fs::create_dir_all(parent)
@@ -535,25 +543,35 @@ fn run(args: &Args) -> Result<()> {
                 let content =
                     serde_json::to_string(&figure).context("serializing spider figure")?;
                 let wrote = write_if_changed(&private_dir.join("spider.json"), &content)?;
-                if emit_public {
-                    // The spider derives from the default measurement.
-                    let monochrome = meta
-                        .get("default_measurement")
-                        .and_then(Value::as_str)
-                        .and_then(|def| {
-                            meta.get("measurements")
-                                .and_then(|m| m.get(def))
-                                .and_then(|measurement| measurement.get("public_api"))
-                                .and_then(Value::as_bool)
-                        })
-                        == Some(false);
+                // The spider derives from the default measurement; a
+                // restricted default gets no public picture at all.
+                let restricted = meta
+                    .get("default_measurement")
+                    .and_then(Value::as_str)
+                    .and_then(|def| {
+                        meta.get("measurements")
+                            .and_then(|m| m.get(def))
+                            .and_then(|measurement| measurement.get("public_api"))
+                            .and_then(Value::as_bool)
+                    })
+                    == Some(false);
+                if restricted {
+                    // Deploys never delete speaker images: drop any
+                    // stale public spider from an unrestricted past.
+                    let stale = args
+                        .data_dir
+                        .join("dist/speakers")
+                        .join(&dir_name)
+                        .join("spider.webp");
+                    let _ = std::fs::remove_file(stale);
+                }
+                if emit_public && !restricted {
                     emit_webp(
                         args,
                         &private_dir,
                         &dir_name,
                         &format!("{speaker_name}/spider"),
                         wrote,
-                        monochrome,
                     );
                 }
                 Ok(Some(speaker_name))

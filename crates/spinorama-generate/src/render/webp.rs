@@ -104,6 +104,10 @@ fn draw_text(overlay: &mut RgbaImage, font: &Font, text: &str, px: f32, x0: i32,
 
 /// Converts a plot PNG to lossless WebP with a source caption.
 ///
+/// Only public measurements reach this encoder: licence-restricted
+/// (`public_api = false`) measurements get no public pictures, so
+/// there is no degraded variant to produce here.
+///
 /// # Errors
 ///
 /// Returns an error when the PNG cannot be decoded or encoded as WebP.
@@ -112,39 +116,14 @@ pub fn attributed_webp(
     caption: &str,
     font_path: Option<&Path>,
 ) -> Result<Vec<u8>> {
-    attributed_webp_with_access(png_bytes, caption, font_path, false)
-}
-
-/// [`attributed_webp`] with licence gating: `monochrome` greyscales
-/// the picture (public `public_api = false` measurements are
-/// black-and-white on the web).
-///
-/// # Errors
-///
-/// Returns an error when the PNG cannot be decoded or encoded as WebP.
-pub fn attributed_webp_with_access(
-    png_bytes: &[u8],
-    caption: &str,
-    font_path: Option<&Path>,
-    monochrome: bool,
-) -> Result<Vec<u8>> {
     let font = load_font(font_path);
-    encode(png_bytes, caption, font.as_ref(), monochrome)
+    encode(png_bytes, caption, font.as_ref())
 }
 
-fn encode(
-    png_bytes: &[u8],
-    caption: &str,
-    font: Option<&Font>,
-    monochrome: bool,
-) -> Result<Vec<u8>> {
+fn encode(png_bytes: &[u8], caption: &str, font: Option<&Font>) -> Result<Vec<u8>> {
     let decoded = image::load_from_memory_with_format(png_bytes, image::ImageFormat::Png)
         .context("decoding rendered PNG")?;
-    let mut image = if monochrome {
-        image::DynamicImage::ImageLuma8(image::imageops::grayscale(&decoded)).to_rgba8()
-    } else {
-        decoded.to_rgba8()
-    };
+    let mut image = decoded.to_rgba8();
     if let Some(font) = font.filter(|_| !caption.is_empty()) {
         const FOOTER_HEIGHT: u32 = 24;
         let (width, height) = image.dimensions();
@@ -196,22 +175,6 @@ pub fn convert_png_tree(
     watermark: &str,
     font_path: Option<&Path>,
 ) -> Result<usize> {
-    convert_png_tree_with_access(png_root, webp_root, watermark, font_path, false)
-}
-
-/// [`convert_png_tree`] with licence gating (see
-/// [`attributed_webp_with_access`]).
-///
-/// # Errors
-///
-/// Returns an error when a PNG cannot be read, encoded, or written.
-pub fn convert_png_tree_with_access(
-    png_root: &Path,
-    webp_root: &Path,
-    watermark: &str,
-    font_path: Option<&Path>,
-    monochrome: bool,
-) -> Result<usize> {
     let mut pngs = Vec::new();
     collect_pngs(png_root, &mut pngs)?;
     pngs.sort();
@@ -235,7 +198,7 @@ pub fn convert_png_tree_with_access(
                         let stem = relative.with_extension("");
                         let bytes = std::fs::read(png)
                             .with_context(|| format!("reading {}", png.display()))?;
-                        let webp = encode(&bytes, watermark, font.as_ref(), monochrome)?;
+                        let webp = encode(&bytes, watermark, font.as_ref())?;
                         let target = webp_root.join(&stem).with_extension("webp");
                         if let Some(parent) = target.parent() {
                             std::fs::create_dir_all(parent)

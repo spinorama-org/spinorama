@@ -73,34 +73,28 @@ enum GraphAction {
 }
 
 impl SpinoramaApp {
-    /// Graph title: `measurement - speaker - origin [- license]` (omitting unknown license).
-    pub(super) fn speaker_graph_title(&self, measurement: &str) -> String {
+    /// Two-line graph header:
+    /// - Line 1: `<measurement> <speaker>` (or `title_override`)
+    /// - Line 2: `<version> @<owner> [@<license>] [<date>]`
+    pub(super) fn speaker_graph_title_lines(&self, measurement: &str) -> (String, Option<String>) {
         if let Some(override_title) = &self.title_override {
-            return override_title.clone();
+            return (override_title.clone(), None);
         }
-        let speaker = self.selected_speaker.as_deref().unwrap_or("Unknown");
-        let mut parts = vec![measurement.to_owned(), speaker.to_owned()];
         if let Some(catalog) = self.browse_catalog()
             && let Some(selected) = self.current_catalog_measurement(catalog)
         {
-            let origin = selected
-                .origin
-                .strip_prefix("Vendors-")
-                .unwrap_or(&selected.origin);
-            if !origin.is_empty() {
-                parts.push(origin.to_owned());
-            }
-            if let Some(details) =
-                catalog.measurement_summary(&selected.speaker, Some(&selected.version))
-                && let Some(license) = details.license()
-            {
-                let license = license.trim();
-                if !license.is_empty() && !license.eq_ignore_ascii_case("unknown") {
-                    parts.push(license.to_owned());
-                }
-            }
+            let (line1, line2) =
+                crate::catalog::format_measurement_title(measurement, &selected, Some(catalog));
+            return (line1, (!line2.is_empty()).then_some(line2));
         }
-        parts.join(" - ")
+        let speaker = self.selected_speaker.as_deref().unwrap_or("Unknown");
+        let line1 = format!("{measurement} {speaker}");
+        let line2 = self
+            .selected_version
+            .as_deref()
+            .filter(|v| !v.is_empty())
+            .map(str::to_owned);
+        (line1, line2)
     }
 
     /// Active measurement `(source, license)` for plot footers and data exports.
@@ -338,11 +332,12 @@ impl SpinoramaApp {
                 side.clear_matching(compare_changed);
             }
             self.compare.invalidate_prepared();
-            self.contour_geometry_cache.borrow_mut().take();
-            self.headphones.display.clear_matching(PlotOverrides::between(
-                headphone_defaults_before,
-                self.plot_defaults(PlotFamily::Headphone),
-            ));
+            self.headphones
+                .display
+                .clear_matching(PlotOverrides::between(
+                    headphone_defaults_before,
+                    self.plot_defaults(PlotFamily::Headphone),
+                ));
             self.analysis.display.clear_matching(PlotOverrides::between(
                 summary_defaults_before,
                 self.plot_defaults(PlotFamily::Summary),
@@ -469,7 +464,6 @@ impl SpinoramaApp {
         self.reset_plot_controls();
         self.reset_plot_view();
         self.hidden_generic_traces.clear();
-        self.contour_geometry_cache.borrow_mut().take();
         self.surface_data_revision = u64::MAX;
     }
 
@@ -754,18 +748,11 @@ mod tests {
         assert!(wide_plot.size.width > phone_plot.size.width);
 
         {
-            // The Legend select sits beyond the scrollable option
-            // bar's right edge; scroll it into view like a user.
-            let bar = cx.debug_bounds("opt-grid-toggle").unwrap();
-            cx.simulate_event(gpui::ScrollWheelEvent {
-                position: bar.center(),
-                delta: gpui::ScrollDelta::Pixels(point(px(-400.0), px(0.0))),
-                ..Default::default()
-            });
-            cx.run_until_parked();
+            click(&mut cx, "phone-display");
             click(&mut cx, "opt-legend-trigger");
             cx.simulate_keystrokes("down down down enter");
             cx.run_until_parked();
+            click(&mut cx, "phone-display");
         }
         assert!(cx.debug_bounds("cea-legend-On Axis").is_none());
         assert!(cx.debug_bounds("freq-spl-chart").unwrap().size.width > wide_plot.size.width);
@@ -804,6 +791,8 @@ mod tests {
         assert!(cx.debug_bounds("opt-legend-trigger").is_some());
         cx.simulate_window_resize(window.into(), size(px(1100.0), px(850.0)));
         cx.run_until_parked();
+        assert!(cx.debug_bounds("speaker-display-panel").is_some());
+        click(&mut cx, "phone-display");
         assert!(cx.debug_bounds("speaker-display-panel").is_none());
         click(&mut cx, "opt-reset");
         let (plot, legend) = bounds(&mut cx);

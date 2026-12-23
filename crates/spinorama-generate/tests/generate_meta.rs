@@ -4,8 +4,8 @@ use std::io::Write;
 
 use spinorama_generate::generate_meta::{
     compute_near, derived_quality, dump_metadata, interpolate, near_freq_grid, parse_rew_eq,
-    preamp_gain, round1, scaled_flatness, scaled_lfx_hz, scaled_pref_score, scaled_sm_pir,
-    sensitivity_at_1m,
+    preamp_gain, public_catalog, round1, scaled_flatness, scaled_lfx_hz, scaled_pref_score,
+    scaled_sm_pir, sensitivity_at_1m,
 };
 use spinorama_generate::metadata::SpeakerMeta;
 
@@ -127,6 +127,51 @@ fn derived_quality_rules() {
     .expect("synthetic metadata");
     assert_eq!(derived_quality(&speaker, "asr"), "high");
     assert_eq!(derived_quality(&speaker, "vendor"), "unknown");
+}
+
+#[test]
+fn public_catalog_hides_restricted_measurements() {
+    let mut meta = std::collections::BTreeMap::new();
+    meta.insert(
+        "Mixed Speaker".to_owned(),
+        serde_json::json!({
+            "brand": "Mixed", "model": "Speaker", "default_measurement": "eac",
+            "default_eq": "autoeq", "eqs": {"autoeq": {"type": "peq"}},
+            "nearest": [[0.1, "Only Restricted"], [0.2, "Public Speaker"]],
+            "measurements": {
+                "asr": {"origin": "ASR", "public_api": true},
+                "eac": {"origin": "ErinsAudioCorner", "public_api": false}
+            }
+        }),
+    );
+    meta.insert(
+        "Only Restricted".to_owned(),
+        serde_json::json!({
+            "brand": "Only", "model": "Restricted", "default_measurement": "eac",
+            "measurements": {"eac": {"origin": "ErinsAudioCorner", "public_api": false}}
+        }),
+    );
+    meta.insert(
+        "Public Speaker".to_owned(),
+        serde_json::json!({
+            "brand": "Public", "model": "Speaker", "default_measurement": "asr",
+            "nearest": [[0.3, "Only Restricted"], [0.4, "Mixed Speaker"]],
+            "measurements": {"asr": {"origin": "ASR"}}
+        }),
+    );
+
+    let public = public_catalog(&meta);
+    assert!(!public.contains_key("Only Restricted"));
+    let mixed = &public["Mixed Speaker"];
+    assert!(mixed["measurements"].get("eac").is_none());
+    assert_eq!(mixed["default_measurement"], "asr");
+    assert!(mixed.get("eqs").is_none());
+    assert!(mixed.get("default_eq").is_none());
+    assert!(mixed.get("nearest").is_none());
+    assert_eq!(
+        public["Public Speaker"]["nearest"],
+        serde_json::json!([[0.4, "Mixed Speaker"]])
+    );
 }
 
 #[test]

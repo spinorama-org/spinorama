@@ -1,7 +1,7 @@
 //! Screen-capture protection for licence-restricted measurements.
 //!
-//! Measurements with `public_api = false` in `meta.toml` are shown in
-//! colour only in this app (the web gets black-and-white pictures).
+//! Measurements with `public_api = false` in `meta.toml` are not
+//! published on the web at all; token holders see them in this app.
 //! While one is on screen the window is excluded from screenshots
 //! and screen recording where the platform supports it:
 //!
@@ -22,6 +22,15 @@
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
+#[cfg(target_os = "ios")]
+static IOS_CAPTURE_PROTECTOR: std::sync::OnceLock<Box<dyn Fn(bool) + Send + Sync>> =
+    std::sync::OnceLock::new();
+
+#[cfg(target_os = "ios")]
+pub fn set_ios_capture_protector(handler: impl Fn(bool) + Send + Sync + 'static) {
+    let _ = IOS_CAPTURE_PROTECTOR.set(Box::new(handler));
+}
+
 /// Applies or lifts capture protection for `window`. Callers invoke
 /// this only when the desired state changes.
 pub(crate) fn set_capture_protected(window: &mut gpui::Window, protected: bool) {
@@ -34,7 +43,19 @@ pub(crate) fn set_capture_protected(window: &mut gpui::Window, protected: bool) 
         let _ = window;
         gpui_android::set_window_secure(protected);
     }
-    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "android")))]
+    #[cfg(target_os = "ios")]
+    {
+        let _ = window;
+        if let Some(handler) = IOS_CAPTURE_PROTECTOR.get() {
+            handler(protected);
+        }
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "windows",
+        target_os = "android",
+        target_os = "ios"
+    )))]
     {
         let _ = (window, protected);
     }

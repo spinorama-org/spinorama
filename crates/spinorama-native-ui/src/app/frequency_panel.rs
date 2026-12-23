@@ -10,6 +10,33 @@ use gpui_ui_kit::theme::{Theme, ThemeExt};
 pub(super) const MIN_FIELD_HEIGHT: f32 = 96.0;
 // Below this content height, landscape plots trade vertical padding for chart space.
 pub(super) const COMPACT_HEIGHT: f32 = 360.0;
+// Mirrors `graphSmall = 550` from archived `plot.js`.
+pub(super) const NARROW_PORTRAIT_WIDTH: f32 = 550.0;
+// Taller portrait plot aspect so narrow mobile charts keep readable dB resolution.
+pub(super) const PORTRAIT_PLOT_ASPECT: f32 = 1.25;
+
+pub(super) fn plot_aspect_for_viewport(width: f32, height: f32, chart_only: bool) -> f32 {
+    if !chart_only && width < NARROW_PORTRAIT_WIDTH && height >= width {
+        PORTRAIT_PLOT_ASPECT
+    } else {
+        spinorama_dsp::plot_style::FREQ_PLOT_ASPECT
+    }
+}
+
+/// Shared legend container spacing `(gap, padding, min_row_height)` across all plot families.
+pub(super) fn compact_legend_spacing(
+    width: f32,
+    compact_height: bool,
+    ds: &DesignSystem,
+) -> (f32, f32, f32) {
+    if compact_height {
+        (ds.spacing.control_gap, ds.spacing.control_gap, 18.0)
+    } else if width < NARROW_PORTRAIT_WIDTH {
+        (ds.spacing.control_gap, ds.spacing.control_gap, 24.0)
+    } else {
+        (ds.spacing.section_gap, ds.spacing.card_padding, 18.0)
+    }
+}
 
 pub(super) struct FrequencyPanel {
     pub(super) legend: LegendLayout,
@@ -21,26 +48,59 @@ pub(super) struct FrequencyPanel {
 }
 
 impl FrequencyPanel {
-    pub(super) fn header(&self, title: String, action: Option<AnyElement>, theme: &Theme) -> Div {
-        let title = div()
-            .text_size(px(self.title_size))
-            .font_weight(FontWeight::BOLD)
-            .text_color(theme.text_primary)
-            .when_some(self.title_row, |el, height| {
-                let height = px(height);
-                el.h(height).line_height(height).truncate()
-            })
-            .when(self.title_row.is_none(), |el| el.whitespace_normal())
-            .child(title);
+    pub(super) fn header(
+        &self,
+        title: (String, Option<String>),
+        action: Option<AnyElement>,
+        theme: &Theme,
+    ) -> Div {
+        let (line1, line2) = title;
+        let heading = if let Some(height) = self.title_row {
+            let single = match line2 {
+                Some(meta) if !meta.is_empty() => format!("{line1} · {meta}"),
+                _ => line1,
+            };
+            let height = px(height);
+            div()
+                .text_size(px(self.title_size))
+                .font_weight(FontWeight::BOLD)
+                .text_color(theme.text_primary)
+                .h(height)
+                .line_height(height)
+                .truncate()
+                .child(single)
+        } else {
+            div()
+                .flex()
+                .flex_col()
+                .min_w_0()
+                .child(
+                    div()
+                        .text_size(px(self.title_size))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(theme.text_primary)
+                        .truncate()
+                        .child(line1),
+                )
+                .when_some(line2.filter(|s| !s.is_empty()), |el, meta| {
+                    el.child(
+                        div()
+                            .text_sm()
+                            .text_color(theme.text_secondary)
+                            .truncate()
+                            .child(meta),
+                    )
+                })
+        };
         if let Some(action) = action {
             div()
                 .flex()
                 .items_start()
                 .gap_2()
-                .child(title.flex_1().min_w_0())
+                .child(heading.flex_1().min_w_0())
                 .child(div().flex_shrink_0().child(action))
         } else {
-            title
+            heading
         }
     }
 }
@@ -57,7 +117,7 @@ impl SpinoramaApp {
     pub(super) fn frequency_header(
         &self,
         panel: &FrequencyPanel,
-        title: String,
+        title: (String, Option<String>),
         extra: Option<AnyElement>,
         showing_notes: bool,
         cx: &mut Context<Self>,
@@ -105,6 +165,12 @@ impl SpinoramaApp {
             && self.content_height < COMPACT_HEIGHT
     }
 
+    pub(super) fn narrow_portrait_plot(&self) -> bool {
+        !self.chart_only
+            && self.content_width < NARROW_PORTRAIT_WIDTH
+            && self.content_height >= self.content_width
+    }
+
     pub(super) fn compact_frequency_plot(&self) -> bool {
         self.compact_plot()
             && matches!(
@@ -140,7 +206,8 @@ impl SpinoramaApp {
         let ds = cx.design();
         let display = self.speaker_display();
         let compact = self.compact_plot();
-        let gap = if compact {
+        let narrow_portrait = self.narrow_portrait_plot();
+        let gap = if compact || narrow_portrait {
             ds.spacing.control_gap
         } else {
             ds.spacing.section_gap * 1.5
@@ -184,12 +251,10 @@ impl SpinoramaApp {
         } else {
             MIN_FIELD_HEIGHT
         };
-        let (fitted_w, height) = spinorama_dsp::plot_style::fit_aspect_box(
-            initial_width,
-            max_height,
-            spinorama_dsp::plot_style::FREQ_PLOT_ASPECT,
-            min_h,
-        );
+        let aspect =
+            plot_aspect_for_viewport(self.content_width, self.content_height, self.chart_only);
+        let (fitted_w, height) =
+            spinorama_dsp::plot_style::fit_aspect_box(initial_width, max_height, aspect, min_h);
         legend.plot_width = fitted_w.max(initial_width.min(220.0));
         FrequencyPanel {
             legend,

@@ -36,5 +36,45 @@ class CacheShardRecoveryTests(unittest.TestCase):
             self.assertEqual(quarantined.read_bytes(), b"new failure")
 
 
+class PublicOnlyTests(unittest.TestCase):
+    def test_restricted_measurements_disappear(self):
+        meta = {
+            "Mixed Speaker": {
+                "default_measurement": "eac",
+                "default_eq": "autoeq",
+                "eqs": {"autoeq": {"type": "peq"}},
+                "nearest": [[0.1, "Only Restricted"], [0.2, "Public Speaker"]],
+                "measurements": {
+                    "asr": {"origin": "ASR", "public_api": True},
+                    "eac": {"origin": "ErinsAudioCorner", "public_api": False},
+                },
+            },
+            "Only Restricted": {
+                "default_measurement": "eac",
+                "measurements": {
+                    "eac": {"origin": "ErinsAudioCorner", "public_api": False}
+                },
+            },
+            "Public Speaker": {
+                "default_measurement": "asr",
+                "nearest": [[0.3, "Only Restricted"], [0.4, "Mixed Speaker"]],
+                "measurements": {"asr": {"origin": "ASR"}},
+            },
+        }
+
+        public = generate_common.public_only(meta)
+
+        self.assertNotIn("Only Restricted", public)
+        mixed = public["Mixed Speaker"]
+        self.assertNotIn("eac", mixed["measurements"])
+        self.assertEqual(mixed["default_measurement"], "asr")
+        self.assertNotIn("eqs", mixed)
+        self.assertNotIn("default_eq", mixed)
+        self.assertNotIn("nearest", mixed)
+        self.assertEqual(
+            public["Public Speaker"]["nearest"], [[0.4, "Mixed Speaker"]]
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

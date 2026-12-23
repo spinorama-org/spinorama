@@ -14,14 +14,14 @@ afterEach(() => {
     vi.unstubAllGlobals();
 });
 
-it('shows the selected dark comparison and restores the static picture for defaults', async () => {
+it('renders both dark and default comparisons via the API', async () => {
     const root = modal();
     const image = root.querySelector('img');
     const source = root.querySelector('source');
     document.documentElement.dataset.theme = 'dark';
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, blob: async () => new Blob(['image']) }));
     vi.stubGlobal('Image', class { set src(value) { this.onload(); } });
-    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:dark');
+    vi.spyOn(URL, 'createObjectURL').mockReturnValueOnce('blob:dark').mockReturnValueOnce('blob:light');
     const revoke = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
     const update = createEqComparisonModal(root, 'Example Speaker');
     await update();
@@ -31,8 +31,9 @@ it('shows the selected dark comparison and restores the static picture for defau
     expect(image.getAttribute('src')).toBe('blob:dark');
     document.documentElement.dataset.theme = 'light';
     await update();
-    expect(source.hasAttribute('media')).toBe(false);
-    expect(image.getAttribute('src')).toBe('/static.jpg');
+    expect(fetch.mock.calls[1][0]).toContain('dark=0');
+    expect(source.media).toBe('not all');
+    expect(image.getAttribute('src')).toBe('blob:light');
     expect(revoke).toHaveBeenCalledWith('blob:dark');
 });
 
@@ -46,20 +47,26 @@ it('keeps the static comparison when rendering fails', async () => {
     expect(root.querySelector('[role=status]').textContent).toContain('could not be applied');
 });
 
-it('ignores an obsolete render after preferences return to defaults', async () => {
+it('renders the latest default preference after an obsolete dark render fails', async () => {
     const root = modal();
     let finish;
     document.documentElement.dataset.theme = 'dark';
-    vi.stubGlobal('fetch', vi.fn(() => new Promise(resolve => { finish = resolve; })));
+    const fetchMock = vi.fn()
+        .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
+        .mockResolvedValueOnce({ ok: true, blob: async () => new Blob(['image']) });
+    vi.stubGlobal('fetch', fetchMock);
+    vi.stubGlobal('Image', class { set src(value) { this.onload(); } });
+    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:light');
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
     const update = createEqComparisonModal(root, 'Example Speaker');
     const pending = update();
     await vi.waitFor(() => expect(finish).toBeTypeOf('function'));
     document.documentElement.dataset.theme = 'light';
-    await update();
+    const latest = update();
     finish({ ok: false, status: 404 });
-    await pending;
-    expect(root.querySelector('source').hasAttribute('media')).toBe(false);
-    expect(root.querySelector('img').getAttribute('src')).toBe('/static.jpg');
+    await Promise.all([pending, latest]);
+    expect(root.querySelector('source').media).toBe('not all');
+    expect(root.querySelector('img').getAttribute('src')).toBe('blob:light');
     expect(root.querySelector('[role=status]').textContent).toBe('');
 });
 
@@ -81,13 +88,15 @@ it('routes a detail picture to its own EQ graph', async () => {
     expect(fetch).toHaveBeenCalledTimes(1);
 });
 
-it('serializes visible graphs and skips an obsolete queued request', async () => {
+it('serializes visible graphs and replaces a stale preference with the latest API render', async () => {
     document.body.innerHTML = '<div class="modal"><picture><source srcset="/speakers/A/Lab/filters_on_auto.webp"><img src="/a.jpg"></picture><picture><source srcset="/speakers/A/Lab/filters_lw_auto.webp"><img src="/b.jpg"></picture></div>';
     const root = document.querySelector('.modal');
     const pictures = root.querySelectorAll('picture');
     document.documentElement.dataset.theme = 'dark';
     let finish;
-    const fetchMock = vi.fn().mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    const fetchMock = vi.fn()
+        .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
+        .mockResolvedValue({ ok: true, blob: async () => new Blob(['image']) });
     vi.stubGlobal('fetch', fetchMock);
     vi.stubGlobal('Image', class { set src(value) { this.onload(); } });
     vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:graph');
@@ -98,11 +107,12 @@ it('serializes visible graphs and skips an obsolete queued request', async () =>
     const pendingSecond = second();
     await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
     document.documentElement.dataset.theme = 'light';
-    await second();
+    const latestSecond = second();
     finish({ ok: true, blob: async () => new Blob(['image']) });
-    await Promise.all([pendingFirst, pendingSecond]);
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(pictures[1].querySelector('img').getAttribute('src')).toBe('/b.jpg');
+    await Promise.all([pendingFirst, pendingSecond, latestSecond]);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock.mock.calls[1][0]).toContain('dark=0');
+    expect(pictures[1].querySelector('img').getAttribute('src')).toBe('blob:graph');
 });
 
 it('clears the loading indicator when returning to an already displayed preference', async () => {

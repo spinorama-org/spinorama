@@ -57,7 +57,7 @@ pub(super) struct ContourAxes {
 }
 
 impl ContourAxes {
-    fn from_grid(grid: &ContourPlotData) -> Option<Self> {
+    pub(super) fn from_grid(grid: &ContourPlotData) -> Option<Self> {
         let ends = |axis: &[f64]| Some((*axis.first()?, *axis.last()?));
         let (f1, f2) = ends(&grid.freq)?;
         let (a1, a2) = ends(&grid.angles)?;
@@ -183,9 +183,9 @@ struct ContourRaster {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) struct ContourColors {
-    pub(super) palette: Colormap,
-    pub(super) bands: bool,
+pub(crate) struct ContourColors {
+    pub(crate) palette: Colormap,
+    pub(crate) bands: bool,
 }
 
 // The website's contour steps run from -30 to +3 dB in increments of 3 dB.
@@ -232,7 +232,7 @@ enum Step {
     Angle(f64),
 }
 
-pub(super) fn preview_raster(
+pub(crate) fn preview_raster(
     grid: &ContourPlotData,
     colors: ContourColors,
     globe: bool,
@@ -1301,7 +1301,9 @@ impl SpinoramaApp {
                 .children(colorbar)
                 .child(reading)
                 .child(actions)
-                .when(!self.chart_only, |el| el.child(self.plot_attribution_footer(cx)))
+                .when(!self.chart_only, |el| {
+                    el.child(self.plot_attribution_footer(cx))
+                })
         }
     }
 }

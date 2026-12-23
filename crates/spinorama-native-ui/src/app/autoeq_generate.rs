@@ -976,6 +976,22 @@ impl SpinoramaApp {
                         result.preset.display_name,
                         source.version_label()
                     );
+                    let restricted = match &source {
+                        GenerationInput::Speaker(reference) => {
+                            app.browse_catalog().is_some_and(|catalog| {
+                                catalog.measurement_is_restricted(
+                                    &reference.speaker,
+                                    &reference.version,
+                                )
+                            })
+                        }
+                        GenerationInput::Headphone(graph) => {
+                            app.headphones.catalog.as_ref().is_some_and(|catalog| {
+                                catalog.measurement_is_restricted(&graph.name, &graph.version)
+                            })
+                        }
+                        GenerationInput::Room(_) => false,
+                    };
                     let generation = EqGeneration {
                         source: label.clone(),
                         objective,
@@ -984,7 +1000,8 @@ impl SpinoramaApp {
                         metric: result.metric,
                         before: result.before,
                         after: result.after,
-                        response: Some(result.response),
+                        // Never persist measurement curve samples for licence-restricted data.
+                        response: (!restricted).then_some(result.response),
                     };
                     app.store_generated_result(
                         kind,

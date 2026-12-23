@@ -83,6 +83,8 @@ struct Store {
     /// native-app routes and for per-measurement access decisions.
     all_records: BTreeMap<String, String>,
     brands: Vec<String>,
+    /// Brands across all records, for the authenticated routes.
+    all_brands: Vec<String>,
     names: Vec<String>,
     origins: Vec<String>,
 }
@@ -93,6 +95,7 @@ impl Store {
             records: BTreeMap::new(),
             all_records: BTreeMap::new(),
             brands: Vec::new(),
+            all_brands: Vec::new(),
             names: Vec::new(),
             origins: Vec::new(),
         }
@@ -117,10 +120,16 @@ impl Store {
             }
         }
         let mut all_records = BTreeMap::new();
+        let mut all_brands: Vec<String> = Vec::new();
         if let Some(obj) = all.as_object() {
             for (name, record) in obj {
                 if record.get("skip").and_then(Value::as_bool) == Some(true) {
                     continue;
+                }
+                if let Some(brand) = record.get("brand").and_then(Value::as_str)
+                    && !all_brands.iter().any(|b| b == brand)
+                {
+                    all_brands.push(brand.to_owned());
                 }
                 all_records.insert(
                     name.clone(),
@@ -128,6 +137,7 @@ impl Store {
                 );
             }
         }
+        all_brands.sort();
         let filtered = filter_api_measurements(&all);
         let mut records = BTreeMap::new();
         let mut brand_set: Vec<String> = Vec::new();
@@ -160,14 +170,22 @@ impl Store {
             records,
             all_records,
             brands: brand_set,
+            all_brands,
             names,
             origins,
         })
     }
 
-    fn public_catalog(&self) -> Response {
+    /// Whole catalogue as one JSON object; `app` selects the
+    /// unfiltered records (restricted measurements included).
+    fn catalog(&self, app: bool) -> Response {
+        let records = if app {
+            &self.all_records
+        } else {
+            &self.records
+        };
         let mut json = String::from("{");
-        for (name, record) in &self.records {
+        for (name, record) in records {
             if json.len() > 1 {
                 json.push(',');
             }
@@ -207,6 +225,10 @@ impl Store {
         }
     }
 
+    fn brands_for(&self, app: bool) -> &[String] {
+        if app { &self.all_brands } else { &self.brands }
+    }
+
     /// Full record by display name or by on-disk directory name
     /// (graph requests carry the sanitised directory name).
     fn find_record_all(&self, name: &str) -> Option<Value> {
@@ -228,9 +250,9 @@ impl Store {
         }
     }
 
-    /// Whether `version` of `name` may be served as traces / in colour
-    /// by the public API. Unknown products/versions fail closed so
-    /// picture rendering degrades to black-and-white.
+    /// Whether `version` of `name` may be served by the public API.
+    /// Unknown products/versions fail closed: their pictures are
+    /// refused rather than rendered.
     fn measurement_is_public(&self, name: &str, version: &str) -> bool {
         let Some(record) = self.find_record_all(name) else {
             return false;
@@ -337,11 +359,12 @@ fn cache_measurement(response: &mut Response) {
         .push(("Cache-Control".into(), "public, max-age=300".into()));
 }
 
-/// Whether the public API may distribute this measurement's traces.
+/// Whether the public API may distribute this measurement at all.
 /// `public_api` comes from `meta.toml` (`public_api = false` on a
 /// measurement); absent means public. Licence-restricted measurements
-/// are excluded from public records, rendered black-and-white, and
-/// served in colour only through the authenticated `/v1/app` routes.
+/// are invisible to anonymous callers — excluded from public records,
+/// traces and pictures — and served only to bearer-token holders
+/// (the `/v1/app` routes and authorized picture requests).
 fn can_distribute_measurement(measurement: &Value) -> bool {
     measurement.get("public_api").and_then(Value::as_bool) != Some(false)
         && measurement
@@ -391,6 +414,18 @@ fn filter_api_measurements(metadata: &Value) -> Value {
             }
         }
         out.insert(name.clone(), public);
+    }
+    // Similarity lists must not name products the public catalogue
+    // hides; keep only neighbours that survived the filter above.
+    let kept: std::collections::BTreeSet<String> = out.keys().cloned().collect();
+    for record in out.values_mut() {
+        if let Some(nearest) = record.get_mut("nearest").and_then(Value::as_array_mut) {
+            nearest.retain(|pair| {
+                pair.get(1)
+                    .and_then(Value::as_str)
+                    .is_some_and(|other| kept.contains(other))
+            });
+        }
     }
     Value::Object(out)
 }
@@ -975,7 +1010,8 @@ fn headphone_measurement_data(
 }
 
 /// Whether every measurement a picture request draws from is public.
-/// Restricted (`public_api = false`) measurements render monochrome.
+/// Restricted (`public_api = false`) measurements are served only to
+/// requests presenting the app bearer token.
 fn graph_request_is_public(
     state: &State,
     query: &std::collections::HashMap<String, String>,
@@ -1015,7 +1051,10 @@ fn serve_picture(pictures_dir: &Path, filename: &str) -> Response {
         || filename == ".."
         || filename.contains("..")
     {
-        return Response::json(400, &serde_json::json!({ "detail": "Invalid picture name" }));
+        return Response::json(
+            400,
+            &serde_json::json!({ "detail": "Invalid picture name" }),
+        );
     }
     let content_type_for = |name: &str| -> Option<&'static str> {
         let lower = name.to_ascii_lowercase();
@@ -1043,7 +1082,10 @@ fn serve_picture(pictures_dir: &Path, filename: &str) -> Response {
                 status: 200,
                 content_type: content_type.to_owned(),
                 body: bytes,
-                extra_headers: vec![("Cache-Control".to_owned(), "public, max-age=86400".to_owned())],
+                extra_headers: vec![(
+                    "Cache-Control".to_owned(),
+                    "public, max-age=86400".to_owned(),
+                )],
             };
         }
     }
@@ -1105,6 +1147,21 @@ fn route(state: &State, request: &Request) -> Response {
         || is_pair
         || is_graph
     {
+        // Restricted measurements do not exist for anonymous callers:
+        // refuse the picture before any cache lookup or render. A
+        // valid app bearer token unlocks the normal colour render.
+        let public = if is_graph {
+            graph_request_is_public(state, &request.query)
+        } else {
+            compare_request_is_public(state, &request.query)
+        };
+        if !public && !app_authorized(state, request) {
+            let mut response = Response::json(404, &serde_json::json!({ "detail": "Not Found" }));
+            response
+                .extra_headers
+                .push(("Cache-Control".to_owned(), "no-store".to_owned()));
+            return response;
+        }
         let result = if is_graph {
             let root = if request
                 .query
@@ -1115,22 +1172,14 @@ fn route(state: &State, request: &Request) -> Response {
             } else {
                 &state.spin_files
             };
-            let monochrome = !graph_request_is_public(state, &request.query);
-            compare::serve_graph_with_access(root, &state.compare, &request.query, monochrome)
+            compare::serve_graph(root, &state.compare, &request.query)
         } else {
             let layout = if is_pair {
                 compare::ComparisonLayout::Paired
             } else {
                 compare::ComparisonLayout::Overlay
             };
-            let monochrome = !compare_request_is_public(state, &request.query);
-            compare::serve_with_access(
-                &state.spin_files,
-                &state.compare,
-                &request.query,
-                layout,
-                monochrome,
-            )
+            compare::serve(&state.spin_files, &state.compare, &request.query, layout)
         };
         return match result {
             Ok(picture) => Response {
@@ -1145,7 +1194,9 @@ fn route(state: &State, request: &Request) -> Response {
                 extra_headers: vec![
                     (
                         "Cache-Control".to_owned(),
-                        if is_pair {
+                        if !public {
+                            "private, no-store"
+                        } else if is_pair {
                             "public, max-age=86400"
                         } else {
                             "public, max-age=31536000, immutable"
@@ -1179,9 +1230,9 @@ fn route(state: &State, request: &Request) -> Response {
     }
     match segments.as_slice() {
         ["pictures", filename] => serve_picture(&state.pictures_dir, filename),
-        ["v1", "catalog", "speakers"] => state.speakers.public_catalog(),
-        ["v1", "catalog", "headphones"] => state.headphones.public_catalog(),
-        ["v1", "brands"] => Response::json(200, &serde_json::json!(state.speakers.brands)),
+        ["v1", "catalog", "speakers"] => state.speakers.catalog(app),
+        ["v1", "catalog", "headphones"] => state.headphones.catalog(app),
+        ["v1", "brands"] => Response::json(200, &serde_json::json!(state.speakers.brands_for(app))),
         ["v1", "speakers"] => {
             Response::json(200, &serde_json::json!(state.speakers.names_for(app)))
         }
@@ -1211,8 +1262,8 @@ fn route(state: &State, request: &Request) -> Response {
             let shape = query_value(request, "shape").map(str::to_lowercase);
             let recommendation = query_value(request, "recommendation").map(str::to_lowercase);
             let mut names = Vec::new();
-            for name in &state.headphones.names {
-                let Some(record) = state.headphones.parse_record(name) else {
+            for name in state.headphones.names_for(app) {
+                let Some(record) = state.headphones.parse_record_for(&name, app) else {
                     continue;
                 };
                 if let Some(want) = &brand
@@ -1255,7 +1306,7 @@ fn route(state: &State, request: &Request) -> Response {
             &Value::Array(
                 state
                     .headphones
-                    .brands
+                    .brands_for(app)
                     .iter()
                     .cloned()
                     .map(Value::from)
@@ -1264,8 +1315,8 @@ fn route(state: &State, request: &Request) -> Response {
         ),
         ["v1", "headphone", "shapes"] => {
             let mut shapes: Vec<String> = Vec::new();
-            for name in &state.headphones.names {
-                if let Some(shape) = state.headphones.parse_record(name).and_then(|r| {
+            for name in state.headphones.names_for(app) {
+                if let Some(shape) = state.headphones.parse_record_for(&name, app).and_then(|r| {
                     r.get("shape")
                         .and_then(Value::as_str)
                         .map(ToOwned::to_owned)
@@ -1373,9 +1424,10 @@ fn docs_response(kind: &str) -> Response {
 fn openapi_spec() -> String {
     let description = "The API serves published measurements without an account. \
         Licence-restricted measurements (`public_api = false` in the source metadata, \
-        which currently covers Erin's Audio Corner data) are excluded from numerical \
-        downloads; their graphs are available on the website as black-and-white \
-        pictures only.\n\n\
+        which currently covers Erin's Audio Corner data) are invisible to anonymous \
+        callers: they appear in no catalogue, listing, trace download or graph \
+        picture. Holders of the app bearer token can reach them through the \
+        `/v1/app` routes and authorized picture requests.\n\n\
         ## Measurement data and licensing\n\n\
         Measurement-specific terms take precedence. ASR measurements are marked CC BY-NC-SA 4.0; \
         other measurements may have different or unknown terms. Commercial use is not permitted \

@@ -45,66 +45,15 @@ impl SpinoramaApp {
             .copied()
             .fold(f64::NEG_INFINITY, f64::max);
 
-        // Python contour scale: fixed -30..+3 dB, one band every 3 dB
-        // (`contour_start`/`contour_end` in plot/contour.py), so the
-        // colours are comparable across speakers.
-        let (spl_min, spl_max) = CONTOUR_SPL_RANGE;
-
-        // Cache check first: on a hit the resampled raster is reused.
-        let render_mode = ContourRenderMode::Heatmap;
-        let cache_hit = self
-            .contour_geometry_cache
-            .borrow()
-            .as_ref()
-            .is_some_and(|cache| {
-                cache.data_revision == self.contour_data_revision && cache.mode == render_mode
-            });
-
         // Fixed axis ranges based on data or reasonable defaults
         let log_freq_min = freq_min.max(20.0).ln();
         let log_freq_max = freq_max.min(20000.0).ln();
+        let raster_axes =
+            texture_axes.or_else(|| contour_views::ContourAxes::from_grid(contour_data));
 
-        let heatmap_data = if texture_axes.is_some() {
-            None
-        } else if cache_hit {
-            self.contour_geometry_cache
-                .borrow()
-                .as_ref()
-                .and_then(|cache| cache.heatmap.clone())
-        } else {
-            let log_freq_values: Vec<f64> = contour_data.freq.iter().map(|f| f.ln()).collect();
-            // Top-down raster of the SPL surface: bilinearly resample
-            // the coarse (angle x log-frequency) field onto a fine
-            // regular grid (~2 px cells), like the 3D surface seen
-            // from above. Values stay continuous so the colorscale
-            // interpolates smoothly, as in the website's contour.
-            let nx = ((self.content_width / 2.0) as usize)
-                .max(freq_count)
-                .min(900);
-            let ny = ((self.content_height / 2.0) as usize)
-                .max(angle_count)
-                .min(450);
-            let (xs, ys, values) = resample_spl_field(
-                &log_freq_values,
-                &contour_data.angles,
-                &contour_data.spl,
-                nx,
-                ny,
-            );
-            Some(HeatmapData::new(xs, ys, values))
-        };
-
-        if !cache_hit && texture_axes.is_none() {
-            *self.contour_geometry_cache.borrow_mut() = Some(ContourGeometryCache {
-                data_revision: self.contour_data_revision,
-                mode: render_mode,
-                heatmap: heatmap_data.clone(),
-            });
-        }
-
-        // Keep a constant 1.6 width/height ratio on the inner contour field
-        // across static pictures, speaker views, and standalone views: derive
-        // both frame width and height proportionally from available space.
+        // Keep a constant 1.6 width/height ratio on desktop/static pictures,
+        // and a taller 1.25 aspect on narrow portrait screens so the angle axis
+        // keeps readable height without leaving empty space below the plot.
         let max_h = if self.chart_only {
             self.content_height * 0.72
         } else if self.page == navigation::Page::Speaker {
@@ -112,10 +61,18 @@ impl SpinoramaApp {
         } else {
             self.content_height * 0.58
         };
+        let contour_aspect = if !self.chart_only
+            && self.content_width < frequency_panel::NARROW_PORTRAIT_WIDTH
+            && self.content_height >= self.content_width
+        {
+            frequency_panel::PORTRAIT_PLOT_ASPECT
+        } else {
+            spinorama_dsp::plot_style::CONTOUR_FRAME_ASPECT
+        };
         let (fitted_w, desired_height) = spinorama_dsp::plot_style::fit_aspect_box(
             self.content_width,
             max_h,
-            spinorama_dsp::plot_style::CONTOUR_FRAME_ASPECT,
+            contour_aspect,
             frequency_panel::MIN_FIELD_HEIGHT,
         );
         let available_width = fitted_w.max(self.content_width.min(220.0));
@@ -241,10 +198,15 @@ impl SpinoramaApp {
             );
             (fw.max(chart_width.min(180.0)), fh)
         } else {
+            let field_aspect = frequency_panel::plot_aspect_for_viewport(
+                self.content_width,
+                self.content_height,
+                self.chart_only,
+            );
             spinorama_dsp::plot_style::fit_aspect_box(
                 chart_width,
                 desired_height,
-                spinorama_dsp::plot_style::FREQ_PLOT_ASPECT,
+                field_aspect,
                 frequency_panel::MIN_FIELD_HEIGHT,
             )
         };
@@ -278,21 +240,6 @@ impl SpinoramaApp {
         let angle_scale = LinearScale::new()
             .domain(angle_min, angle_max)
             .range(0.0, f64::from(chart_height));
-        // GPU2D heatmap flips y internally; GPUI quad heatmap on Android runs down the screen.
-        let field_angle_scale = if cfg!(target_os = "android") && !self.chart_only {
-            angle_scale.range(f64::from(chart_height), 0.0)
-        } else {
-            angle_scale
-        };
-
-        let color_scale = colormap.color_scale();
-        let contour_config = ContourConfig::new()
-            .stroke_width(0.0)
-            .fill(true)
-            .fill_opacity(1.0)
-            .stroke_opacity(0.0)
-            .value_range(spl_min, spl_max)
-            .color_scale(color_scale);
 
         let field = div()
             .w(px(chart_width))
@@ -300,7 +247,7 @@ impl SpinoramaApp {
             .relative()
             .bg(theme.surface)
             .when_some(
-                texture_axes.and_then(|axes| self.contour_texture(axes, colors)),
+                raster_axes.and_then(|axes| self.contour_texture(axes, colors)),
                 |el, raster| {
                     el.child(
                         img(raster)
@@ -311,27 +258,6 @@ impl SpinoramaApp {
                     )
                 },
             )
-            .when_some(heatmap_data.clone(), |el, data| {
-                let heatmap = if cfg!(target_os = "android") && !self.chart_only {
-                    // Android can draw the field with GPUI quads.
-                    let field = d3rs::shape::render_heatmap(
-                        data,
-                        &freq_scale,
-                        &field_angle_scale,
-                        &contour_config,
-                    )
-                    .height(px(chart_height));
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .overflow_hidden()
-                        .child(field)
-                        .into_any_element()
-                } else {
-                    render_heatmap(data, &freq_scale, &field_angle_scale, &contour_config)
-                };
-                el.child(heatmap)
-            })
             // Grid over the filled field, aligned
             // with the axis ticks.
             .child(render_grid(

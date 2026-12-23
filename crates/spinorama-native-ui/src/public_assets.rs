@@ -63,6 +63,59 @@ impl PublicAssets {
         }
     }
 
+    /// Saves a locally generated raster plot image to the disk cache when allowed.
+    /// Licence-restricted (`restricted == true`) measurements are never written to disk.
+    pub(crate) fn save_generated_picture(
+        &self,
+        key_url: &str,
+        bytes: &[u8],
+        restricted: bool,
+    ) -> Result<(), String> {
+        if restricted {
+            return Ok(());
+        }
+        #[cfg(not(target_family = "wasm"))]
+        {
+            if picture_format(Cursor::new(bytes)).is_none() {
+                return Err("Generated raster is not a supported image format.".into());
+            }
+            let dev_url = dev_asset_url(key_url);
+            let preferred = dev_url.as_deref().unwrap_or(key_url);
+            if let Some(directory) = &self.directory {
+                disk::write(&disk::path(directory, preferred), bytes)
+                    .map_err(|error| error.to_string())?;
+            }
+        }
+        #[cfg(target_family = "wasm")]
+        let _ = (key_url, bytes);
+        Ok(())
+    }
+
+    /// Reads a locally cached raster plot image from disk without performing network I/O.
+    /// Always returns `None` for licence-restricted measurements and on WASM.
+    pub(crate) fn read_cached_picture(&self, key_url: &str, restricted: bool) -> Option<PlotImage> {
+        if restricted {
+            return None;
+        }
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let dev_url = dev_asset_url(key_url);
+            let preferred = dev_url.as_deref().unwrap_or(key_url);
+            let path = disk::path(self.directory.as_ref()?, preferred);
+            let (value, _) = disk::read(&path, |bytes| {
+                let format = picture_format(Cursor::new(bytes))
+                    .ok_or("Cached raster is not a supported plot image.")?;
+                Ok(Arc::new(Image::from_bytes(format, bytes.to_vec())))
+            })?;
+            Some(Published { value, saved: true })
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            let _ = key_url;
+            None
+        }
+    }
+
     pub(crate) async fn picture(&self, url: String) -> Result<PlotImage, String> {
         self.load(url, |bytes| {
             let format = picture_format(Cursor::new(bytes))
@@ -547,5 +600,37 @@ mod tests {
             manufacturer_photo("https://example.com/pictures/Neumi%20BS5P-ARC.webp"),
             None
         );
+    }
+
+    #[test]
+    fn restricted_measurements_never_write_or_read_generated_pictures() {
+        use super::{ImageFormat, PublicAssets};
+        use std::io::Cursor;
+
+        let dir = tempfile::tempdir().unwrap();
+        let assets = PublicAssets::new(Some(dir.path().into()), true);
+        let url = "https://www.spinorama.org/speakers/Restricted/Origin/v1/CEA2034.webp";
+        let mut png = Vec::new();
+        image::RgbaImage::from_pixel(4, 4, image::Rgba([20, 120, 220, 255]))
+            .write_to(&mut Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+
+        // Restricted measurements must never write or read cached rasters.
+        assert!(assets.save_generated_picture(url, &png, true).is_ok());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+        assert!(assets.read_cached_picture(url, true).is_none());
+
+        // Unrestricted measurements round-trip locally generated rasters cleanly.
+        assert!(assets.save_generated_picture(url, &png, false).is_ok());
+        let asset_files = std::fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|entry| entry.path().extension().and_then(|e| e.to_str()) == Some("asset"))
+            .count();
+        assert_eq!(asset_files, 1);
+        assert!(assets.read_cached_picture(url, true).is_none());
+        let loaded = assets.read_cached_picture(url, false).unwrap();
+        assert!(loaded.saved);
+        assert_eq!(loaded.value.format(), ImageFormat::Png);
     }
 }

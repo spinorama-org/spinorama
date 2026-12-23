@@ -76,6 +76,9 @@ pub use open_urls::deliver_activity_session;
 #[cfg(not(target_family = "wasm"))]
 #[doc(inline)]
 pub use open_urls::deliver_website_url;
+#[cfg(target_os = "ios")]
+#[doc(inline)]
+pub use secure_window::set_ios_capture_protector;
 
 /// Opens the viewer in a desktop/wasm window (MiniApp shell).
 pub fn run_app() {
@@ -97,7 +100,17 @@ pub fn run_app() {
         Some(language) => config.initial_language(language),
         None => config,
     };
-    let saved_theme = saved.theme.as_deref().and_then(gpui_miniapp::theme_from_name);
+    let saved_theme = saved
+        .theme
+        .as_deref()
+        .and_then(gpui_miniapp::theme_from_name)
+        .or(match saved.appearance {
+            Some(preferences::Appearance::Dark) => Some(gpui_ui_kit::theme::ThemeVariant::Dark),
+            Some(preferences::Appearance::Light) | None => {
+                Some(gpui_ui_kit::theme::ThemeVariant::Light)
+            }
+            Some(preferences::Appearance::System) => None,
+        });
     let config = match saved_theme {
         Some(variant) => config.initial_theme(variant),
         None => {

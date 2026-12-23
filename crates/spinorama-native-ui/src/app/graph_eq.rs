@@ -67,6 +67,10 @@ impl GraphPair {
                 .measurements
                 .each_ref()
                 .map(|m| app.has_public_figure_source(m)),
+            restricted: request.measurements.each_ref().map(|m| {
+                app.browse_catalog()
+                    .is_some_and(|c| c.measurement_is_restricted(&m.speaker, &m.version))
+            }),
             ..Default::default()
         };
         let task = app.data_task(
@@ -113,44 +117,68 @@ pub(super) fn frequency_chart(
     let theme = cx.theme();
     let mut plot = plot.clone();
     crate::render::adapt_plot_colors(&mut plot, options.palette, &theme);
-    let series = plot
+    let series: Vec<_> = plot
         .traces
         .iter()
-        .filter(|trace| trace.visible && trace.show_legend);
+        .filter(|trace| trace.visible && trace.show_legend)
+        .collect();
     let layout = LegendLayout::for_names(
         width,
         8.,
         options,
-        series.clone().map(|trace| trace.name.as_str()),
+        series.iter().map(|trace| trace.name.as_str()),
         cx,
     );
-    let legend = options.visible_legend().map(|_| {
-        div()
-            .id("graph-eq-legend")
-            .max_h(px(if layout.is_side() { height } else { 48. }))
-            .overflow_y_scroll()
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .justify_center()
-                    .gap_x_2()
-                    .text_xs()
-                    .children(series.map(|trace| {
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .child(div().w_3().h(px(2.)).bg(trace.color.to_rgba()))
-                            .child(layout.labels.format(&trace.name).to_owned())
-                    })),
-            )
-    });
-    let legend_height = if legend.is_some() && !layout.is_side() {
-        48.
-    } else {
-        0.
-    };
+    let legend_height =
+        if options.visible_legend().is_some() && !series.is_empty() && !layout.is_side() {
+            let total_entry_width: f32 = series
+                .iter()
+                .map(|trace| {
+                    crate::render::legend::label_width(
+                        layout.labels.format(&trace.name),
+                        11.0,
+                        FontWeight::NORMAL,
+                        cx,
+                    ) + 26.0
+                })
+                .sum();
+            if total_entry_width <= width.max(1.0) {
+                24.0
+            } else {
+                42.0
+            }
+        } else {
+            0.0
+        };
+    let legend = options
+        .visible_legend()
+        .filter(|_| !series.is_empty())
+        .map(|_| {
+            div()
+                .id("graph-eq-legend")
+                .max_h(px(if layout.is_side() {
+                    height
+                } else {
+                    legend_height
+                }))
+                .overflow_y_scroll()
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .justify_center()
+                        .gap_x_2()
+                        .text_xs()
+                        .children(series.iter().map(|trace| {
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .child(div().w_3().h(px(2.)).bg(trace.color.to_rgba()))
+                                .child(layout.labels.format(&trace.name).to_owned())
+                        })),
+                )
+        });
     let axis_height = crate::render::generic::preview_frequency_axis_height(
         layout.plot_width,
         options.text_size.scale(),

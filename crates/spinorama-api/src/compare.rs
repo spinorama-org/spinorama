@@ -443,8 +443,8 @@ impl Default for RenderOptions {
     fn default() -> Self {
         Self {
             dark: false,
-            colorful: false,
-            markers: true,
+            colorful: true,
+            markers: false,
             palette: Palette::Default,
             contour_scale: contour::ColorScale::Default,
             colorbar: true,
@@ -515,10 +515,11 @@ impl RenderOptions {
                 .filter(|value| value.is_finite() && (-1.0..=1.0).contains(value))
                 .unwrap_or(0.0)
         };
+        let colorful = flag("colorful", true);
         Self {
             dark: flag("dark", false),
-            colorful: flag("colorful", false),
-            markers: flag("markers", !flag("colorful", false)),
+            colorful,
+            markers: flag("markers", !colorful),
             palette: Palette::parse(query.get("palette")),
             contour_scale: contour::ColorScale::parse(query.get("contour_scale")),
             colorbar: flag("colorbar", true),
@@ -556,18 +557,6 @@ impl RenderOptions {
             smooth_oct,
             spl_range_db,
         }
-    }
-
-    /// Licence-restricted pictures: black-and-white line graphs with
-    /// markers and a greyscale for contours/globes, whatever display
-    /// options the client asked for. Applied before the cache key is
-    /// computed so a colour render can never be served for them.
-    fn force_monochrome(&mut self) {
-        self.colorful = false;
-        self.markers = true;
-        self.palette = Palette::Default;
-        self.contour_scale = contour::ColorScale::Gray;
-        self.font_color = None;
     }
 
     /// Stable cache-key fragment; empty for the default options so
@@ -1408,26 +1397,15 @@ fn attributed_webp(image: &RgbImage, caption: &str, font: Option<&Font>) -> Resu
 
 /// Serves one public overlay or paired-image request.
 ///
-/// `spin_files` is the pristine speakers tree; bundles are read from
-/// `traces/` subdirectories and never exposed directly.
-#[cfg(test)]
+/// Callers gate licence-restricted measurements before calling: this
+/// renders whatever bundles the query names. `spin_files` is the
+/// pristine speakers tree; bundles are read from `traces/`
+/// subdirectories and never exposed directly.
 pub(crate) fn serve(
     spin_files: &Path,
     state: &CompareState,
     query: &HashMap<String, String>,
     layout: ComparisonLayout,
-) -> CompareResult<ComparePicture> {
-    serve_with_access(spin_files, state, query, layout, false)
-}
-
-/// [`serve`] with licence gating: `force_monochrome` renders the
-/// picture black-and-white regardless of the requested options.
-pub(crate) fn serve_with_access(
-    spin_files: &Path,
-    state: &CompareState,
-    query: &HashMap<String, String>,
-    layout: ComparisonLayout,
-    force_monochrome: bool,
 ) -> CompareResult<ComparePicture> {
     let measurement = query.get("measurement").map_or("", String::as_str);
     let paired_contour = layout == ComparisonLayout::Paired
@@ -1482,10 +1460,7 @@ pub(crate) fn serve_with_access(
         .map(|p| std::fs::read(p).unwrap_or_default())
         .collect();
 
-    let mut opts = RenderOptions::parse(query, false);
-    if force_monochrome {
-        opts.force_monochrome();
-    }
+    let opts = RenderOptions::parse(query, false);
     let mut digest = Sha256::new();
     digest.update(
         format!(
@@ -1910,22 +1885,11 @@ pub(crate) fn export_graph_variants(
 
 /// Single-speaker dynamic graph (`/graph-render/graph.webp`): renders
 /// one measurement bundle with display options, cached like compare.
-#[cfg(test)]
+/// Callers gate licence-restricted measurements before calling.
 pub(crate) fn serve_graph(
     spin_files: &Path,
     state: &CompareState,
     query: &HashMap<String, String>,
-) -> CompareResult<ComparePicture> {
-    serve_graph_with_access(spin_files, state, query, false)
-}
-
-/// [`serve_graph`] with licence gating: `force_monochrome` renders
-/// the picture black-and-white regardless of the requested options.
-pub(crate) fn serve_graph_with_access(
-    spin_files: &Path,
-    state: &CompareState,
-    query: &HashMap<String, String>,
-    force_monochrome: bool,
 ) -> CompareResult<ComparePicture> {
     let measurement = query.get("measurement").map_or("", String::as_str);
     let is_headphone = match query.get("kind").map(String::as_str) {
@@ -2025,10 +1989,7 @@ pub(crate) fn serve_graph_with_access(
     } else {
         None
     };
-    let mut opts = RenderOptions::parse(query, true);
-    if force_monochrome {
-        opts.force_monochrome();
-    }
+    let opts = RenderOptions::parse(query, true);
     let mut digest = Sha256::new();
     digest.update(
         format!(

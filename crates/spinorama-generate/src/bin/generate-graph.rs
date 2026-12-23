@@ -71,7 +71,7 @@ struct Args {
     /// Batch worker threads (0 = one per CPU core).
     jobs: usize,
     /// Set per measurement in batch mode from catalogue metadata;
-    /// restricted measurements export monochrome public WebP.
+    /// restricted measurements get no public WebP.
     public_api: bool,
 }
 
@@ -243,7 +243,9 @@ fn write_styled(
 }
 
 fn maybe_webp(args: &Args, png_dir: &Path, webp_dir_override: Option<&Path>) -> Result<()> {
-    if !args.render_webp {
+    // Licence-restricted measurements get no public pictures at all;
+    // only the private payloads above are written.
+    if !args.render_webp || !args.public_api {
         return Ok(());
     }
     let webp_dir = webp_dir_override
@@ -252,13 +254,7 @@ fn maybe_webp(args: &Args, png_dir: &Path, webp_dir_override: Option<&Path>) -> 
         .unwrap_or_else(|| args.data_dir.join("dist/speakers"));
     let watermark = webp::attribution_text(&source_label(&args.origin, &args.version));
 
-    let written = webp::convert_png_tree_with_access(
-        png_dir,
-        &webp_dir,
-        &watermark,
-        args.font.as_deref(),
-        !args.public_api,
-    )?;
+    let written = webp::convert_png_tree(png_dir, &webp_dir, &watermark, args.font.as_deref())?;
     println!("wrote {written} lossless WebP under {}", webp_dir.display());
     Ok(())
 }

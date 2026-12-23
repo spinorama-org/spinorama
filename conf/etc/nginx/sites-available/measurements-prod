@@ -1,0 +1,52 @@
+##
+# Measurements subdomain (prod): serves the sunset & app-download landing page at /
+# and the GPUI WebGPU/WASM + static measurement catalog routes.
+##
+server {
+    include /etc/nginx/snippets/deny-repository-metadata.conf;
+    listen [::]:443 ssl http2;
+    listen 443 ssl http2;
+    server_name measurements.spinorama.org;
+    access_log /var/log/nginx/measurements-prod.access.log spinorama_bot;
+    error_log /var/log/nginx/measurements-prod.error.log warn;
+
+    ssl_certificate /etc/letsencrypt/live/measurements.spinorama.org/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/measurements.spinorama.org/privkey.pem;
+    include /etc/letsencrypt/options-ssl-nginx.conf;
+    ssl_dhparam /etc/letsencrypt/ssl-dhparams.pem;
+    include /etc/nginx/conf.d/headers-strict.conf;
+
+    root /var/www/html/spinorama-prod;
+    autoindex off;
+    index measurements_home.html index.html;
+    expires modified +1d;
+    add_header Cache-Control "public, no-transform";
+
+    # Keep /index.html?static=1 (or /index.html) serving the static speaker catalog,
+    # while bare / serves measurements_home.html.
+    location = / {
+        try_files /measurements_home.html =404;
+    }
+
+    # GPUI WebGPU/WASM web app: enable COOP/COEP for SharedArrayBuffer workers
+    # and serve pre-compressed .gz artifacts when present.
+    location ^~ /app/ {
+        include /etc/nginx/conf.d/headers-strict.conf;
+        add_header Cross-Origin-Opener-Policy "same-origin" always;
+        add_header Cross-Origin-Embedder-Policy "require-corp" always;
+        add_header Cross-Origin-Resource-Policy "same-origin" always;
+        add_header Cache-Control "public, max-age=3600" always;
+        gzip_static on;
+        try_files $uri $uri/ =404;
+    }
+
+    include /etc/nginx/snippets/bot-protection-server.conf;
+}
+
+server {
+    include /etc/nginx/snippets/deny-repository-metadata.conf;
+    listen 80;
+    listen [::]:80;
+    server_name measurements.spinorama.org;
+    return 301 https://measurements.spinorama.org$request_uri;
+}

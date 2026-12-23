@@ -25,7 +25,7 @@ use spinorama_generate::filters::apo::parse_apo;
 use spinorama_generate::filters::biquad::{apply_peq, peq_response_db};
 use spinorama_generate::generate_meta::{
     compute_near, derived_quality, dump_metadata, interpolate, is_partial, near_freq_grid,
-    scaled_pref_rating, sensitivity_at_1m, speaker_eqs,
+    public_catalog, scaled_pref_rating, sensitivity_at_1m, speaker_eqs,
 };
 use spinorama_generate::loaders::{LoadedMeasurement, load_measurement};
 use spinorama_generate::measurements::{HvSpl, symmetrise_hv};
@@ -43,6 +43,9 @@ struct Args {
     measurements_root: PathBuf,
     datas_dir: PathBuf,
     output_dir: PathBuf,
+    /// Full (unfiltered) catalogue for the authenticated API; the
+    /// public `output_dir` excludes `public_api = false` measurements.
+    private_output_dir: Option<PathBuf>,
     public_plot_dir: Option<PathBuf>,
     speaker: Option<String>,
     parse_max: Option<usize>,
@@ -57,6 +60,7 @@ fn parse_args() -> Result<Args> {
         measurements_root: PathBuf::from("datas/measurements"),
         datas_dir: PathBuf::from("./datas"),
         output_dir: PathBuf::from("dist/json"),
+        private_output_dir: None,
         public_plot_dir: None,
         speaker: None,
         parse_max: None,
@@ -74,6 +78,9 @@ fn parse_args() -> Result<Args> {
             "--measurements-root" => args.measurements_root = PathBuf::from(value(&mut it)?),
             "--datas-dir" => args.datas_dir = PathBuf::from(value(&mut it)?),
             "--output-dir" => args.output_dir = PathBuf::from(value(&mut it)?),
+            "--private-output-dir" => {
+                args.private_output_dir = Some(PathBuf::from(value(&mut it)?));
+            }
             "--public-plot-dir" => args.public_plot_dir = Some(PathBuf::from(value(&mut it)?)),
             "--speaker" => args.speaker = Some(value(&mut it)?),
             "--parse-max" => {
@@ -91,7 +98,8 @@ fn parse_args() -> Result<Args> {
             "--help" | "-h" => {
                 println!(
                     "usage: generate-meta [--metadata-dir DIR] [--measurements-root DIR] \
-                     [--datas-dir DIR] [--output-dir DIR] [--public-plot-dir DIR] [--speaker NAME] \
+                     [--datas-dir DIR] [--output-dir DIR] [--private-output-dir DIR] \
+                     [--public-plot-dir DIR] [--speaker NAME] \
                      [--parse-max N] [--jobs N] [--skip-eq] [--skip-near]"
                 );
                 std::process::exit(0);
@@ -675,10 +683,21 @@ fn run(args: &Args) -> Result<()> {
     if let Some(root) = &args.public_plot_dir {
         include_plot_images(root, &mut meta)?;
     }
-    dump_metadata(&args.output_dir, &meta)?;
+    // The published catalogue must never name a restricted
+    // measurement; the full one feeds only the authenticated API.
+    if let Some(private_dir) = &args.private_output_dir {
+        dump_metadata(private_dir, &meta)?;
+        println!(
+            "generate-meta: wrote {} speakers (full) to {}",
+            meta.len(),
+            private_dir.display()
+        );
+    }
+    let public = public_catalog(&meta);
+    dump_metadata(&args.output_dir, &public)?;
     println!(
         "generate-meta: wrote {} speakers to {} in {:?}",
-        meta.len(),
+        public.len(),
         args.output_dir.display(),
         started.elapsed()
     );

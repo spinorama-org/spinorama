@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Set `public_api` on measurements in `datas/measurements/*/meta.toml`.
 
-`public_api = false` marks a measurement as licence-restricted: the
-public API withholds its traces, web pictures render black-and-white,
-and only the authenticated native-app API serves it in colour. The
-flag defaults to `true` when absent.
+`public_api = false` marks a measurement as licence-restricted: it is
+invisible without a token -- dropped from the published catalogue,
+the website (speaker pages, main page, rankings) and the anonymous
+API, with no public pictures -- and only the authenticated
+native-app API serves it. The flag defaults to `true` when absent.
 
 Specify an origin and a value to change its measurements:
 

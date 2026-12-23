@@ -21,6 +21,7 @@ use gpui_ui_kit::theme::{Theme, ThemeExt};
 
 use super::plot_text::{
     compact_axis_width, paint_chart_text_at, render_axis, render_compact_axis, render_glyph_text,
+    render_inset_bottom_axis,
 };
 use crate::types::trace::{GROUP_DELAY_TITLE, axis_domain};
 use crate::types::{
@@ -122,6 +123,18 @@ fn grid_config(plot: &PlotData, log_x: bool, x_domain: (f64, f64)) -> GridConfig
     config
 }
 
+/// Minimum rendered chart width before switching to the compact small-graph layout
+/// (mirrors `graphSmall = 550` from archived `plot.js` and `LegendLayout`).
+pub(crate) const SMALL_GRAPH_WIDTH: f32 = 550.0;
+/// Minimum rendered chart height required before painting inline callout boxes.
+pub(crate) const SMALL_GRAPH_HEIGHT: f32 = 240.0;
+/// Left and right breathing margin on narrow/mobile borderless speaker graphs (MD3 8 px grid).
+pub(crate) const SMALL_GRAPH_SIDE_MARGIN: f32 = 8.0;
+
+pub(crate) fn is_small_graph(chart_width: f32) -> bool {
+    chart_width < SMALL_GRAPH_WIDTH
+}
+
 /// Renders a generic frequency chart from a parsed Plotly payload.
 pub fn render_generic_freq_chart(
     plot: &PlotData,
@@ -140,6 +153,30 @@ pub fn render_generic_freq_chart(
         ui_theme,
         options,
         None,
+    )
+}
+
+/// Renders the Settings example preview chart, preserving its single sample
+/// annotation even inside the compact preview box so users can preview the toggle.
+pub(crate) fn render_settings_example_freq_chart(
+    plot: &PlotData,
+    def: &GraphDef,
+    hidden: &HashSet<String>,
+    chart_width: f32,
+    chart_height: f32,
+    ui_theme: &Theme,
+    options: &GraphDisplayOptions,
+) -> Div {
+    frequency_chart_impl(
+        plot,
+        def,
+        hidden,
+        (chart_width, chart_height),
+        ui_theme,
+        options,
+        (None, None),
+        false,
+        true,
     )
 }
 
@@ -341,11 +378,39 @@ pub(crate) fn frequency_chart_full(
     plot: &PlotData,
     def: &GraphDef,
     hidden: &HashSet<String>,
+    dimensions: (f32, f32),
+    ui_theme: &Theme,
+    options: &GraphDisplayOptions,
+    cursor_and_overlay: (Option<FrequencyCursor>, Option<gpui::AnyElement>),
+    compact_band_key: bool,
+) -> Div {
+    frequency_chart_impl(
+        plot,
+        def,
+        hidden,
+        dimensions,
+        ui_theme,
+        options,
+        cursor_and_overlay,
+        compact_band_key,
+        false,
+    )
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "internal unified 2D frequency chart implementation"
+)]
+fn frequency_chart_impl(
+    plot: &PlotData,
+    def: &GraphDef,
+    hidden: &HashSet<String>,
     (chart_width, chart_height): (f32, f32),
     ui_theme: &Theme,
     options: &GraphDisplayOptions,
     (cursor, overlay): (Option<FrequencyCursor>, Option<gpui::AnyElement>),
     compact_band_key: bool,
+    allow_small_annotations: bool,
 ) -> Div {
     let theme = ChartTheme::from_theme(ui_theme);
     let scale = (chart_width / 800.0).clamp(0.7, 1.2);
@@ -395,9 +460,16 @@ pub(crate) fn frequency_chart_full(
             .with_tick_size(tick_size)
             .with_title_padding(super::AXIS_TITLE_PADDING)
     };
+    let compact_small = is_small_graph(chart_width);
     let compact_spl = compact_axes && chart_width < 420.0 && y_title == "SPL (dB)";
-    let left_axis = vertical_axis(AxisConfig::left(), y_domain, y_step)
-        .with_title(if compact_spl { "" } else { y_title });
+    let left_axis = vertical_axis(AxisConfig::left(), y_domain, y_step).with_title(
+        if compact_spl || compact_small {
+            ""
+        } else {
+            y_title
+        },
+    );
+    let mut right_axis_top_tick: Option<f64> = None;
     let right_axis = has_secondary.then(|| {
         let title = match secondary_title {
             title @ ("DI (dB)" | "Phase (deg)") => title,
@@ -420,26 +492,29 @@ pub(crate) fn frequency_chart_full(
             let mut filtered = explicit_ticks.clone();
             if compact_axes {
                 let label_spacing = f64::from(label_size) * 1.35;
-                let min_interval = (y2_domain.1 - y2_domain.0) * label_spacing
-                    / f64::from(chart_height.max(1.0));
+                let min_interval =
+                    (y2_domain.1 - y2_domain.0) * label_spacing / f64::from(chart_height.max(1.0));
                 let eff_step = step * (min_interval / step).ceil().max(1.0);
                 if eff_step > step {
                     filtered.retain(|v| (*v % eff_step).abs() < f64::EPSILON);
                 }
             }
+            right_axis_top_tick = filtered.last().copied();
             axis = axis.with_tick_values(filtered);
         } else if title == "DI (dB)" && y2_domain.1 > 20.0 {
             // Scientific CEA2034 convention: label DI ticks up to 20 dB so the
             // upper SPL curve region stays uncluttered.
             let label_spacing = f64::from(label_size) * 1.35;
             let eff_step = if compact_axes {
-                let min_interval = (y2_domain.1 - y2_domain.0) * label_spacing
-                    / f64::from(chart_height.max(1.0));
+                let min_interval =
+                    (y2_domain.1 - y2_domain.0) * label_spacing / f64::from(chart_height.max(1.0));
                 step * (min_interval / step).ceil().max(1.0)
             } else {
                 step
             };
-            axis = axis.with_tick_values(ticks((y2_domain.0, 20.0), eff_step));
+            let di_ticks = ticks((y2_domain.0, 20.0), eff_step);
+            right_axis_top_tick = di_ticks.last().copied();
+            axis = axis.with_tick_values(di_ticks);
         }
         if phase_axis {
             axis.with_formatter(level_formatter(step))
@@ -448,12 +523,18 @@ pub(crate) fn frequency_chart_full(
         }
     });
     // Curves, annotations, grid, and the cursor share the width between the axes.
-    let left_axis_width = if compact_axes {
+    // On narrow charts (< 550 px, whether a phone viewport or a multi-column card),
+    // hide both side axes and place the SPL/DI ranges in a 3-item bottom footer row.
+    let left_axis_width = if compact_small {
+        0.0
+    } else if compact_axes {
         compact_axis_width(&left_axis)
     } else {
         left_axis.total_size()
     };
-    let right_axis_width = if compact_axes || phase_axis {
+    let right_axis_width = if compact_small {
+        0.0
+    } else if compact_axes || phase_axis {
         right_axis
             .as_ref()
             .map_or(super::SINGLE_AXIS_PADDING, compact_axis_width)
@@ -526,7 +607,8 @@ pub(crate) fn frequency_chart_full(
             TraceFill::ToSelf => {}
             TraceFill::ToZeroY => {
                 if let (Some(&(fx, _)), Some(&(lx, _))) = (poly.first(), poly.last()) {
-                    let zero = y_to_px_for(0.0_f64.clamp(fill_domain.0, fill_domain.1), fill_domain);
+                    let zero =
+                        y_to_px_for(0.0_f64.clamp(fill_domain.0, fill_domain.1), fill_domain);
                     poly.push((lx, zero));
                     poly.push((fx, zero));
                 }
@@ -768,12 +850,18 @@ pub(crate) fn frequency_chart_full(
                 true
             })
     };
-    // Preserve publisher positions for standalone graphs.
-    let annotation_layer =
-        div()
-            .absolute()
-            .inset_0()
-            .children(plot.layout.annotations.iter().filter_map(|a| {
+    // Omit callout boxes on small charts (whether interactive or multi-column)
+    // so curves stay unobstructed.
+    let show_annotations = allow_small_annotations
+        || (!compact_small
+            && plot_width >= SMALL_GRAPH_WIDTH
+            && chart_height >= SMALL_GRAPH_HEIGHT);
+    let annotation_layer = div().absolute().inset_0().children(
+        plot.layout
+            .annotations
+            .iter()
+            .filter(|_| show_annotations)
+            .filter_map(|a| {
                 let range = if a.secondary_axis {
                     y2_domain
                 } else {
@@ -899,7 +987,8 @@ pub(crate) fn frequency_chart_full(
                             .child(label_text),
                     ),
                 )
-            }));
+            }),
+    );
     let chart_area = chart_area
         .child(annotation_layer)
         .children(overlay)
@@ -946,10 +1035,9 @@ pub(crate) fn frequency_chart_full(
         });
     }
 
-    let mut top = div()
-        .flex()
-        .items_start()
-        .child(if compact_axes {
+    let mut top = div().flex().items_start();
+    if !compact_small {
+        top = top.child(if compact_axes {
             render_compact_axis(
                 &y_scale_axis,
                 &left_axis,
@@ -959,9 +1047,10 @@ pub(crate) fn frequency_chart_full(
             )
         } else {
             render_axis(&y_scale_axis, &left_axis, chart_height, &theme)
-        })
-        .child(chart_area);
-    if let Some(axis) = right_axis {
+        });
+    }
+    top = top.child(chart_area);
+    if !compact_small && let Some(axis) = right_axis {
         let y2_scale = LinearScale::new()
             .domain(y2_domain.0, y2_domain.1)
             .range(f64::from(chart_height), 0.0);
@@ -972,7 +1061,9 @@ pub(crate) fn frequency_chart_full(
         });
     }
 
-    let mut x_title = if compact_spl {
+    let mut x_title = if compact_small {
+        String::new()
+    } else if compact_spl {
         format!("Hz · {:.0} to {:.0} dB", y_domain.0, y_domain.1)
     } else if log_x
         || plot.layout.x_axis.title.contains("Hz")
@@ -982,7 +1073,7 @@ pub(crate) fn frequency_chart_full(
     } else {
         plot.layout.x_axis.title.clone()
     };
-    if compact_band_key && has_bands && !compact_spl {
+    if compact_band_key && has_bands && !compact_spl && !compact_small {
         x_title = "Frequency (Hz) · Shading outside the valid range".to_owned();
     }
     let compact_frequency_labels = interactive && x_domain.1 - x_domain.0 < 1000.0;
@@ -991,7 +1082,54 @@ pub(crate) fn frequency_chart_full(
     } else {
         fmt
     };
-    let bottom_axis = frequency_bottom_axis(label_size, title_size, tick_size).with_title(x_title);
+    let bottom_axis = frequency_bottom_axis(label_size, title_size, tick_size);
+    let bottom_axis = if x_title.is_empty() {
+        bottom_axis
+    } else {
+        bottom_axis.with_title(x_title)
+    };
+    let compact_footer = compact_small.then(|| {
+        let secondary = has_secondary.then_some((secondary_title, y2_domain, right_axis_top_tick));
+        let (left_label, center_label, right_label) = compact_x_axis_labels(
+            y_title,
+            y_domain,
+            &plot.layout.x_axis.title,
+            log_x,
+            plot_width,
+            secondary,
+        );
+        let footer_height = (frequency_bottom_axis(label_size, title_size, tick_size)
+            .with_title("Frequency (Hz)")
+            .total_size()
+            - bottom_axis.total_size())
+        .max(title_size.max(9.0) + 2.0);
+        div()
+            .flex()
+            .h(px(footer_height))
+            .items_center()
+            .child(div().flex_none().w(px(left_axis_width)))
+            .child(
+                div()
+                    .w(px(plot_width))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .text_size(px(title_size.max(9.0)))
+                    .line_height(px(title_size.max(9.0) + 2.0))
+                    .text_color(ui_theme.text_secondary)
+                    .child(div().flex_1().min_w_0().truncate().child(left_label))
+                    .child(div().flex_none().px_1().child(center_label))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .justify_end()
+                            .truncate()
+                            .children(right_label),
+                    ),
+            )
+    });
     div()
         .flex()
         .flex_col()
@@ -1004,52 +1142,86 @@ pub(crate) fn frequency_chart_full(
                     let xs = LogScale::new()
                         .domain(x_domain.0, x_domain.1)
                         .range(0.0, f64::from(plot_width));
-                    render_axis(
-                        &xs,
-                        &bottom_axis
-                            .with_tick_values(bottom_ticks)
-                            .with_minor_tick_values(
-                                (0..=3)
-                                    .flat_map(|decade| {
-                                        let base = 10f64.powi(decade + 1);
-                                        (2..=9).map(move |m| f64::from(m) * base)
-                                    })
-                                    .filter(|f| *f >= x_domain.0 && *f <= x_domain.1)
-                                    .collect::<Vec<f64>>(),
-                            )
-                            .with_formatter(if compact_frequency_labels {
-                                x_formatter
-                            } else {
-                                |f| {
-                                    if f >= 1000.0 {
-                                        format!("{:.0}k", f / 1000.0)
-                                    } else {
-                                        format!("{f:.0}")
-                                    }
+                    let axis_cfg = bottom_axis
+                        .with_tick_values(bottom_ticks)
+                        .with_minor_tick_values(
+                            (0..=3)
+                                .flat_map(|decade| {
+                                    let base = 10f64.powi(decade + 1);
+                                    (2..=9).map(move |m| f64::from(m) * base)
+                                })
+                                .filter(|f| *f >= x_domain.0 && *f <= x_domain.1)
+                                .collect::<Vec<f64>>(),
+                        )
+                        .with_formatter(if compact_frequency_labels {
+                            x_formatter
+                        } else {
+                            |f| {
+                                if f >= 1000.0 {
+                                    format!("{:.0}k", f / 1000.0)
+                                } else {
+                                    format!("{f:.0}")
                                 }
-                            }),
-                        plot_width,
-                        &theme,
-                    )
+                            }
+                        });
+                    if compact_small {
+                        render_inset_bottom_axis(&xs, &axis_cfg, plot_width, &theme)
+                    } else {
+                        render_axis(&xs, &axis_cfg, plot_width, &theme)
+                    }
                     .into_any_element()
                 } else {
                     let xs = LinearScale::new()
                         .domain(x_domain.0, x_domain.1)
                         .range(0.0, f64::from(plot_width));
-                    render_axis(
-                        &xs,
-                        &bottom_axis
-                            .with_tick_values(bottom_ticks)
-                            .with_formatter(x_formatter),
-                        plot_width,
-                        &theme,
-                    )
+                    let axis_cfg = bottom_axis
+                        .with_tick_values(bottom_ticks)
+                        .with_formatter(x_formatter);
+                    if compact_small {
+                        render_inset_bottom_axis(&xs, &axis_cfg, plot_width, &theme)
+                    } else {
+                        render_axis(&xs, &axis_cfg, plot_width, &theme)
+                    }
                     .into_any_element()
                 }),
         )
+        .children(compact_footer)
         .when(has_bands && !compact_band_key, |el| {
             el.child(super::frequency_band_key(ui_theme, text_scale))
         })
+}
+
+fn compact_x_axis_labels(
+    y_title: &str,
+    y_domain: (f64, f64),
+    x_title: &str,
+    log_x: bool,
+    plot_width: f32,
+    secondary: Option<(&str, (f64, f64), Option<f64>)>,
+) -> (String, String, Option<String>) {
+    let left = if y_title == "SPL (dB)" {
+        format!("SPL {:.0},{:.0}dB", y_domain.0, y_domain.1)
+    } else {
+        format!("{y_title} {:.0},{:.0}", y_domain.0, y_domain.1)
+    };
+    let center = if log_x || x_title.contains("Hz") || x_title.is_empty() {
+        if plot_width < 220.0 {
+            "Hz".to_owned()
+        } else {
+            "Frequency (Hz)".to_owned()
+        }
+    } else {
+        x_title.to_owned()
+    };
+    let right = secondary.map(|(title, domain, top_tick)| match title {
+        "DI (dB)" => {
+            let high = top_tick.unwrap_or_else(|| domain.1.min(15.0));
+            format!("DI {:.0},{:.0}dB", domain.0, high)
+        }
+        "Phase (deg)" => format!("Phase {:.0},{:.0}°", domain.0, domain.1),
+        other => format!("{other} {:.0},{:.0}", domain.0, domain.1),
+    });
+    (left, center, right)
 }
 
 fn add_lines<XS: Scale<f64, f64>, YS: Scale<f64, f64>>(
@@ -1815,5 +1987,49 @@ mod tests {
     fn clip_drops_polygon_fully_outside() {
         let poly = vec![(200.0, 10.0), (300.0, 10.0), (300.0, 90.0)];
         assert!(clip_poly_to_rect(&poly, 100.0, 100.0).len() < 3);
+    }
+
+    #[test]
+    fn small_chart_footer_formats_three_aligned_items() {
+        assert!(is_small_graph(305.0));
+        assert!(is_small_graph(549.0));
+        assert!(!is_small_graph(550.0));
+        assert_eq!(
+            compact_x_axis_labels(
+                "SPL (dB)",
+                (-45.0, 5.0),
+                "Frequency (Hz)",
+                true,
+                320.0,
+                Some(("DI (dB)", (-5.0, 45.0), Some(15.0))),
+            ),
+            (
+                "SPL -45,5dB".to_owned(),
+                "Frequency (Hz)".to_owned(),
+                Some("DI -5,15dB".to_owned()),
+            )
+        );
+        assert_eq!(
+            compact_x_axis_labels(
+                "SPL (dB)",
+                (-45.0, 5.0),
+                "Frequency (Hz)",
+                true,
+                320.0,
+                None
+            ),
+            ("SPL -45,5dB".to_owned(), "Frequency (Hz)".to_owned(), None)
+        );
+        assert_eq!(
+            compact_x_axis_labels(
+                "SPL (dB)",
+                (-45.0, 5.0),
+                "Frequency (Hz)",
+                true,
+                180.0,
+                None
+            ),
+            ("SPL -45,5dB".to_owned(), "Hz".to_owned(), None)
+        );
     }
 }

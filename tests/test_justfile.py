@@ -185,6 +185,9 @@ class DependencyChainTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         meta_cmd = next(cmd for cmd in commands if cmd[0] == "generate-meta")
         self.assertEqual(meta_cmd[meta_cmd.index("--public-plot-dir") + 1], "dist/speakers")
+        self.assertEqual(
+            meta_cmd[meta_cmd.index("--private-output-dir") + 1], "dist-private/json"
+        )
 
     def test_all_build_variants_depend_on_website_prerequisites(self):
         for recipe in ("build", "build-dev", "build-dev-full", "build-dev-site"):

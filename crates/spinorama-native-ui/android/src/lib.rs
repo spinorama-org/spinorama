@@ -352,7 +352,7 @@ mod imp {
         log::info!("android_main: entered");
         gpui_android::run_android_app_with_assets(app, ChartFonts, move |cx: &mut App| {
             log::info!("Application::run callback: opening Spinorama");
-            cx.set_global(ThemeState::with_variant(ThemeVariant::Dark));
+            cx.set_global(ThemeState::with_variant(ThemeVariant::Light));
             cx.set_global(I18nState::new());
             spinorama_native_ui::set_website_browser(cx, open_website);
             spinorama_native_ui::set_link_sharer(cx, share_link);

@@ -21,16 +21,17 @@ def staging_files(data_dir: str, run_dir: str):
     data, run = Path(data_dir), Path(run_dir)
     add(Path("scripts/spinorama-api-start.sh"), run / "spinorama-api-start.sh")
     add(Path("datas/origins.toml"), run / "datas/origins.toml")
-    for name in (
-        "metadata.json",
-        "headphone_metadata.json",
-        "eqdata.json",
-        "headphone_eqdata.json",
-    ):
+    # Speaker catalogues come from dist-private/json: the published
+    # dist/json copies omit licence-restricted measurements.
+    for name in ("metadata.json", "eqdata.json"):
+        add(Path("dist-private/json") / name, data / "assets" / name)
+    for name in ("headphone_metadata.json", "headphone_eqdata.json"):
         add(Path("dist/json") / name, data / "assets" / name)
-    for pattern in ("metadata*.json*", "headphone*.json*", "eqdata.json*"):
-        for source in Path("dist/json").glob(pattern):
+    for pattern in ("metadata*.json*", "eqdata.json*"):
+        for source in Path("dist-private/json").glob(pattern):
             add(source, data / "assets" / source.name)
+    for source in Path("dist/json").glob("headphone*.json*"):
+        add(source, data / "assets" / source.name)
     for source_dir, dest_dir, optional in (
         (Path("datas/headphones"), data / "assets/headphones", False),
         (Path("dist-private/speakers"), data / "speakers", False),

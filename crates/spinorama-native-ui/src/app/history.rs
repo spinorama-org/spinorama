@@ -363,11 +363,26 @@ mod tests {
                 platform: true,
                 ..Modifiers::default()
             };
-            assert_eq!(history_shortcut(&ks("[", cmd), false), Some(HistoryShortcut::Back));
-            assert_eq!(history_shortcut(&ks("]", cmd), false), Some(HistoryShortcut::Forward));
-            assert_eq!(history_shortcut(&ks("[", cmd), true), Some(HistoryShortcut::Back));
-            assert_eq!(history_shortcut(&ks("left", cmd), false), Some(HistoryShortcut::Back));
-            assert_eq!(history_shortcut(&ks("right", cmd), false), Some(HistoryShortcut::Forward));
+            assert_eq!(
+                history_shortcut(&ks("[", cmd), false),
+                Some(HistoryShortcut::Back)
+            );
+            assert_eq!(
+                history_shortcut(&ks("]", cmd), false),
+                Some(HistoryShortcut::Forward)
+            );
+            assert_eq!(
+                history_shortcut(&ks("[", cmd), true),
+                Some(HistoryShortcut::Back)
+            );
+            assert_eq!(
+                history_shortcut(&ks("left", cmd), false),
+                Some(HistoryShortcut::Back)
+            );
+            assert_eq!(
+                history_shortcut(&ks("right", cmd), false),
+                Some(HistoryShortcut::Forward)
+            );
             assert_eq!(history_shortcut(&ks("left", cmd), true), None);
             assert_eq!(history_shortcut(&ks("right", cmd), true), None);
         } else {
@@ -375,8 +390,14 @@ mod tests {
                 alt: true,
                 ..Modifiers::default()
             };
-            assert_eq!(history_shortcut(&ks("left", alt), false), Some(HistoryShortcut::Back));
-            assert_eq!(history_shortcut(&ks("right", alt), false), Some(HistoryShortcut::Forward));
+            assert_eq!(
+                history_shortcut(&ks("left", alt), false),
+                Some(HistoryShortcut::Back)
+            );
+            assert_eq!(
+                history_shortcut(&ks("right", alt), false),
+                Some(HistoryShortcut::Forward)
+            );
             assert_eq!(history_shortcut(&ks("left", alt), true), None);
         }
     }

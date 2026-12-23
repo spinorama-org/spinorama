@@ -203,13 +203,19 @@ fn is_fresh(output: &Path, input: &Path, force: bool) -> bool {
 struct PendingImage {
     private_dir: PathBuf,
     public_dir: PathBuf,
-    public_api: bool,
     source: String,
     /// Whether an image needs to be built from the current payload.
     needs_image: bool,
 }
 
-fn graph_current(public: &Path, private: &Path, name: &str, inputs: &[&Path], args: &Args) -> bool {
+fn graph_current(
+    public: &Path,
+    private: &Path,
+    name: &str,
+    inputs: &[&Path],
+    args: &Args,
+    public_api: bool,
+) -> bool {
     let figure = private.join(format!("{name}.json"));
     let traces = private.join("traces").join(format!("{name}.json"));
     let image = public.join(format!("{name}.webp"));
@@ -218,6 +224,7 @@ fn graph_current(public: &Path, private: &Path, name: &str, inputs: &[&Path], ar
         .all(|input| is_fresh(&figure, input, args.force) && is_fresh(&traces, input, args.force))
         && spinorama_generate::render::trace_bundle::is_current(&traces)
         && (!args.emit_public_images
+            || !public_api
             || (is_fresh(&image, &figure, args.force) && webp::is_lossless(&image)))
 }
 
@@ -229,14 +236,17 @@ fn write_graph(
     source: &str,
     pending: &mut Vec<PendingImage>,
 ) -> Result<()> {
+    let (payload, changed) = write_figure(private_dir, figure)?;
+    // Licence-restricted measurements get no public pictures at all.
+    if !public_api {
+        return Ok(());
+    }
     std::fs::create_dir_all(public_dir)
         .with_context(|| format!("creating {}", public_dir.display()))?;
-    let (payload, changed) = write_figure(private_dir, figure)?;
     let image = public_dir.join(format!("{}.webp", figure.name));
     pending.push(PendingImage {
         private_dir: private_dir.to_path_buf(),
         public_dir: public_dir.to_path_buf(),
-        public_api,
         source: source.to_owned(),
         needs_image: changed || !is_fresh(&image, &payload, false) || !webp::is_lossless(&image),
     });
@@ -272,12 +282,11 @@ fn emit_public_images(args: &Args, pending: &[PendingImage]) -> usize {
                 .and_then(|()| {
                     let watermark = webp::attribution_text(&item.source);
 
-                    webp::convert_png_tree_with_access(
+                    webp::convert_png_tree(
                         &png_dir,
                         &item.public_dir,
                         &watermark,
                         args.font.as_deref(),
-                        !item.public_api,
                     )
                 });
             match result {
@@ -496,6 +505,7 @@ fn process_headphone(
                         name,
                         &[&fr_file, &target_file, file],
                         args,
+                        public_api,
                     )
                 })
         };
@@ -506,6 +516,7 @@ fn process_headphone(
             "Frequency Response",
             &[&fr_file],
             args,
+            public_api,
         ) && (target.is_none()
             || ["Frequency Response Compensated", "Target Deviation"]
                 .into_iter()
@@ -516,6 +527,7 @@ fn process_headphone(
                         name,
                         &[&fr_file, &target_file],
                         args,
+                        public_api,
                     )
                 }));
         let presets_current = !use_eq

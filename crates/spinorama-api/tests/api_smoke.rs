@@ -398,19 +398,43 @@ fn api_smoke() {
         headers.contains("Cache-Control: private, no-store"),
         "{headers}"
     );
-    // Restricted pictures: colour requests are forced to the exact
-    // monochrome render; public pictures still honour `colorful`.
-    let graph = "/graph-render/graph.webp?measurement=CEA2034&w=900&speaker=Test%20Speaker";
-    let (_, _, restricted_color) = request_raw(&format!(
-        "{graph}&origin=ErinsAudioCorner&version=eac&colorful=1"
-    ));
-    let (_, _, restricted_mono) = request_raw(&format!(
-        "{graph}&origin=ErinsAudioCorner&version=eac&colorful=0"
-    ));
-    assert_eq!(&restricted_color[..4], b"RIFF");
+    // The app catalogue carries restricted measurements; the public
+    // one asserted above does not.
+    let (status, _, body) = request_app("/v1/app/catalog/speakers", Some(APP_TOKEN));
+    assert_eq!(status, 200);
+    let app_catalog: serde_json::Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(
-        restricted_color, restricted_mono,
-        "restricted graph must be monochrome"
+        app_catalog["Test Speaker"]["measurements"]["eac"]["public_api"],
+        serde_json::json!(false)
+    );
+    assert_eq!(request_app("/v1/app/catalog/speakers", None).0, 401);
+
+    // Restricted pictures: anonymous requests (colour or not) get
+    // nothing; the bearer token unlocks the normal colour render.
+    let graph = "/graph-render/graph.webp?measurement=CEA2034&w=900&speaker=Test%20Speaker";
+    for colorful in ["1", "0"] {
+        let path = format!("{graph}&origin=ErinsAudioCorner&version=eac&colorful={colorful}");
+        let (status, headers, body) = request_raw(&path);
+        assert_eq!(status, 404, "restricted graph must not render: {headers}");
+        assert!(headers.contains("Cache-Control: no-store"), "{headers}");
+        assert_ne!(&body[..4], b"RIFF", "restricted graph must not render");
+    }
+    let restricted_path = format!("{graph}&origin=ErinsAudioCorner&version=eac&colorful=1");
+    assert_eq!(request_app(&restricted_path, Some("wrong-token")).0, 404);
+    let (status, headers, unlocked_color) = request_app(&restricted_path, Some(APP_TOKEN));
+    assert_eq!(status, 200);
+    assert!(
+        headers.contains("Cache-Control: private, no-store"),
+        "{headers}"
+    );
+    assert_eq!(&unlocked_color[..4], b"RIFF");
+    let (_, _, unlocked_mono) = request_app(
+        &format!("{graph}&origin=ErinsAudioCorner&version=eac&colorful=0"),
+        Some(APP_TOKEN),
+    );
+    assert_ne!(
+        unlocked_color, unlocked_mono,
+        "authorized restricted graph must honour colorful"
     );
     let (_, _, public_color) = request_raw(&format!("{graph}&origin=ASR&version=asr&colorful=1"));
     let (_, _, public_mono) = request_raw(&format!("{graph}&origin=ASR&version=asr&colorful=0"));
@@ -483,6 +507,19 @@ fn api_smoke() {
          &b_speaker=Old%20Speaker&b_origin=ASR&b_version=asr",
     );
     assert_eq!(status, 400, "non-whitelisted measurement rejected");
+
+    // A comparison touching a restricted measurement is token-only.
+    let restricted_compare = "/compare.webp?measurement=CEA2034&w=900\
+        &a_speaker=Test%20Speaker&a_origin=ASR&a_version=asr\
+        &b_speaker=Test%20Speaker&b_origin=ErinsAudioCorner&b_version=eac";
+    assert_eq!(request_raw(restricted_compare).0, 404);
+    let (status, headers, body) = request_app(restricted_compare, Some(APP_TOKEN));
+    assert_eq!(status, 200, "authorized compare: {headers}");
+    assert!(
+        headers.contains("Cache-Control: private, no-store"),
+        "{headers}"
+    );
+    assert_eq!(&body[..4], b"RIFF");
 
     // Reject oversized and ambiguous framing before allocating or routing a body.
     for headers in [

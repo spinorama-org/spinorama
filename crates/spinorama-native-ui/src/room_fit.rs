@@ -295,11 +295,6 @@ mod tests {
                 .iter()
                 .any(|(_, k, _)| *k == super::ModeKind::Oblique)
         );
-        assert!(
-            analysis
-                .detailed_modes
-                .windows(2)
-                .all(|w| w[0].0 <= w[1].0)
-        );
+        assert!(analysis.detailed_modes.windows(2).all(|w| w[0].0 <= w[1].0));
     }
 }

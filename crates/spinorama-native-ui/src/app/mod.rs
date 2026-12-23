@@ -74,7 +74,7 @@ mod collection;
 mod command_palette;
 mod compare;
 mod compare_values;
-mod contour_views;
+pub(crate) mod contour_views;
 mod coverage;
 mod data_export;
 mod directivity_controls;

@@ -730,6 +730,77 @@ impl MeasurementRef {
     }
 }
 
+/// Normalizes a measurement license string or URL into a compact header tag.
+/// Returns `None` when the license is absent or `"unknown"`.
+pub(crate) fn short_license_tag(raw: Option<&str>, origin: &str) -> Option<String> {
+    let raw = raw?.trim();
+    if raw.is_empty() || raw.eq_ignore_ascii_case("unknown") {
+        return None;
+    }
+    if let Some((_, rest)) = raw.split_once("creativecommons.org/licenses/") {
+        let parts: Vec<&str> = rest
+            .split('/')
+            .filter(|segment| !segment.is_empty())
+            .take(2)
+            .collect();
+        if !parts.is_empty() {
+            return Some(format!("CC-{}", parts.join("-").to_ascii_uppercase()));
+        }
+        return Some("CC".into());
+    }
+    if raw.starts_with("http://") || raw.starts_with("https://") {
+        if raw.ends_with("measurement-license.txt") && origin.eq_ignore_ascii_case("ASR") {
+            return Some("CC-BY-NC-SA-4.0".into());
+        }
+        return Some("license".into());
+    }
+    let normalized = raw.split_whitespace().collect::<Vec<_>>().join("-");
+    (!normalized.is_empty()).then_some(normalized)
+}
+
+/// Formats a compact two-line measurement title:
+/// - Line 1: `<graph_label> <speaker_name>`
+/// - Line 2: `<version> @<owner> [@<license>] [<date>]`
+pub(crate) fn format_measurement_title(
+    graph_label: &str,
+    measurement: &MeasurementRef,
+    catalog: Option<&Catalog>,
+) -> (String, String) {
+    let line1 = if measurement.speaker.is_empty() {
+        graph_label.to_owned()
+    } else {
+        format!("{graph_label} {}", measurement.speaker)
+    };
+    let mut parts = Vec::with_capacity(4);
+    if !measurement.version.is_empty() {
+        parts.push(measurement.version.clone());
+    }
+    let owner = if measurement.origin.eq_ignore_ascii_case("misc") {
+        measurement
+            .version
+            .strip_prefix("misc-")
+            .unwrap_or(&measurement.version)
+    } else {
+        measurement.image_origin()
+    };
+    if !owner.is_empty() {
+        parts.push(format!("@{owner}"));
+    }
+    if let Some(summary) = catalog
+        .and_then(|c| c.measurement_summary(&measurement.speaker, Some(&measurement.version)))
+    {
+        if let Some(license) = short_license_tag(summary.license(), &measurement.origin) {
+            parts.push(format!("@{license}"));
+        }
+        if let Some(date) = summary.review_date()
+            && date >= 19_000_101.0
+        {
+            parts.push(format!("{date:.0}"));
+        }
+    }
+    (line1, parts.join(" "))
+}
+
 impl Catalog {
     pub(crate) fn parse(bytes: &[u8]) -> Result<Self, String> {
         let catalog: Self = serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
@@ -1097,17 +1168,13 @@ mod tests {
                 ..options
             };
             assert!(comparison.load(&offline, options).await.is_err());
-            let Comparison::Pair(fresh) = comparison.load(&online, options).await.unwrap() else {
-                panic!("expected published contour pictures");
+            let Comparison::PairedData(fresh) = comparison.load(&online, options).await.unwrap()
+            else {
+                panic!("expected live contour data from API");
             };
-            assert!(
-                fresh
-                    .images()
-                    .iter()
-                    .all(|image| image.is_some_and(|image| !image.saved))
-            );
+            assert!(fresh.iter().all(|side| side.is_some()));
             let Comparison::Pair(images) = comparison.load(&offline, options).await.unwrap() else {
-                panic!("expected saved contour pictures");
+                panic!("expected locally cached contour pictures");
             };
             assert!(
                 images
@@ -1153,5 +1220,62 @@ mod tests {
                 .measurements("A & B / One")
                 .any(|m| m.version == "v2_eq" && m.origin == selected.origin)
         );
+    }
+
+    #[test]
+    fn measurement_title_lines_formats_owner_license_and_date() {
+        use super::{format_measurement_title, short_license_tag};
+
+        let catalog = Catalog::parse(
+            br#"{
+                "KEF R3": {
+                    "brand": "KEF",
+                    "default_measurement": "asr",
+                    "measurements": {
+                        "asr": {
+                            "origin": "ASR",
+                            "license": "https://www.spinorama.org/speakers/KEF%20R3/ASR/asr/measurement-license.txt",
+                            "review_published": "20241115"
+                        }
+                    }
+                },
+                "SunAudio Purified 5": {
+                    "brand": "SunAudio",
+                    "default_measurement": "vendor-v2-20261122",
+                    "measurements": {
+                        "vendor-v2-20261122": {
+                            "origin": "Vendors-SunAudio",
+                            "review_published": "20261122"
+                        }
+                    }
+                }
+            }"#,
+        )
+        .unwrap();
+        let kef = catalog.default_measurement("KEF R3").unwrap();
+        assert_eq!(
+            format_measurement_title("CEA2034 (Spinorama)", &kef, Some(&catalog)),
+            (
+                "CEA2034 (Spinorama) KEF R3".into(),
+                "asr @ASR @CC-BY-NC-SA-4.0 20241115".into(),
+            )
+        );
+        let sun = catalog.default_measurement("SunAudio Purified 5").unwrap();
+        assert_eq!(
+            format_measurement_title("CEA2034 (Spinorama)", &sun, Some(&catalog)),
+            (
+                "CEA2034 (Spinorama) SunAudio Purified 5".into(),
+                "vendor-v2-20261122 @SunAudio 20261122".into(),
+            )
+        );
+        assert_eq!(
+            short_license_tag(
+                Some("https://creativecommons.org/licenses/by-nc-sa/4.0/"),
+                "Other"
+            ),
+            Some("CC-BY-NC-SA-4.0".into())
+        );
+        assert_eq!(short_license_tag(Some("unknown"), "ASR"), None);
+        assert_eq!(short_license_tag(None, "ASR"), None);
     }
 }

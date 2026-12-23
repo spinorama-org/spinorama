@@ -101,7 +101,7 @@ pub(super) fn render(
                     .map(|trace| trace.name.as_str()),
                 cx,
             );
-            let chart = render_generic_freq_chart(
+            let chart = crate::render::generic::render_settings_example_freq_chart(
                 &plot,
                 definition,
                 &HashSet::new(),

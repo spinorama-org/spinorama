@@ -294,7 +294,12 @@ impl SpinoramaApp {
                             |ui, v| ui.height = v,
                         )),
                 )
-                .child(div().text_sm().text_color(theme.text_secondary).child("Furnishing"))
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(theme.text_secondary)
+                        .child("Furnishing"),
+                )
                 .child(self.section_switcher(
                     "room-fit-furnishing",
                     "Room furnishing",
@@ -418,17 +423,13 @@ impl SpinoramaApp {
                     self.format_room_length(distance_m)
                 ))
                 .child("Room modes (axial, tangential & oblique up to 250 Hz)")
-                .children(
-                    analysis
-                        .detailed_modes
-                        .iter()
-                        .take(24)
-                        .map(|(frequency, kind, indices)| {
-                            div()
-                                .text_sm()
-                                .child(format!("{frequency:.0} Hz · {} {indices}", kind.label()))
-                        }),
-                ),
+                .children(analysis.detailed_modes.iter().take(24).map(
+                    |(frequency, kind, indices)| {
+                        div()
+                            .text_sm()
+                            .child(format!("{frequency:.0} Hz · {} {indices}", kind.label()))
+                    },
+                )),
         )
     }
 }

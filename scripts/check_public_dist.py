@@ -157,6 +157,10 @@ def valid_measurement(measurement):
         return False
     if "public_api" in measurement and not isinstance(measurement["public_api"], bool):
         return False
+    # Licence-restricted measurements are invisible without a token:
+    # they must not be named in a public catalogue at all.
+    if measurement.get("public_api") is False:
+        return False
     if not scalar_tree(measurement):
         return False
     if "plot_images" in measurement:

@@ -129,7 +129,11 @@ def main():
         process = None
         try:
             if args.graph_api:
-                metadata = ROOT / "dist/json/metadata.json"
+                # Prefer the full catalogue so restricted measurements
+                # stay reachable while developing; dist/json omits them.
+                metadata = ROOT / "dist-private/json/metadata.json"
+                if not metadata.is_file():
+                    metadata = ROOT / "dist/json/metadata.json"
                 if not metadata.is_file():
                     parser.error("dist/json/metadata.json is missing; build the site first")
                 root = Path(temp)

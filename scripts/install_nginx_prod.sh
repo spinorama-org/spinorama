@@ -5,12 +5,15 @@ case ${1:-} in --apply|--check) ;; *) exit 2;; esac
 stage=$PWD
 candidate=$stage/candidate
 nginx_files=(nginx.conf conf.d/bot-protection.conf snippets/bot-protection-server.conf
-    snippets/deny-repository-metadata.conf sites-available/spinorama-api sites-available/spinorama-prod)
+    snippets/deny-repository-metadata.conf snippets/portal-redirects-prod.conf
+    sites-available/spinorama-api sites-available/spinorama-prod sites-available/measurements-prod)
+enabled_sites=(measurements-prod)
 launch=/home/spin/run/spin-api/spinorama-api-start.sh
 socket=/home/spin/run/api-proxy/api.sock
 getent group spinorama-proxy >/dev/null
 cp -a /etc/nginx "$candidate"
 for file in "${nginx_files[@]:1}"; do install -m 644 "conf/etc/nginx/$file" "$candidate/$file"; done
+for site in "${enabled_sites[@]}"; do ln -sfn "../sites-available/$site" "$candidate/sites-enabled/$site"; done
 # Preserve the VPS's certificates, module set and unrelated virtual hosts.
 python3 - "$candidate/nginx.conf" <<'PY'
 from pathlib import Path
@@ -37,12 +40,25 @@ for file in "${nginx_files[@]}"; do
         cp -p "/etc/nginx/$file" "$backup/$file"
     fi
 done
+for site in "${enabled_sites[@]}"; do
+    if [[ -L /etc/nginx/sites-enabled/$site || -f /etc/nginx/sites-enabled/$site ]]; then
+        mkdir -p "$backup/sites-enabled"
+        cp -a "/etc/nginx/sites-enabled/$site" "$backup/sites-enabled/$site"
+    fi
+done
 cp -p "$launch" "$backup/launcher"
 echo "Backup: $backup"
 rollback() {
     trap - ERR
     for file in "${nginx_files[@]}"; do
         if [[ -f $backup/$file ]]; then cp -p "$backup/$file" "/etc/nginx/$file"; else rm -f "/etc/nginx/$file"; fi
+    done
+    for site in "${enabled_sites[@]}"; do
+        if [[ -L $backup/sites-enabled/$site || -f $backup/sites-enabled/$site ]]; then
+            cp -a "$backup/sites-enabled/$site" "/etc/nginx/sites-enabled/$site"
+        else
+            rm -f "/etc/nginx/sites-enabled/$site"
+        fi
     done
     cp -p "$backup/launcher" "$launch"
     supervisorctl restart spinorama-api
@@ -53,6 +69,7 @@ trap rollback ERR
 install -d -m 2750 -o spin -g spinorama-proxy /home/spin/run/api-proxy
 install -d -m 0750 -o nobody -g spinorama-proxy /var/cache/nginx/spinorama-compare
 for file in "${nginx_files[@]}"; do install -m 644 "$candidate/$file" "/etc/nginx/$file"; done
+for site in "${enabled_sites[@]}"; do ln -sfn "../sites-available/$site" "/etc/nginx/sites-enabled/$site"; done
 install -o spin -g spin -m 755 scripts/spinorama-api-start.sh "$launch"
 nginx -t
 supervisorctl restart spinorama-api

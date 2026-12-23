@@ -1,4 +1,4 @@
-import { buildGraphUrl, isDefaultOptions, parseGraphPath } from './graph_options.js';
+import { buildGraphUrl, parseGraphPath } from './graph_options.js';
 import { loadOptions } from './graph_preferences.js';
 
 let renderQueue = Promise.resolve();
@@ -65,12 +65,6 @@ export function createEqComparisonModal(modal, speaker, picture = modal.querySel
             dark: document.documentElement.dataset.theme === 'dark',
             colorful: localStorage.getItem('spinorama-graph-colors') === 'color',
         };
-        if (isDefaultOptions(options)) {
-            restore();
-            image.removeAttribute('aria-busy');
-            status.textContent = '';
-            return;
-        }
         const url = buildGraphUrl(graphInfo, options, 900);
         if (url === appliedUrl) {
             image.removeAttribute('aria-busy');

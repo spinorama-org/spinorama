@@ -4,9 +4,6 @@ use d3rs::text::{GlyphTextConfig, measure_glyph_text};
 use gpui::prelude::*;
 use gpui::{AnyElement, Bounds, Pixels, Point, Window, canvas, fill, point, px, size};
 
-#[cfg(not(target_os = "android"))]
-pub(crate) use d3rs::axis::render_axis;
-
 pub(crate) use d3rs::text::{paint_chart_text_at, render_glyph_text};
 
 // Keep rotated titles and tick labels clear of the edge of the axis.
@@ -53,16 +50,19 @@ pub(crate) fn render_compact_axis(
     paint_axis(scale, axis, height, width, theme, false)
 }
 
-pub(crate) fn render_inset_bottom_axis(
-    scale: &LinearScale,
+pub(crate) fn render_inset_bottom_axis<S, T>(
+    scale: &S,
     axis: &AxisConfig,
     width: f32,
-    theme: &impl AxisTheme,
-) -> AnyElement {
+    theme: &T,
+) -> AnyElement
+where
+    S: Scale<f64, f64>,
+    T: AxisTheme,
+{
     paint_axis(scale, axis, width, axis.total_size(), theme, true)
 }
 
-#[cfg(target_os = "android")]
 pub(crate) fn render_axis<S, T>(scale: &S, config: &AxisConfig, span: f32, theme: &T) -> AnyElement
 where
     S: Scale<f64, f64>,
@@ -73,9 +73,7 @@ where
 
 pub(super) fn annotation_text_width(text: &str, font_size: f32) -> f32 {
     let width = text.chars().count() as f32 * font_size * 0.62;
-    #[cfg(target_os = "android")]
-    let width = width.max(d3rs::text::measure_glyph_text_width(text, font_size));
-    width
+    width.max(d3rs::text::measure_glyph_text_width(text, font_size))
 }
 
 fn paint_axis<S, T>(

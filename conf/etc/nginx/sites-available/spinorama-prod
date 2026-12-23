@@ -27,5 +27,7 @@ server {
 	    try_files $uri =404;
 	}
 
+	# Portal root & 301 redirects for measurement routes must precede bot-protection-server.conf.
+	include /etc/nginx/snippets/portal-redirects-prod.conf;
 	include /etc/nginx/snippets/bot-protection-server.conf;
 }

@@ -22,7 +22,7 @@ export SPINORAMA_API_BIND="${SPINORAMA_API_BIND:-unix:/home/spin/run/api-proxy/a
 # the API renders at most SPINORAMA_COMPARE_MAX_RENDERS_PER_MIN per
 # minute (default 60) and answers 503 + Retry-After beyond that.
 export SPINORAMA_COMPARE_CACHE="${SPINORAMA_COMPARE_CACHE:-$DIR/cache/compare}"
-# Native-app API (/v1/app/*, colour traces for licence-restricted
+# Native-app API (/v1/app/*: the only access to licence-restricted
 # `public_api = false` measurements): set to the hex SHA-256 of the
 # app bearer token to enable; unset disables the routes (404).
 # export SPINORAMA_APP_TOKEN_SHA256="$(printf %s "$TOKEN" | sha256sum | cut -d' ' -f1)"
