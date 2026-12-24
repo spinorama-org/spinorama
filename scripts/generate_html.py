@@ -373,6 +373,9 @@ def generate_measurement(
     spider_filename = "{}/{}/spider.webp".format(
         cpaths.CPATH_DIST_SPEAKERS, sanitize_filename(speaker_name)
     )
+    spider_private_json = "{}/{}/spider.json".format(
+        cpaths.CPATH_PRIVATE_SPEAKERS, sanitize_filename(speaker_name)
+    )
 
     # ensure directory exists
     os.makedirs(os.path.dirname(index_name), mode=0o755, exist_ok=True)
@@ -413,7 +416,7 @@ def generate_measurement(
             g_key=key,
             g_eq=eq,
             has_eq_graphs=bool(measurements.get(key.removesuffix("_eq") + "_eq")),
-            has_spider=os.path.isfile(spider_filename),
+            has_spider=os.path.isfile(spider_private_json) or os.path.isfile(spider_filename),
             meta=meta,
             origin=origin,
             site=site,
@@ -533,6 +536,7 @@ def generate_headphone_pages(mako, meta, site, versions, min_suffix):
     gallery = mako.get_template("headphone.html")
     graph = mako.get_template("graph.html")
     root = Path(cpaths.CPATH_DIST_HEADPHONES)
+    private_root = Path(cpaths.CPATH_PRIVATE_HEADPHONES)
 
     for name, headphone in meta.items():
         if headphone.get("skip"):
@@ -544,9 +548,11 @@ def generate_headphone_pages(mako, meta, site, versions, min_suffix):
             measurement["public_graphs"] = {}
             origin = measurement.get("origin", "ASR")
             directory = root / name / origin / version
+            private_dir = private_root / name / origin / version
             images = [
                 label for label in HEADPHONE_GRAPH_NAMES["reference"]
-                if (directory / f"{label}.webp").is_file()
+                if (private_dir / f"{label}.json").is_file()
+                or (directory / f"{label}.webp").is_file()
             ]
             if images:
                 available[version] = (origin, images)
@@ -557,6 +563,7 @@ def generate_headphone_pages(mako, meta, site, versions, min_suffix):
         }
         for version, (origin, images) in available.items():
             directory = root / name / origin
+            private_origin_dir = private_root / name / origin
             eq_graphs = {}
             if version == default:
                 for eq in ("autoeq_flat", "autoeq_score"):
@@ -565,7 +572,8 @@ def generate_headphone_pages(mako, meta, site, versions, min_suffix):
                         variant,
                         [
                             label for label in HEADPHONE_GRAPH_NAMES[eq]
-                            if (directory / variant / f"{label}.webp").is_file()
+                            if (private_origin_dir / variant / f"{label}.json").is_file()
+                            or (directory / variant / f"{label}.webp").is_file()
                         ],
                     )
             flat_key, flat = eq_graphs.get("autoeq_flat", (None, []))
@@ -667,35 +675,38 @@ def main():
 
     # only build a dictionnary will all graphs
     main_df = {}
-    speakers = glob("{}/*".format(cpaths.CPATH_DIST_SPEAKERS))
-    for speaker in speakers:
-        if not os.path.isdir(speaker):
-            continue
-        # humm annoying
-        speaker_name = speaker.replace(cpaths.CPATH_DIST_SPEAKERS + "/", "")
-        if speaker_name in ("score", "assets", "stats", "compare", "logos", "pictures"):
-            continue
-        # Map sanitized filesystem name back to original metadata name
-        original_name = find_original_speaker_name(speaker_name)
-        if original_name is not None:
-            speaker_name = original_name
-        main_df[speaker_name] = {}
-        origins = glob(speaker + "/*")
-        for origin in origins:
-            if not os.path.isdir(origin):
+    for scan_root in (cpaths.CPATH_PRIVATE_SPEAKERS, cpaths.CPATH_DIST_SPEAKERS):
+        speakers = glob("{}/*".format(scan_root))
+        for speaker in speakers:
+            if not os.path.isdir(speaker):
                 continue
-            origin_name = os.path.basename(origin)
-            main_df[speaker_name][origin_name] = {}
-            defaults = glob(origin + "/*")
-            for default in defaults:
-                if not os.path.isdir(default):
+            # humm annoying
+            speaker_name = speaker.replace(scan_root + "/", "")
+            if speaker_name in ("score", "assets", "stats", "compare", "logos", "pictures"):
+                continue
+            # Map sanitized filesystem name back to original metadata name
+            original_name = find_original_speaker_name(speaker_name)
+            if original_name is not None:
+                speaker_name = original_name
+            main_df.setdefault(speaker_name, {})
+            origins = glob(speaker + "/*")
+            for origin in origins:
+                if not os.path.isdir(origin):
                     continue
-                default_name = os.path.basename(default)
-                main_df[speaker_name][origin_name][default_name] = {}
-                graphs = glob(default + "/*.webp") + glob(default + "/*.json")
-                for graph in graphs:
-                    g = os.path.splitext(os.path.basename(graph))[0]
-                    main_df[speaker_name][origin_name][default_name][g] = {}
+                origin_name = os.path.basename(origin)
+                main_df[speaker_name].setdefault(origin_name, {})
+                defaults = glob(origin + "/*")
+                for default in defaults:
+                    if not os.path.isdir(default):
+                        continue
+                    default_name = os.path.basename(default)
+                    if default_name == "filters":
+                        continue
+                    main_df[speaker_name][origin_name].setdefault(default_name, {})
+                    graphs = glob(default + "/*.webp") + glob(default + "/*.json")
+                    for graph in graphs:
+                        g = os.path.splitext(os.path.basename(graph))[0]
+                        main_df[speaker_name][origin_name][default_name][g] = {}
 
     # Never generate pages for measurements missing from the public
     # catalogue: stale graph directories of restricted measurements

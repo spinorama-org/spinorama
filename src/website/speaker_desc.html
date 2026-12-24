@@ -629,7 +629,7 @@ This EQ is designed by ASR member maiky76. This EQ optimise the Harman score and
 %>
 <div class="eq-graph" style="max-width:400px">
   <figure>
-    <img src="../${origin}/${graph | space2url}.webp" alt="${doc}" loading="lazy" decoding="async" style="max-width:100%;height:auto" onerror="this.closest('.eq-graph').style.display='none'">
+    <img data-src="../${origin}/${graph | space2url}.webp" alt="${doc}" loading="lazy" decoding="async" style="max-width:100%;height:auto">
     <figcaption>${doc}</figcaption>
   </figure>
 </div>
@@ -674,14 +674,14 @@ This EQ is designed by ASR member maiky76. This EQ optimise the Harman score and
 
 <%def name="eqs_compare(eq)">
 <div class="eq-graph">
-  <img src="../eq_compare.webp" alt="EQ comparison for ${speaker_brand} ${speaker_model}" loading="lazy" decoding="async" style="max-width:100%;height:auto" onerror="this.parentElement.style.display='none'">
+  <img data-src="../eq_compare.webp" alt="EQ comparison for ${speaker_brand} ${speaker_model}" loading="lazy" decoding="async" style="max-width:100%;height:auto">
 </div>
 </%def>
 
 <%def name="eqs_spider(eq)">
 <div class="eq-graph">
   <figure>
-    <img src="../spider.webp" alt="Improvements made by EQ" loading="lazy" decoding="async" style="max-width:100%;height:auto" onerror="this.closest('.eq-graph').style.display='none'">
+    <img data-src="../spider.webp" alt="Improvements made by EQ" loading="lazy" decoding="async" style="max-width:100%;height:auto">
     <figcaption>Improvements made by EQ</figcaption>
   </figure>
 </div>

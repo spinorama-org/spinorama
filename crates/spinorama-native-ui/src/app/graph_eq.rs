@@ -122,10 +122,18 @@ pub(super) fn frequency_chart(
         .iter()
         .filter(|trace| trace.visible && trace.show_legend)
         .collect();
+    let preview_options = if options.legend_position == crate::types::LegendPosition::Auto {
+        GraphDisplayOptions {
+            legend_position: crate::types::LegendPosition::Bottom,
+            ..options
+        }
+    } else {
+        options
+    };
     let layout = LegendLayout::for_names(
         width,
         8.,
-        options,
+        preview_options,
         series.iter().map(|trace| trace.name.as_str()),
         cx,
     );
@@ -154,19 +162,16 @@ pub(super) fn frequency_chart(
         .visible_legend()
         .filter(|_| !series.is_empty())
         .map(|_| {
+            let side = layout.is_side();
             div()
                 .id("graph-eq-legend")
-                .max_h(px(if layout.is_side() {
-                    height
-                } else {
-                    legend_height
-                }))
+                .max_h(px(if side { height } else { legend_height }))
                 .overflow_y_scroll()
                 .child(
                     div()
                         .flex()
-                        .flex_wrap()
-                        .justify_center()
+                        .when(side, |el| el.flex_col())
+                        .when(!side, |el| el.flex_wrap().justify_center())
                         .gap_x_2()
                         .text_xs()
                         .children(series.iter().map(|trace| {
@@ -183,12 +188,24 @@ pub(super) fn frequency_chart(
         layout.plot_width,
         options.text_size.scale(),
     );
+    let max_chart_height = (height - legend_height - axis_height).max(1.);
+    let target_aspect = if crate::render::generic::is_small_graph(width) {
+        super::frequency_panel::PORTRAIT_PLOT_ASPECT
+    } else {
+        spinorama_dsp::plot_style::FREQ_PLOT_ASPECT
+    };
+    let (chart_width, chart_height) = spinorama_dsp::plot_style::fit_aspect_box(
+        layout.plot_width,
+        max_chart_height,
+        target_aspect,
+        1.0,
+    );
     let chart = render_generic_freq_chart(
         &plot,
         def,
         &HashSet::new(),
-        layout.plot_width,
-        (height - legend_height - axis_height).max(1.),
+        chart_width,
+        chart_height,
         &theme,
         &options,
     );

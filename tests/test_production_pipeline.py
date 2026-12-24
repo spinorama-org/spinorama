@@ -273,11 +273,14 @@ def test_dev_nginx_installs_all_policies_and_rolls_back(tmp_path, invalid):
         "snippets/bot-protection-server.conf",
         "snippets/deny-repository-metadata.conf",
         "conf.d/bot-protection.conf",
+        "conf.d/brotli.conf",
+        "conf.d/gzip.conf",
     ]
     for relative in relatives:
         path = destination / relative
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("original " + relative)
+    (destination / "sites-enabled").mkdir(parents=True, exist_ok=True)
     stage = tmp_path / "stage"
     stage.mkdir()
     shim = (

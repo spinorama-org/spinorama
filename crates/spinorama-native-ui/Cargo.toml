@@ -35,9 +35,8 @@ gpui = { workspace = true, features = ["test-support"] }
 [dependencies]
 annotations_rust.workspace = true
 gpui.workspace = true
-gpui-miniapp.workspace = true
 gpui-ui-kit.workspace = true
-d3rs = { workspace = true, features = ["gpui", "gpu-2d", "gpu-3d", "vello-gpui"] }
+d3rs = { workspace = true, features = ["gpui", "gpu-3d", "vello-gpui"] }
 gpui-builder.workspace = true
 gpui-design.workspace = true
 ndarray = { workspace = true, default-features = false }
@@ -48,10 +47,12 @@ spinorama-dsp.workspace = true
 urlencoding.workspace = true
 reqwest = { workspace = true, features = ["json"] }
 futures-util = { version = "0.3", default-features = false, features = ["async-await"] }
-raw-window-handle.workspace = true
 sha2.workspace = true
 image.workspace = true
 zip.workspace = true
+
+[target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
+raw-window-handle.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 gpui_macos = { workspace = true, optional = true }
@@ -67,6 +68,7 @@ webpki-root-certs = "1"
 gpui-ios.workspace = true
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
+gpui-miniapp.workspace = true
 autoeq-workflow.workspace = true
 ndarray.workspace = true
 tokio = { workspace = true, features = ["sync"] }
@@ -75,5 +77,6 @@ reqwest = { workspace = true, features = ["rustls", "gzip"] }
 tempfile = "3"
 
 [target.'cfg(target_family = "wasm")'.dependencies]
+gpui-miniapp = { workspace = true, default-features = false, features = ["minimal-font"] }
 wasm-bindgen.workspace = true
 web-sys = { workspace = true, features = ["Window", "Location", "Document", "Element", "Storage"] }

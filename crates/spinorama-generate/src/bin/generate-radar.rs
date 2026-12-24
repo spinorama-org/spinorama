@@ -4,11 +4,13 @@
 //! generated `metadata.json`/`eqdata.json` pair, computes the global
 //! preference-score scale across speakers, and for each speaker with a
 //! `pref_rating` and `estimates` writes a Plotly `scatterpolar` figure
-//! to `dist-private/speakers/<Brand Model>/spider.json`, plus a lossless
-//! public `dist/speakers/<Brand Model>/spider.webp` (unless
-//! `SPINORAMA_EMIT_PUBLIC_IMAGES=0`). EQ traces recompute the preference
-//! rating by applying `datas/eq/<Brand Model>/iir-<eq>.txt` at 48 kHz to
-//! the measured H/V planes, mirroring Python `scores_apply_filter`.
+//! to `dist-private/speakers/<Brand Model>/spider.json` (rendered
+//! dynamically by `spinorama-api` via `/graph-render/graph.webp`).
+//! When `--render-webp` or `SPINORAMA_EMIT_PUBLIC_IMAGES=1` is set, it
+//! also renders a lossless public `dist/speakers/<Brand Model>/spider.webp`.
+//! EQ traces recompute the preference rating by applying
+//! `datas/eq/<Brand Model>/iir-<eq>.txt` at 48 kHz to the measured H/V
+//! planes, mirroring Python `scores_apply_filter`.
 //! Never spawns Python.
 
 // Rust guideline compliant 2026-02-21
@@ -71,6 +73,7 @@ struct Args {
     eq_dir: PathBuf,
     force: bool,
     jobs: usize,
+    render_webp: bool,
     font: Option<PathBuf>,
     render_images_bin: PathBuf,
 }
@@ -85,6 +88,7 @@ fn parse_args() -> Result<Args> {
         eq_dir: PathBuf::from("datas/eq"),
         force: false,
         jobs: 0,
+        render_webp: false,
         font: None,
         render_images_bin: std::env::var_os("SPINORAMA_RENDER_IMAGES")
             .map_or_else(|| PathBuf::from(DEFAULT_RENDER_IMAGES_BIN), PathBuf::from),
@@ -110,6 +114,7 @@ fn parse_args() -> Result<Args> {
             "--jobs" => {
                 args.jobs = value(&mut it)?.parse().context("--jobs needs a count")?;
             }
+            "--render-webp" => args.render_webp = true,
             "--font" => args.font = Some(PathBuf::from(value(&mut it)?)),
             "--render-images-bin" => args.render_images_bin = PathBuf::from(value(&mut it)?),
             "--version" => {
@@ -121,7 +126,7 @@ fn parse_args() -> Result<Args> {
                     "usage: generate-radar [--speaker NAME] [--data-dir DIR] \
                      [--metadata-json FILE] [--eqdata-json FILE] \
                      [--measurements-root DIR] [--eq-dir DIR] [--force] [--jobs N] \
-                     [--font FILE] \
+                     [--render-webp] [--font FILE] \
                      [--render-images-bin BIN]"
                 );
                 std::process::exit(0);
@@ -511,7 +516,8 @@ fn run(args: &Args) -> Result<()> {
         jsmeta.len()
     );
     let scale = compute_scale(&jsmeta);
-    let emit_public = std::env::var("SPINORAMA_EMIT_PUBLIC_IMAGES").map_or(true, |v| v != "0");
+    let emit_public = args.render_webp
+        || std::env::var("SPINORAMA_EMIT_PUBLIC_IMAGES").as_deref() == Ok("1");
     // Speakers are independent: each writes only its own directory.
     let work: Vec<&Map<String, Value>> = jsmeta
         .values()

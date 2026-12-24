@@ -6,7 +6,7 @@
 set -eu
 
 TARGET=${1:-dev}
-BUILD_HOST=${LINUX_BUILD_HOST:-pierre@horn.local}
+BUILD_HOST=${LINUX_BUILD_HOST:-pierre@spin.local}
 DEV_HOST=web01.spin
 PROD_HOST=ovhspin
 REMOTE_BIN=spinorama-bin

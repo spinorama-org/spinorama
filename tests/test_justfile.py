@@ -20,7 +20,8 @@ class ImageBuildTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertNotIn("maturin", result.stderr.lower())
         self.assertNotIn("wasm-pack", result.stderr.lower())
-        self.assertIn("--render-webp", result.stderr)
+        self.assertIn("GENERATE_GRAPH_BIN", result.stderr)
+        self.assertNotIn("--render-webp", result.stderr)
         self.assertIn("scripts/generate_html.py", result.stderr)
 
     def run_images(self, fail_renderer=False):

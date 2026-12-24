@@ -69,9 +69,17 @@ echo "Validating and installing the dev nginx configuration"
 sh "$SCRIPT_DIR/deploy_nginx_dev.sh" || exit 1
 # copy
 echo "Syncing public website files to $TARGET"
-dev_rsync -arvz --delete --exclude=/app/ ./dist/ "$TARGET/" || exit 1
+# Speaker and headphone graphs are rendered dynamically via /graph-render/graph.webp on the API;
+# keep dist/pictures (icons, logos, speaker/headphone photos) while excluding generated graph pictures.
+dev_rsync -arvz --delete --exclude=/app/ \
+    --exclude='/speakers/**.webp' --exclude='/speakers/**.png' \
+    --exclude='/headphones/**.webp' --exclude='/headphones/**.png' \
+    ./dist/ "$TARGET/" || exit 1
 echo "Verifying public files by checksum. This can take several minutes."
-changes=$(dev_rsync -rcln --delete --exclude=/app/ --itemize-changes ./dist/ "$TARGET/") || exit 1
+changes=$(dev_rsync -rcln --delete --exclude=/app/ \
+    --exclude='/speakers/**.webp' --exclude='/speakers/**.png' \
+    --exclude='/headphones/**.webp' --exclude='/headphones/**.png' \
+    --itemize-changes ./dist/ "$TARGET/") || exit 1
 if [ -n "$changes" ]; then
     echo "KO: destination differs from the checked public tree" >&2
     printf '%s\n' "$changes" >&2

@@ -25,13 +25,20 @@ members = [
 version = "0.2.3"
 edition = "2024"
 
+[profile.wasm-release]
+inherits = "release"
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+
 [workspace.dependencies]
 anyhow = "1"
 annotations_rust = { path = "crates/spinorama-annotations", default-features = false }
 autoeq-workflow = { version = "0.5", git = "https://github.com/pierreaubert/autoeq", default-features = false }
 base64 = "0.22"
 chrono = { version = "0.4", default-features = false, features = ["std"] }
-d3rs = { package = "gpui-d3rs", version = "0.11", git = "https://github.com/pierreaubert/gpui-toolkit", default-features = false }
+d3rs = { package = "gpui-d3rs", version = "0.12", git = "https://github.com/pierreaubert/gpui-toolkit", default-features = false }
 flate2 = "1"
 fontdue = "0.9"
 image = { version = "0.25", default-features = false, features = ["png", "webp"] }
@@ -57,12 +64,12 @@ zip = { version = "9.5.1", default-features = false }
 # the toolkit crates from the gpui-toolkit repo (same source as d3rs above).
 gpui = { package = "sotf-gpui-toolkit-gpui", git = "https://github.com/pierreaubert/sotf-3rdparties", rev = "e2bd32ed1594103ad31a77b79ae078ff0cf8f395", version = "0.2.4", default-features = false }
 gpui_macos = { package = "sotf-gpui-toolkit-gpui-macos", git = "https://github.com/pierreaubert/sotf-3rdparties", rev = "e2bd32ed1594103ad31a77b79ae078ff0cf8f395", version = "0.1.2", default-features = false, features = ["font-kit"] }
-gpui-android = { git = "https://github.com/pierreaubert/gpui-toolkit", version = "0.11" }
-gpui-builder = { git = "https://github.com/pierreaubert/gpui-toolkit", version = "0.11" }
-gpui-design = { git = "https://github.com/pierreaubert/gpui-toolkit", version = "0.11" }
-gpui-ios = { git = "https://github.com/pierreaubert/gpui-toolkit", version = "0.11" }
-gpui-miniapp = { git = "https://github.com/pierreaubert/gpui-toolkit", version = "0.11" }
-gpui-ui-kit = { git = "https://github.com/pierreaubert/gpui-toolkit", version = "0.11" }
+gpui-android = { git = "https://github.com/pierreaubert/gpui-toolkit", version = "0.12" }
+gpui-builder = { git = "https://github.com/pierreaubert/gpui-toolkit", version = "0.12" }
+gpui-design = { git = "https://github.com/pierreaubert/gpui-toolkit", version = "0.12" }
+gpui-ios = { git = "https://github.com/pierreaubert/gpui-toolkit", version = "0.12" }
+gpui-miniapp = { git = "https://github.com/pierreaubert/gpui-toolkit", version = "0.12" }
+gpui-ui-kit = { git = "https://github.com/pierreaubert/gpui-toolkit", version = "0.12" }
 
 # Native app support crates.
 android-activity = { version = "0.6", features = ["native-activity"] }

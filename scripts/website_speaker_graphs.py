@@ -21,9 +21,15 @@ def signature(path):
     return [stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns]
 
 
+def renders_images(command):
+    return "--render-png" in command or "--render-webp" in command
+
+
 def input_key(command):
     digest = hashlib.sha256()
-    paths = [Path(__file__), Path(command[0]), Path(os.environ["SPINORAMA_RENDER_IMAGES"])]
+    paths = [Path(__file__), Path(command[0])]
+    if renders_images(command):
+        paths.append(Path(os.environ["SPINORAMA_RENDER_IMAGES"]))
     for root in ("datas/measurements", "datas/eq"):
         paths.extend(files(Path(root)))
     font = os.environ.get("SPINORAMA_FONT")
@@ -35,9 +41,13 @@ def input_key(command):
     return digest.hexdigest()
 
 
-def outputs():
-    for root, suffix in (("dist-private/speakers", ".json"), ("dist-gpui/speakers", ".png"),
-                         ("dist/speakers", ".webp")):
+def outputs(command):
+    roots = [("dist-private/speakers", ".json")]
+    if "--render-png" in command:
+        roots.append(("dist-gpui/speakers", ".png"))
+    if "--render-webp" in command:
+        roots.append(("dist/speakers", ".webp"))
+    for root, suffix in roots:
         for path in Path(root).rglob("*" + suffix):
             if path.is_file():
                 yield str(path), signature(path)
@@ -68,7 +78,7 @@ def main(command):
         status = proc.wait()
     if status == 0 and complete and key == input_key(command):
         tmp = cache.with_suffix(".tmp")
-        tmp.write_text(json.dumps({"key": key, "outputs": dict(outputs())}))
+        tmp.write_text(json.dumps({"key": key, "outputs": dict(outputs(command))}))
         tmp.replace(cache)
     return status
 

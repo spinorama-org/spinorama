@@ -350,7 +350,7 @@ fn contour_preview(options: GraphDisplayOptions, width: f32, gap: f32, theme: &T
         .map(|i| low + (high - low) * f64::from(i) / 48.0)
         .collect();
     let angles: Vec<_> = (-180..=180).step_by(10).map(f64::from).collect();
-    let values = angles
+    let values: Vec<_> = angles
         .iter()
         .flat_map(|&a| {
             frequencies.iter().map(move |&f| {

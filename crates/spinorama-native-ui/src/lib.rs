@@ -53,6 +53,8 @@ mod utils;
 mod visual_capture;
 #[cfg(not(target_family = "wasm"))]
 mod visual_matrix;
+#[cfg(any(test, target_family = "wasm"))]
+pub mod web_fonts;
 
 #[cfg(any(target_os = "android", target_os = "ios"))]
 #[doc(inline)]
@@ -126,7 +128,14 @@ pub fn run_app() {
     };
     #[cfg(target_family = "wasm")]
     let config = config.initial_design(gpui_miniapp::web_initial_design_style());
-    MiniApp::run(config, |cx| cx.new(SpinoramaApp::new));
+    MiniApp::run(config, |cx| {
+        #[cfg(target_family = "wasm")]
+        {
+            web_fonts::install_preloaded_fonts(cx);
+            web_fonts::spawn_deferred_font_loading(cx);
+        }
+        cx.new(SpinoramaApp::new)
+    });
 }
 
 #[cfg(not(target_family = "wasm"))]

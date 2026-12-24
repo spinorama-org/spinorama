@@ -4,6 +4,8 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <title>Spinorama</title>
+    <link rel="modulepreload" href="./__SPINORAMA_JS__" />
+    <link rel="preload" as="fetch" href="./__SPINORAMA_WASM__" crossorigin="anonymous" />
     <style>
       html, body { margin: 0; padding: 0; width: 100%; height: 100%; background: #faf8ff; overflow: hidden; }
       canvas { display: block; width: 100%; height: 100%; touch-action: none; user-select: none; outline: none; }
@@ -110,6 +112,27 @@
         }
       } else {
         try {
+          // Start fetching the JS glue, WASM binary, and primary UI font weights
+          // immediately in parallel with WebGPU adapter probing.
+          const wasmFetch = fetch('./__SPINORAMA_WASM__');
+          const modPromise = import('./__SPINORAMA_JS__');
+          const primaryFontNames = [
+            'IBMPlexSans-SemiBold.ttf',
+            'IBMPlexSans-Italic.ttf',
+            'IBMPlexSans-SemiBoldItalic.ttf',
+          ];
+          const readyFonts = [];
+          const fontsPromise = Promise.all(
+            primaryFontNames.map((name) =>
+              fetch(`./fonts/${name}`)
+                .then((resp) => (resp.ok ? resp.arrayBuffer() : null))
+                .then((buf) => {
+                  if (buf) readyFonts.push([name, new Uint8Array(buf)]);
+                })
+                .catch(() => {})
+            )
+          );
+
           const adapter = await navigator.gpu.requestAdapter();
           if (!adapter) {
             const fallback = staticFallbackUrl();
@@ -119,8 +142,18 @@
               fail('No WebGPU graphics adapter is available in this browser.');
             }
           } else {
-            const mod = await import('./spinorama.js');
-            await mod.default();
+            const mod = await modPromise;
+            await mod.default({ module_or_path: wasmFetch });
+            // Primary weights usually finish well before WASM compiles; cap any
+            // remaining wait so slow font fetches never stall first paint.
+            await Promise.race([
+              fontsPromise,
+              new Promise((resolve) => setTimeout(resolve, 150)),
+            ]);
+            for (const [name, bytes] of readyFonts) {
+              mod.register_preloaded_font(name, bytes);
+            }
+            mod.start();
           }
         } catch (err) {
           console.error('Spinorama WASM boot failed:', err);

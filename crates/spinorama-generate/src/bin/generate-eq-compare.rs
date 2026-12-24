@@ -5,8 +5,10 @@
 //! file except `iir.txt` as a 48 kHz IIR/REW EQ, builds the
 //! `plot_eqs` figure (200-point log grid, 20 Hz to 20 kHz), writes the
 //! private Plotly JSON under `dist-private/speakers/<Brand Model>/`
-//! and, unless `SPINORAMA_EMIT_PUBLIC_IMAGES=0`, a lossless public WebP
-//! under `dist/speakers/<Brand Model>/` via the GPUI renderer.
+//! (rendered dynamically by `spinorama-api` via `/graph-render/graph.webp`),
+//! and when `--render-webp` or `SPINORAMA_EMIT_PUBLIC_IMAGES=1` is set,
+//! also renders a lossless public WebP under
+//! `dist/speakers/<Brand Model>/` via the GPUI renderer.
 //! Never spawns Python.
 
 // Rust guideline compliant 2026-10-09
@@ -62,6 +64,7 @@ struct Args {
     speaker: String,
     limit: Option<usize>,
     jobs: usize,
+    render_webp: bool,
     font: Option<PathBuf>,
     render_images_bin: PathBuf,
 }
@@ -81,6 +84,7 @@ fn parse_args() -> Result<Args> {
         speaker: String::new(),
         limit: None,
         jobs: 0,
+        render_webp: false,
         font: None,
         render_images_bin: std::env::var_os("SPINORAMA_RENDER_IMAGES")
             .map_or_else(|| PathBuf::from(DEFAULT_RENDER_IMAGES_BIN), PathBuf::from),
@@ -120,6 +124,7 @@ fn parse_args() -> Result<Args> {
             "--jobs" => {
                 args.jobs = value(&mut it)?.parse().context("--jobs needs a count")?;
             }
+            "--render-webp" => args.render_webp = true,
             "--font" => args.font = Some(PathBuf::from(value(&mut it)?)),
             "--render-images-bin" => args.render_images_bin = PathBuf::from(value(&mut it)?),
             "--version" => {
@@ -130,7 +135,8 @@ fn parse_args() -> Result<Args> {
                 println!(
                     "usage: generate-eq-compare [--force] [--log-level DEBUG|INFO|WARNING|ERROR] \
                      [--batch-size N] [--data-dir DIR] [--metadata-json FILE] \
-                     [--speaker NAME] [--limit N] [--jobs N] [--font FILE] [--render-images-bin BIN]"
+                     [--speaker NAME] [--limit N] [--jobs N] [--render-webp] \
+                     [--font FILE] [--render-images-bin BIN]"
                 );
                 std::process::exit(0);
             }
@@ -426,8 +432,9 @@ fn process_speaker(args: &Args, job: &SpeakerJob, metadata_json: &Path) -> Resul
         // picture from an unrestricted past.
         let _ = std::fs::remove_file(&public_path);
     }
-    let emit_public =
-        job.public_api && std::env::var("SPINORAMA_EMIT_PUBLIC_IMAGES").map_or(true, |v| v != "0");
+    let emit_public = job.public_api
+        && (args.render_webp
+            || std::env::var("SPINORAMA_EMIT_PUBLIC_IMAGES").as_deref() == Ok("1"));
     // Python keys staleness off the public WebP; with public images
     // disabled the private JSON is the only output to key off.
     let cache_output = if emit_public {

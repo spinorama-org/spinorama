@@ -265,36 +265,47 @@ build-dev: _website-deps
 build-dev-full: _website-deps
     "$PYTHON" scripts/generate_html.py --dev --sitedev="$DEV_URL"
 
-# Build optimized assets for dev.spinorama.org deployment.
-[group('dev')]
+# Build optimized assets for dev.spinorama.org (web01.local).
+[group('deploy')]
 build-dev-site: _website-deps
     "$PYTHON" scripts/generate_html.py --dev --optim --sitedev="$DEPLOY_DEV_URL"
 
-# Rebuild Rust binaries, renderer, graph images, and the complete local site.
+# Rebuild Rust binaries, graph data, and the complete local site.
 [group('generate')]
-rebuild: images build-dev-full
+rebuild: graphs build-dev-full
 
-# Build and deploy the dev website and its nginx policy (validates public files).
-[group('dev')]
+# Build local assets and serve the site with the local API on DEV_URL.
+[group('deploy')]
+deploy-local: build-dev graph-dev
+
+# Build and deploy the dev website and nginx policy to web01.local (web01.spin).
+[group('deploy')]
 deploy-dev: build-dev-site
     sh scripts/update_dev.sh
 
-# Install and validate only the dev nginx configuration.
+# Build and deploy the production website to ovh (ovhspin).
+[group('deploy')]
+deploy-prod: build
+    sh scripts/update_prod_ovh.sh
+
+# Install and validate only the dev nginx configuration on web01.local.
 [group('deploy')]
 deploy-nginx-dev:
     sh scripts/deploy_nginx_dev.sh
 
-# Build the GPUI WebGPU/WASM web bundle into build/wasm (multithreaded + wasm-opt + pre-gzip).
+# Build the GPUI WebGPU/WASM web bundle into build/wasm (multithreaded, hashed, external fonts, pre-gzip + pre-brotli).
 [group('generate')]
 build-wasm:
     #!/usr/bin/env bash
     set -euo pipefail
     RUSTUP_TOOLCHAIN=nightly CARGO_UNSTABLE_BUILD_STD=std,panic_abort \
-        cargo build --locked --release -p spinorama-native-ui --bin spinorama --target wasm32-unknown-unknown
-    rm -rf build/wasm
-    mkdir -p build/wasm
-    wasm-bindgen --target web --out-dir build/wasm --no-typescript \
-        target/wasm32-unknown-unknown/release/spinorama.wasm
+        cargo build --locked --profile wasm-release -p spinorama-native-ui --bin spinorama --target wasm32-unknown-unknown
+    mkdir -p build
+    stage=$(mktemp -d build/.wasm.XXXXXX)
+    trap 'rm -rf "$stage"' EXIT
+    mkdir -p "$stage/fonts"
+    wasm-bindgen --target web --out-dir "$stage" --no-typescript \
+        target/wasm32-unknown-unknown/wasm-release/spinorama.wasm
     if command -v wasm-opt >/dev/null 2>&1; then
         wasm-opt -Oz \
             --enable-threads \
@@ -306,35 +317,105 @@ build-wasm:
             --enable-reference-types \
             --enable-multivalue \
             --enable-simd \
-            -o build/wasm/spinorama_bg.opt.wasm build/wasm/spinorama_bg.wasm
-        mv build/wasm/spinorama_bg.opt.wasm build/wasm/spinorama_bg.wasm
+            -o "$stage/spinorama_bg.opt.wasm" "$stage/spinorama_bg.wasm"
+        mv "$stage/spinorama_bg.opt.wasm" "$stage/spinorama_bg.wasm"
     fi
-    cp crates/spinorama-native-ui/web/index.html build/wasm/index.html
-    gzip -9 -k -f build/wasm/spinorama_bg.wasm build/wasm/spinorama.js build/wasm/index.html
-    ls -lh build/wasm/
+    # Stage the deferred UI/mono/fallback TTFs from the pinned gpui-miniapp crate
+    # (only IBMPlexSans-Regular.ttf stays embedded inside the WASM binary).
+    python3 - "$stage" <<'PY'
+    import hashlib, json, pathlib, shutil, subprocess, sys
 
-# Build and deploy the GPUI WebGPU/WASM preview to dev.spinorama.org/app/.
+    meta = json.loads(
+        subprocess.check_output(
+            [
+                "cargo",
+                "metadata",
+                "--format-version",
+                "1",
+                "--locked",
+                "--offline",
+                "--filter-platform",
+                "wasm32-unknown-unknown",
+            ],
+            text=True,
+        )
+    )
+    miniapp_manifest = next(
+        pathlib.Path(pkg["manifest_path"])
+        for pkg in meta["packages"]
+        if pkg["name"] == "gpui-miniapp"
+    )
+    fonts_root = miniapp_manifest.parent.parent / "assets" / "fonts"
+    out_dir = pathlib.Path(sys.argv[1])
+    fonts_out = out_dir / "fonts"
+    deferred_fonts = [
+        "ibm-plex-sans/IBMPlexSans-SemiBold.ttf",
+        "ibm-plex-sans/IBMPlexSans-Italic.ttf",
+        "ibm-plex-sans/IBMPlexSans-SemiBoldItalic.ttf",
+        "lilex/Lilex-Regular.ttf",
+        "lilex/Lilex-Bold.ttf",
+        "lilex/Lilex-Italic.ttf",
+        "lilex/Lilex-BoldItalic.ttf",
+        "dejavu/DejaVuSans.ttf",
+    ]
+    for rel in deferred_fonts:
+        src = fonts_root / rel
+        if not src.is_file():
+            raise SystemExit(f"missing deferred font: {src}")
+        shutil.copy2(src, fonts_out / src.name)
+
+    wasm_path = out_dir / "spinorama_bg.wasm"
+    wasm_hash = hashlib.sha256(wasm_path.read_bytes()).hexdigest()[:10]
+    hashed_wasm = f"spinorama_bg.{wasm_hash}.wasm"
+    wasm_path.rename(out_dir / hashed_wasm)
+
+    js_path = out_dir / "spinorama.js"
+    js_text = js_path.read_text(encoding="utf-8")
+    if "'spinorama_bg.wasm'" not in js_text:
+        raise SystemExit("expected 'spinorama_bg.wasm' reference in spinorama.js")
+    js_text = js_text.replace("'spinorama_bg.wasm'", f"'{hashed_wasm}'")
+    js_hash = hashlib.sha256(js_text.encode("utf-8")).hexdigest()[:10]
+    hashed_js = f"spinorama.{js_hash}.js"
+    (out_dir / hashed_js).write_text(js_text, encoding="utf-8")
+    js_path.unlink()
+
+    html_src = pathlib.Path("crates/spinorama-native-ui/web/index.html").read_text(encoding="utf-8")
+    html_out = (
+        html_src
+        .replace("__SPINORAMA_JS__", hashed_js)
+        .replace("__SPINORAMA_WASM__", hashed_wasm)
+    )
+    (out_dir / "index.html").write_text(html_out, encoding="utf-8")
+    PY
+    files=("$stage"/index.html "$stage"/spinorama.*.js "$stage"/spinorama_bg.*.wasm "$stage"/fonts/*.ttf)
+    gzip -9 -k -f "${files[@]}"
+    brotli -q 11 -k -f "${files[@]}"
+    rm -rf build/wasm
+    mv "$stage" build/wasm
+    ls -lh build/wasm/ build/wasm/fonts/
+
+# Build and deploy the GPUI WebGPU/WASM preview to web01.spin (dev.spinorama.org/app/).
 [group('deploy')]
 deploy-wasm-dev: build-wasm
-    rsync -arvz --delete -e 'ssh -oBatchMode=yes -oConnectTimeout=10' \
+    rsync -arvz --delay-updates --delete-after -e 'ssh -oBatchMode=yes -oConnectTimeout=10' \
         ./build/wasm/ web01.spin:/var/www/html/spinorama-dev/app/
 
-# Build the Linux toolchain on Horn, fetch it locally, and install it on dev.
+# Build the Linux toolchain on spin.local, fetch it locally, and install it on dev (web01.spin).
 [group('deploy')]
 deploy-binaries-dev:
     sh scripts/deploy_binaries.sh dev
 
-# Build the Linux API on Horn, fetch it locally, and install it on production.
+# Build the Linux API on spin.local, fetch it locally, and install it on prod (ovhspin).
 [group('deploy')]
 deploy-binaries-prod:
     sh scripts/deploy_binaries.sh prod
 
-# Build on Horn and install locally fetched binaries on both sites.
+# Build on spin.local and install locally fetched binaries on both dev and prod.
 [group('deploy')]
 deploy-binaries-all:
     sh scripts/deploy_binaries.sh all
 
-# Stage private API data and nginx files on production; prints installation commands.
+# Stage private API data and nginx files on prod (ovhspin); prints activation commands.
 [group('deploy')]
 stage-api-prod:
     bash scripts/update_api_ovh.sh
@@ -342,14 +423,14 @@ stage-api-prod:
 _ensure-dist:
     @test -f dist/index.html || {{ quote(just_executable()) }} --justfile {{ quote(justfile()) }} build-dev
 
-# Serve dist with CORS and disabled caching on DEV_HOST:DEV_PORT.
-[group('deploy')]
+# Serve dist locally with CORS and disabled caching on DEV_HOST:DEV_PORT.
+[group('dev')]
 serve: _ensure-dist
     @echo "Serving $PWD/dist at $DEV_URL"
     @cd dist && "$PYTHON" {{ quote(root / "scripts/debug_server.py") }} --ip="$DEV_HOST" --port="$DEV_PORT"
 
-# Serve existing graphs with the local API and live graph preference scripts.
-[group('deploy')]
+# Serve existing graphs locally with the API and live graph preference scripts.
+[group('dev')]
 graph-dev: workspace-build _ensure-dist
     @test -d dist-private/speakers || { echo "Graph traces missing; run just graphs first"; exit 1; }
     @cd dist && SPINORAMA_COMPARE_MAX_RENDERS_PER_MIN="$GRAPH_DEV_RENDER_LIMIT" "$PYTHON" {{ quote(root / "scripts/debug_server.py") }} --ip="$DEV_HOST" --port="$DEV_PORT" --graph-api={{ quote(target_dir / "release/spinorama-api") }}
@@ -367,13 +448,13 @@ graph-variants: _require-speaker graphs
 test-graph-dev:
     SPINORAMA_GRAPH_URL="$DEV_URL" node scripts/check_graph_preferences.mjs
 
-# Build local assets and start the graph-enabled development server.
+# Alias for deploy-local.
 [group('dev')]
-dev: build-dev graph-dev
+dev: deploy-local
 
-# Alias for the local build-and-run workflow.
+# Alias for deploy-local.
 [group('dev')]
-run: dev
+run: deploy-local
 
 # Run Rust, Python, and frontend test suites.
 [group('test')]
@@ -554,6 +635,7 @@ _update workflow *args:
     elapsed "Updating $workflow for $site"
 
     export SPINORAMA_RENDER_IMAGES="${SPINORAMA_RENDER_IMAGES:-$RENDER_IMAGES_BIN}"
+    export SPINORAMA_EMIT_PUBLIC_IMAGES="${SPINORAMA_EMIT_PUBLIC_IMAGES:-0}"
     export PYTHONPATH=src:src/website:src/spinorama:.
     if [[ $workflow == website || -z ${THEPYTHON:-} ]]; then
         if [[ -x .venv312/bin/python ]]; then THEPYTHON=.venv312/bin/python
@@ -563,18 +645,32 @@ _update workflow *args:
     fi
     export THEPYTHON
     release="$CARGO_TARGET_DIR/release"
-    if ((build)); then {{ quote(just_executable()) }} workspace-build renderer-build; fi
-    [[ -x $SPINORAMA_RENDER_IMAGES ]] || { echo "Missing renderer: $SPINORAMA_RENDER_IMAGES" >&2; exit 1; }
+    if ((build)); then
+        if [[ $SPINORAMA_EMIT_PUBLIC_IMAGES == 1 ]]; then
+            {{ quote(just_executable()) }} workspace-build renderer-build
+        else
+            {{ quote(just_executable()) }} workspace-build
+        fi
+    fi
+    if [[ $SPINORAMA_EMIT_PUBLIC_IMAGES == 1 ]]; then
+        [[ -x $SPINORAMA_RENDER_IMAGES ]] || { echo "Missing renderer: $SPINORAMA_RENDER_IMAGES" >&2; exit 1; }
+    fi
 
     if [[ $workflow == website ]]; then
         step 'Checking speaker metadata' "$release/generate-graph" --metadata-dir datas/measurements --check-meta
         ./scripts/update_pictures.sh
+        speaker_image_flags=()
+        headphone_image_flags=(--no-public-images)
+        if [[ $SPINORAMA_EMIT_PUBLIC_IMAGES == 1 ]]; then
+            speaker_image_flags=(--render-png --render-webp)
+            headphone_image_flags=(--render-images-bin "$SPINORAMA_RENDER_IMAGES" --render-webp)
+        fi
         step 'Generating speaker graphs' "$THEPYTHON" scripts/website_speaker_graphs.py "$release/generate-graph" \
-            --metadata-dir datas/measurements --data-dir . "${force[@]}" "${limit[@]}" --render-png --render-webp
+            --metadata-dir datas/measurements --data-dir . "${force[@]}" "${limit[@]}" "${speaker_image_flags[@]}"
         "$release/generate-meta" --metadata-dir datas/measurements --output-dir dist/json --private-output-dir dist-private/json --public-plot-dir dist/speakers
         step 'Computing headphone EQ' "$release/generate-peq-headphone" --batch "${force[@]}"
         "$release/generate-headphone-meta" --datas-dir ./datas --output-dir dist/json
-        "$release/generate-headphone-graph" --headphones "${force[@]}"
+        "$release/generate-headphone-graph" --headphones "${headphone_image_flags[@]}" "${force[@]}"
         step 'Generating radar graphs' "$release/generate-radar" --data-dir . "${force[@]}"
         "$release/generate-eq-compare" --data-dir . "${force[@]}" "${limit[@]}"
         "$THEPYTHON" ./scripts/generate_stats.py --print=eq_csv --log-level=ERROR > "build/spinorama.org-$(date +%F).csv" 2>&1
@@ -588,8 +684,12 @@ _update workflow *args:
         fi
         step 'Computing headphone EQ' "$release/generate-peq-headphone" --batch --jobs "$JOBS" "${eq_selection[@]}" "${force[@]}"
         "$release/generate-headphone-meta" --datas-dir ./datas --output-dir dist/json
+        headphone_image_flags=(--no-public-images)
+        if [[ $SPINORAMA_EMIT_PUBLIC_IMAGES == 1 ]]; then
+            headphone_image_flags=(--render-images-bin "$SPINORAMA_RENDER_IMAGES" --render-webp)
+        fi
         "$release/generate-headphone-graph" --headphones --data-dir . --jobs "$JOBS" \
-            --render-images-bin "$SPINORAMA_RENDER_IMAGES" --render-webp "${graph_selection[@]}" "${force[@]}"
+            "${headphone_image_flags[@]}" "${graph_selection[@]}" "${force[@]}"
     fi
 
     "$THEPYTHON" ./scripts/svg2symbols.py > build/website/symbols.html || { rm -f build/website/symbols.html; exit 1; }

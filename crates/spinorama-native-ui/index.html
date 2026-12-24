@@ -72,8 +72,9 @@
             ready.disconnect();
             showError('No compatible WebGPU adapter was found on this device.');
           } else {
-            const { default: init } = await import('./spinorama.js');
-            await init();
+            const mod = await import('./spinorama.js');
+            await mod.default();
+            if (typeof mod.start === 'function') mod.start();
             showApp();
           }
         }

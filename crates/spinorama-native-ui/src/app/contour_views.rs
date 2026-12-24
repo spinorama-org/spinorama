@@ -250,8 +250,10 @@ fn map_raster(
     axes: ContourAxes,
     colors: ContourColors,
 ) -> Option<image::RgbaImage> {
-    let width = grid.freq_count.clamp(512, 2048);
-    let height = grid.angle_count.clamp(180, 720);
+    let width = grid.freq_count.clamp(512, 1600);
+    let height = ((width as f32) / spinorama_dsp::plot_style::FREQ_PLOT_ASPECT)
+        .round()
+        .max(180.0) as usize;
     let centers = |start, end, count| {
         (0..count)
             .map(|i| super::interpolate_spl(start, end, (i as f64 + 0.5) / count as f64))

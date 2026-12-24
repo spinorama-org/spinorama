@@ -14,12 +14,14 @@ scp -o BatchMode=yes -o ConnectTimeout=10 "$REPO_ROOT/conf/etc/nginx/sites-avail
     "$REPO_ROOT/conf/etc/nginx/snippets/bot-protection-server.conf" \
     "$REPO_ROOT/conf/etc/nginx/snippets/deny-repository-metadata.conf" \
     "$REPO_ROOT/conf/etc/nginx/conf.d/bot-protection.conf" \
+    "$REPO_ROOT/conf/etc/nginx/conf.d/brotli.conf" \
+    "$REPO_ROOT/conf/etc/nginx/conf.d/gzip.conf" \
     "$DEV_NGINX_HOST:$stage/"
 
 ssh -o BatchMode=yes -o ConnectTimeout=10 "$DEV_NGINX_HOST" sh -s -- "$stage" <<'REMOTE'
 set -eu
 stage=$1
-configs="sites-available/spinorama-dev sites-available/measurements-dev snippets/portal-redirects-dev.conf snippets/spinorama-dev-cache.conf snippets/bot-protection-server.conf snippets/deny-repository-metadata.conf conf.d/bot-protection.conf"
+configs="sites-available/spinorama-dev sites-available/measurements-dev snippets/portal-redirects-dev.conf snippets/spinorama-dev-cache.conf snippets/bot-protection-server.conf snippets/deny-repository-metadata.conf conf.d/bot-protection.conf conf.d/brotli.conf conf.d/gzip.conf"
 for relative in $configs; do
     destination=/etc/nginx/$relative
     name=${relative##*/}

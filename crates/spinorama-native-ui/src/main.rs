@@ -8,7 +8,13 @@ fn main() {
 }
 
 #[cfg(target_family = "wasm")]
-#[wasm_bindgen::prelude::wasm_bindgen(start)]
+#[wasm_bindgen::prelude::wasm_bindgen]
+pub fn register_preloaded_font(name: &str, bytes: Vec<u8>) {
+    spinorama_native_ui::web_fonts::register_preloaded_font(name, bytes);
+}
+
+#[cfg(target_family = "wasm")]
+#[wasm_bindgen::prelude::wasm_bindgen]
 pub fn start() {
     gpui_miniapp::web_init();
     spinorama_native_ui::run_app();
