@@ -11,8 +11,7 @@ use crate::{
 };
 use d3rs::gpu3d::{Surface3DConfig, Surface3DElement, SurfacePlotType};
 use gpui::{
-    App, Entity, FontWeight, IntoElement, ObjectFit, RenderImage, RenderOnce, Window, div, img,
-    prelude::*, px,
+    App, Entity, FontWeight, IntoElement, RenderImage, RenderOnce, Window, div, prelude::*, px,
 };
 use gpui_ui_kit::theme::ThemeExt;
 use std::collections::HashSet;
@@ -21,7 +20,14 @@ use std::sync::Arc;
 enum Figure {
     Loading { _task: gpui::Task<()> },
     Plot(&'static crate::types::GraphDef, Box<PlotData>),
-    Raster(Arc<RenderImage>),
+    Contour {
+        grid: Arc<crate::api::ContourPlotData>,
+        raster: Arc<RenderImage>,
+    },
+    Globe {
+        axes: super::contour_views::ContourAxes,
+        raster: Arc<RenderImage>,
+    },
     Surface(Arc<super::Surface3DData>),
     Image(PlotImage),
     Unavailable,
@@ -101,19 +107,19 @@ impl RenderOnce for SpeakerFigure {
                             match def.renderer {
                                 GraphRenderer::Surface3d => {
                                     let grid = contour_plot_data(&value)?;
+                                    let axes = super::contour_views::ContourAxes::from_grid(&grid);
                                     return Ok(Figure::Surface(Arc::new(
-                                        super::contour_surface_data(&grid, None),
+                                        super::contour_surface_data(&grid, axes),
                                     )));
                                 }
-                                GraphRenderer::Contour | GraphRenderer::Sphere => {
+                                GraphRenderer::Contour => {
                                     let grid = contour_plot_data(&value)?;
                                     let colors = super::contour_views::ContourColors {
                                         palette: options.contour_palette,
                                         bands: options.contour_bands,
                                     };
-                                    let globe = def.renderer == GraphRenderer::Sphere;
                                     let rgba =
-                                        super::contour_views::preview_raster(&grid, colors, globe)
+                                        super::contour_views::preview_raster(&grid, colors, false)
                                             .ok_or("No measured contour")?;
                                     if !restricted
                                         && let Some(bytes) =
@@ -122,9 +128,37 @@ impl RenderOnce for SpeakerFigure {
                                         let _ = assets
                                             .save_generated_picture(&cache_url, &bytes, false);
                                     }
-                                    return Ok(Figure::Raster(Arc::new(RenderImage::new(vec![
-                                        image::Frame::new(rgba),
-                                    ]))));
+                                    return Ok(Figure::Contour {
+                                        grid: Arc::new(grid),
+                                        raster: Arc::new(RenderImage::new(vec![
+                                            image::Frame::new(rgba),
+                                        ])),
+                                    });
+                                }
+                                GraphRenderer::Sphere => {
+                                    let grid = contour_plot_data(&value)?;
+                                    let axes = super::contour_views::ContourAxes::from_grid(&grid)
+                                        .ok_or("No measured globe")?;
+                                    let colors = super::contour_views::ContourColors {
+                                        palette: options.contour_palette,
+                                        bands: options.contour_bands,
+                                    };
+                                    let rgba =
+                                        super::contour_views::preview_raster(&grid, colors, true)
+                                            .ok_or("No measured contour")?;
+                                    if !restricted
+                                        && let Some(bytes) =
+                                            crate::render::raster_cache::encode_bgra_png(&rgba)
+                                    {
+                                        let _ = assets
+                                            .save_generated_picture(&cache_url, &bytes, false);
+                                    }
+                                    return Ok(Figure::Globe {
+                                        axes,
+                                        raster: Arc::new(RenderImage::new(vec![
+                                            image::Frame::new(rgba),
+                                        ])),
+                                    });
                                 }
                                 _ => {
                                     let plot = parse_plot(&value)?;
@@ -184,19 +218,49 @@ impl RenderOnce for SpeakerFigure {
                 super::published_picture::plot_picture(image.value.clone(), width)
                     .max_h(px(height)),
             ),
-            Figure::Raster(raster) => body.child(
-                img(raster.clone())
-                    .w(px(width))
-                    .h(px(height))
-                    .object_fit(ObjectFit::Contain),
-            ),
+            Figure::Contour { grid, raster } => {
+                let theme = cx.theme();
+                body.child(
+                    div().w(px(width)).h(px(height)).child(
+                        super::render_contour_2d_preview(
+                            grid,
+                            raster.clone(),
+                            options,
+                            (width, height),
+                            &theme,
+                        ),
+                    ),
+                )
+            }
+            Figure::Globe { axes, raster } => {
+                let theme = cx.theme();
+                body.child(
+                    div().w(px(width)).h(px(height)).child(
+                        super::contour_views::globe::render_globe_preview(
+                            *axes,
+                            raster.clone(),
+                            options,
+                            (width, height),
+                            &theme,
+                        ),
+                    ),
+                )
+            }
             Figure::Surface(data) => {
                 let bg = cx.theme().surface;
                 let config = Surface3DConfig::new()
                     .colormap(options.contour_palette.surface_colormap())
+                    .color_bands(if options.contour_bands {
+                        super::contour_views::CONTOUR_BAND_COUNT
+                    } else {
+                        0
+                    })
                     .background_color(bg.r, bg.g, bg.b)
+                    .axis_text_scale(options.text_size.scale())
+                    .show_grid(options.grid)
+                    .show_colorbar(options.colorbar)
                     .plot_type(SurfacePlotType::Cartesian)
-                    .show_colorbar(false);
+                    .camera_position(5.4, 45., 30.);
                 body.child(
                     div()
                         .w(px(width))

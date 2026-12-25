@@ -10,9 +10,10 @@ use crate::{
     comparison::{
         Comparison, PictureOptions, Presentation, Request, align_frequency_axes, image_url,
     },
-    render::{generic::render_generic_freq_chart, legend::LegendLayout},
+    render::{generic::render_ui_freq_chart, legend::LegendLayout},
     types::{
-        GraphDef, GraphDisplayOptions, PlotData, apply_display_options, graph_for_measurement,
+        GraphDef, GraphDisplayOptions, GraphRenderer, PlotData, apply_display_options,
+        graph_for_measurement,
     },
 };
 use gpui::{
@@ -106,6 +107,82 @@ fn prepare_paired_curves(
     align_frequency_axes(original, equalized, def, options);
 }
 
+fn parse_directivity_angle(name: &str) -> Option<f64> {
+    let trimmed = name.trim();
+    if trimmed.eq_ignore_ascii_case("on axis") {
+        return Some(0.0);
+    }
+    trimmed
+        .trim_end_matches('°')
+        .replace('−', "-")
+        .trim()
+        .parse::<f64>()
+        .ok()
+        .filter(|angle| angle.is_finite())
+}
+
+fn align_preview_trace_styles(
+    plot: &mut PlotData,
+    def: &GraphDef,
+    options: GraphDisplayOptions,
+    theme: &gpui_ui_kit::theme::Theme,
+) {
+    match def.renderer {
+        GraphRenderer::Cea2034 => {
+            crate::render::adapt_plot_colors(plot, options.palette, theme);
+            // Match render_cea2034.rs: DI curves inherit their parent curve's color.
+            for (di, parent) in [
+                ("Early Reflections DI", "Early Reflections"),
+                ("Sound Power DI", "Sound Power"),
+            ] {
+                if let Some(color) = plot
+                    .traces
+                    .iter()
+                    .find(|trace| trace.name == parent && trace.fill.is_none())
+                    .map(|trace| trace.color)
+                {
+                    for trace in &mut plot.traces {
+                        if trace.name == di {
+                            trace.color = color;
+                        }
+                    }
+                }
+            }
+        }
+        GraphRenderer::Directivity => {
+            // Match render_directivity.rs: rainbow angle gradient, dashed negative angles,
+            // and 2.25 px On Axis / 1.8 px off-axis stroke weights.
+            let angles: Vec<Option<f64>> = plot
+                .traces
+                .iter()
+                .map(|trace| {
+                    (trace.fill.is_none() && trace.unmeasured_band().is_none())
+                        .then(|| parse_directivity_angle(&trace.name))
+                        .flatten()
+                })
+                .collect();
+            let max_abs_angle = angles
+                .iter()
+                .flatten()
+                .map(|angle| angle.abs())
+                .fold(0.0_f64, f64::max)
+                .max(1.0);
+            let width_scale = options.line_width.scale();
+            for (trace, angle) in plot.traces.iter_mut().zip(angles) {
+                if let Some(angle) = angle {
+                    let style = super::directivity_line_style(angle, max_abs_angle);
+                    trace.color = crate::render::curve_color(style.color, options.palette, theme);
+                    trace.dash = style.dashed.then(|| "dash".to_owned());
+                    trace.stroke_width = style.stroke_width * width_scale;
+                } else {
+                    trace.color = crate::render::curve_color(trace.color, options.palette, theme);
+                }
+            }
+        }
+        _ => crate::render::adapt_plot_colors(plot, options.palette, theme),
+    }
+}
+
 pub(super) fn frequency_chart(
     plot: &PlotData,
     def: &GraphDef,
@@ -116,7 +193,7 @@ pub(super) fn frequency_chart(
 ) -> Div {
     let theme = cx.theme();
     let mut plot = plot.clone();
-    crate::render::adapt_plot_colors(&mut plot, options.palette, &theme);
+    align_preview_trace_styles(&mut plot, def, options, &theme);
     let series: Vec<_> = plot
         .traces
         .iter()
@@ -147,13 +224,13 @@ pub(super) fn frequency_chart(
                         11.0,
                         FontWeight::NORMAL,
                         cx,
-                    ) + 26.0
+                    ) + 30.0
                 })
                 .sum();
             if total_entry_width <= width.max(1.0) {
-                24.0
+                28.0
             } else {
-                42.0
+                48.0
             }
         } else {
             0.0
@@ -167,24 +244,43 @@ pub(super) fn frequency_chart(
                 .id("graph-eq-legend")
                 .max_h(px(if side { height } else { legend_height }))
                 .overflow_y_scroll()
+                .px_2()
+                .py_1()
+                .bg(theme.muted)
+                .rounded_md()
                 .child(
                     div()
                         .flex()
                         .when(side, |el| el.flex_col())
                         .when(!side, |el| el.flex_wrap().justify_center())
                         .gap_x_2()
+                        .gap_y_0p5()
                         .text_xs()
+                        .text_color(theme.text_primary)
                         .children(series.iter().map(|trace| {
+                            let color = trace.color.to_rgba();
+                            let swatch = if trace.dash.is_some() {
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(2.0))
+                                    .children(
+                                        (0..3).map(|_| div().w(px(3.5)).h(px(2.5)).bg(color)),
+                                    )
+                                    .into_any_element()
+                            } else {
+                                div().w(px(14.0)).h(px(2.5)).bg(color).into_any_element()
+                            };
                             div()
                                 .flex()
                                 .items_center()
                                 .gap_1()
-                                .child(div().w_3().h(px(2.)).bg(trace.color.to_rgba()))
+                                .child(swatch)
                                 .child(layout.labels.format(&trace.name).to_owned())
                         })),
                 )
         });
-    let axis_height = crate::render::generic::preview_frequency_axis_height(
+    let axis_height = crate::render::generic::interactive_frequency_axis_height(
         layout.plot_width,
         options.text_size.scale(),
     );
@@ -200,7 +296,7 @@ pub(super) fn frequency_chart(
         target_aspect,
         1.0,
     );
-    let chart = render_generic_freq_chart(
+    let chart = render_ui_freq_chart(
         &plot,
         def,
         &HashSet::new(),
@@ -210,7 +306,7 @@ pub(super) fn frequency_chart(
         &options,
     );
     layout.arrange(
-        div().flex().flex_col().items_center(),
+        div().flex().flex_col().items_center().gap_1(),
         chart,
         legend.map(|legend| div().child(legend)),
     )

@@ -685,6 +685,216 @@ fn sample_spl_field(
     out
 }
 
+/// Render a full 2D contour preview (heatmap, overlaid grid, angle/frequency axes,
+/// and SPL colorbar) sized to fit an embedded gallery or details card.
+fn render_contour_2d_preview(
+    contour_data: &crate::api::ContourPlotData,
+    raster: Arc<RenderImage>,
+    display: crate::types::GraphDisplayOptions,
+    (width, height): (f32, f32),
+    theme: &Theme,
+) -> Div {
+    let axis_theme = ChartTheme::from_theme(theme);
+    let angle_min = contour_data
+        .angles
+        .iter()
+        .copied()
+        .fold(f64::INFINITY, f64::min);
+    let angle_max = contour_data
+        .angles
+        .iter()
+        .copied()
+        .fold(f64::NEG_INFINITY, f64::max);
+    let freq_min = contour_data
+        .freq
+        .iter()
+        .copied()
+        .fold(f64::INFINITY, f64::min);
+    let freq_max = contour_data
+        .freq
+        .iter()
+        .copied()
+        .fold(f64::NEG_INFINITY, f64::max);
+    if !angle_min.is_finite()
+        || !angle_max.is_finite()
+        || !freq_min.is_finite()
+        || !freq_max.is_finite()
+        || angle_min >= angle_max
+        || freq_min >= freq_max
+    {
+        return div().size_full().child(
+            img(raster).size_full().object_fit(ObjectFit::Contain),
+        );
+    }
+
+    let log_freq_min = freq_min.max(20.0).ln();
+    let log_freq_max = freq_max.min(20000.0).ln();
+    let card_scale = (width / 460.0).clamp(0.78, 1.0);
+    let text_scale = display.text_size.scale() * card_scale;
+    let label_sz = (11.0 * text_scale).round().max(8.0);
+    let title_sz = (12.0 * text_scale).round().max(9.0);
+    let gap = 4.0_f32;
+    let colors = contour_views::ContourColors {
+        palette: display.contour_palette,
+        bands: display.contour_bands,
+    };
+
+    let angle_axis_width = contour_angle_axis_config(label_sz, title_sz, Vec::new()).total_size();
+    let chart_width = (width - angle_axis_width - 8.0).max(40.0);
+
+    let colorbar_layout = ColorbarLayout::new(
+        display,
+        width.max(40.0),
+        (chart_width * 0.78).max(80.0),
+        (label_sz * 0.92).round().max(8.0),
+        (11.0 * card_scale).round().max(8.0),
+        Some(gap),
+    );
+    let colorbar_height = if display.colorbar {
+        gap + colorbar_layout.height()
+    } else {
+        0.0
+    };
+
+    let freq_ticks: Vec<f64> = (1..=9)
+        .map(|i| f64::from(i) * 100.0)
+        .chain((1..=9).map(|i| f64::from(i) * 1000.0))
+        .chain([10_000.0, 20_000.0])
+        .filter(|&f| f >= freq_min / 1.05 && f <= freq_max * 1.05)
+        .map(f64::ln)
+        .collect();
+    let minimum_gap = f64::from(label_sz * 3.2 / chart_width.max(1.0));
+    let marks = [
+        20.0_f64, 50.0, 100.0, 200.0, 500.0, 1000.0, 2000.0, 5000.0, 10_000.0, 20_000.0,
+    ];
+    let mut previous = f64::NEG_INFINITY;
+    let frequency_labels: Vec<f64> = marks
+        .into_iter()
+        .map(f64::ln)
+        .filter(|&f| (log_freq_min..=log_freq_max + 0.001).contains(&f))
+        .filter(|&f| {
+            let spaced = (f - previous) / (log_freq_max - log_freq_min).max(1e-6) >= minimum_gap;
+            if spaced {
+                previous = f;
+            }
+            spaced
+        })
+        .collect();
+    let frequency_labels = if frequency_labels.is_empty() {
+        vec![log_freq_min, log_freq_max]
+    } else {
+        frequency_labels
+    };
+    let frequency_axis = AxisConfig::bottom()
+        .with_tick_values(frequency_labels)
+        .with_formatter(|log_f| {
+            let f = log_f.exp();
+            if f >= 1000.0 {
+                format!("{:.0}k", f / 1000.0)
+            } else {
+                format!("{f:.0}")
+            }
+        })
+        .with_title("Frequency (Hz)")
+        .with_label_font_size(label_sz)
+        .with_title_font_size(title_sz);
+
+    let chart_height = (height - frequency_axis.total_size() - colorbar_height - gap).max(40.0);
+
+    let angle_ticks: Vec<f64> = (-180..=180)
+        .step_by(30)
+        .map(f64::from)
+        .filter(|&a| a >= angle_min && a <= angle_max)
+        .collect();
+    let angle_step = (((angle_max - angle_min) / 30.0)
+        * f64::from((label_sz + 3.0) / chart_height.max(1.0)))
+    .ceil()
+    .max(1.0)
+        * 30.0;
+    let angle_labels: Vec<f64> = angle_ticks
+        .iter()
+        .copied()
+        .filter(|a| a % angle_step == 0.0)
+        .collect();
+    let angle_axis_config = contour_angle_axis_config(label_sz, title_sz, angle_labels);
+
+    let freq_scale = LinearScale::new()
+        .domain(log_freq_min, log_freq_max)
+        .range(0.0, f64::from(chart_width));
+    let angle_scale = LinearScale::new()
+        .domain(angle_min, angle_max)
+        .range(0.0, f64::from(chart_height));
+
+    let field = div()
+        .w(px(chart_width))
+        .h(px(chart_height))
+        .relative()
+        .bg(theme.surface)
+        .child(
+            img(raster)
+                .absolute()
+                .inset_0()
+                .size_full()
+                .object_fit(ObjectFit::Fill),
+        )
+        .when(display.grid, |el| {
+            el.child(render_grid(
+                &freq_scale,
+                &angle_scale,
+                &GridConfig::lines_only()
+                    .with_vertical_values(freq_ticks.clone())
+                    .with_horizontal_values(angle_ticks.clone()),
+                chart_width,
+                chart_height,
+                &axis_theme,
+            ))
+        });
+
+    div()
+        .w_full()
+        .h_full()
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .gap(px(gap))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .flex()
+                        .child(render_axis(
+                            &angle_scale,
+                            &angle_axis_config,
+                            chart_height,
+                            &axis_theme,
+                        ))
+                        .child(field),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .child(div().flex_none().w(px(angle_axis_config.total_size())))
+                        .child(render_axis(
+                            &freq_scale,
+                            &frequency_axis,
+                            chart_width,
+                            &axis_theme,
+                        )),
+                ),
+        )
+        .when(display.colorbar, |el| {
+            el.child(render_contour_colorbar(
+                colorbar_layout,
+                true,
+                ColorbarColors::Contour(colors),
+                theme,
+            ))
+        })
+}
+
 /// Left angle-axis configuration for contour charts. The frequency
 /// axis below the field is offset by this config's `total_size()`,
 /// so both must come from the same object.

@@ -80,12 +80,33 @@ const MAX_IN_FLIGHT: usize = 3;
 enum Preview {
     Loading,
     Plot(Arc<PlotData>),
+    Contour {
+        grid: Arc<crate::api::ContourPlotData>,
+        raster: Arc<RenderImage>,
+    },
+    Globe {
+        axes: super::contour_views::ContourAxes,
+        raster: Arc<RenderImage>,
+    },
     Surface(Arc<super::Surface3DData>),
     Ready {
         thumbnail: Arc<RenderImage>,
         saved: Option<Arc<Image>>,
     },
     Unavailable(String),
+}
+
+impl Preview {
+    fn image_texture(&self) -> Option<Arc<RenderImage>> {
+        match self {
+            Self::Contour { raster, .. }
+            | Self::Globe { raster, .. }
+            | Self::Ready {
+                thumbnail: raster, ..
+            } => Some(raster.clone()),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -191,7 +212,10 @@ impl Gallery {
 
     #[cfg(all(target_os = "macos", feature = "capture-bench"))]
     pub(super) fn picture_preview(&self, index: usize) -> bool {
-        matches!(self.previews.get(&index), Some(Preview::Ready { .. }))
+        matches!(
+            self.previews.get(&index),
+            Some(Preview::Ready { .. } | Preview::Contour { .. } | Preview::Globe { .. })
+        )
     }
 
     fn select(&mut self, measurement: MeasurementRef, cx: &mut App) {
@@ -233,8 +257,8 @@ impl Gallery {
         let old = std::mem::take(&mut self.previews);
         cx.defer(move |cx| {
             for preview in old.values() {
-                if let Preview::Ready { thumbnail, .. } = preview {
-                    cx.drop_image(thumbnail.clone(), None);
+                if let Some(texture) = preview.image_texture() {
+                    cx.drop_image(texture, None);
                 }
             }
         });
@@ -403,8 +427,8 @@ impl SpinoramaApp {
             {
                 return true;
             }
-            if let Preview::Ready { thumbnail, .. } = preview {
-                cx.drop_image(thumbnail.clone(), None);
+            if let Some(texture) = preview.image_texture() {
+                cx.drop_image(texture, None);
             }
             false
         });
@@ -487,7 +511,9 @@ impl SpinoramaApp {
                                             assets.save_generated_picture(&key_url, &bytes, false);
                                     }
                                 }
-                                Preview::Ready { .. } => {
+                                Preview::Contour { .. }
+                                | Preview::Globe { .. }
+                                | Preview::Ready { .. } => {
                                     if let Ok(grid) = crate::api::contour_plot_data(&payload) {
                                         let colors = super::contour_views::ContourColors {
                                             palette: display.contour_palette,
@@ -1062,25 +1088,37 @@ fn preview_from_plot(
     match graph.renderer {
         GraphRenderer::Surface3d => {
             let grid = crate::api::contour_plot_data(payload)?;
+            let axes = super::contour_views::ContourAxes::from_grid(&grid);
             Ok(Preview::Surface(Arc::new(super::contour_surface_data(
-                &grid, None,
+                &grid, axes,
             ))))
         }
-        GraphRenderer::Contour | GraphRenderer::Sphere => {
+        GraphRenderer::Contour => {
             let grid = crate::api::contour_plot_data(payload)?;
             let colors = super::contour_views::ContourColors {
                 palette: display.contour_palette,
                 bands: display.contour_bands,
             };
-            let rgba = super::contour_views::preview_raster(
-                &grid,
-                colors,
-                graph.renderer == GraphRenderer::Sphere,
-            )
-            .ok_or("No measured contour")?;
-            Ok(Preview::Ready {
-                thumbnail: Arc::new(RenderImage::new(vec![image::Frame::new(rgba)])),
-                saved: None,
+            let rgba = super::contour_views::preview_raster(&grid, colors, false)
+                .ok_or("No measured contour")?;
+            Ok(Preview::Contour {
+                grid: Arc::new(grid),
+                raster: Arc::new(RenderImage::new(vec![image::Frame::new(rgba)])),
+            })
+        }
+        GraphRenderer::Sphere => {
+            let grid = crate::api::contour_plot_data(payload)?;
+            let axes = super::contour_views::ContourAxes::from_grid(&grid)
+                .ok_or("No measured globe")?;
+            let colors = super::contour_views::ContourColors {
+                palette: display.contour_palette,
+                bands: display.contour_bands,
+            };
+            let rgba = super::contour_views::preview_raster(&grid, colors, true)
+                .ok_or("No measured contour")?;
+            Ok(Preview::Globe {
+                axes,
+                raster: Arc::new(RenderImage::new(vec![image::Frame::new(rgba)])),
             })
         }
         _ => {
@@ -1176,18 +1214,39 @@ fn graph_card(
             height,
             cx,
         )),
+        Some(Preview::Contour { grid, raster }) => {
+            picture.child(super::render_contour_2d_preview(
+                grid,
+                raster.clone(),
+                live_options,
+                (plot_w, height),
+                &theme,
+            ))
+        }
+        Some(Preview::Globe { axes, raster }) => {
+            picture.child(super::contour_views::globe::render_globe_preview(
+                *axes,
+                raster.clone(),
+                live_options,
+                (plot_w, height),
+                &theme,
+            ))
+        }
         Some(Preview::Surface(data)) => {
             let generation = app
                 .upgrade()
                 .map(|app| app.read(cx).gallery.generation)
                 .unwrap_or_default();
+            let bg = theme.surface;
             let surface = window.use_keyed_state(
                 format!(
-                    "gallery-surface-{generation}-{index}-{:?}-{}-{}-{}",
+                    "gallery-surface-{generation}-{index}-{:?}-{:?}-{}-{}-{}-{:?}",
+                    theme.variant,
                     live_options.contour_palette,
                     live_options.contour_bands,
                     live_options.grid,
                     live_options.colorbar,
+                    live_options.text_size,
                 ),
                 cx,
                 |_, _| {
@@ -1198,9 +1257,12 @@ fn graph_card(
                         } else {
                             0
                         })
+                        .background_color(bg.r, bg.g, bg.b)
+                        .axis_text_scale(live_options.text_size.scale())
                         .show_grid(live_options.grid)
                         .show_colorbar(live_options.colorbar)
-                        .camera_position(7.8, 45., 30.);
+                        .plot_type(super::SurfacePlotType::Cartesian)
+                        .camera_position(5.4, 45., 30.);
                     super::Surface3DElement::new((**data).clone(), config)
                 },
             );

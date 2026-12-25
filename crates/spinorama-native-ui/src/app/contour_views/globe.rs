@@ -6,9 +6,10 @@ use crate::render::plot_text::paint_chart_text_at;
 use crate::utils::format_frequency;
 use d3rs::text::{GlyphTextConfig, HorizontalTextAnchor, VerticalTextAnchor};
 use gpui::prelude::*;
-use gpui::{Context, Div, PathBuilder, canvas, div, img, point, px};
+use gpui::{Context, Div, PathBuilder, RenderImage, canvas, div, img, point, px};
 use gpui_design::DesignExt;
-use gpui_ui_kit::theme::ThemeExt;
+use gpui_ui_kit::theme::{Theme, ThemeExt};
+use std::sync::Arc;
 
 pub(super) fn pick(axes: ContourAxes, x: f64, y: f64, center_angle: f64) -> ContourPoint {
     let dx = x - 0.5;
@@ -68,6 +69,179 @@ pub(super) fn globe_sample(
         .flatten()
 }
 
+fn globe_overlay_canvas(
+    axes: ContourAxes,
+    chosen: Option<ContourPoint>,
+    show_grid: bool,
+    label_size: f32,
+    theme: &Theme,
+) -> Div {
+    let grid_color = theme.border;
+    let text = GlyphTextConfig::horizontal(label_size, theme.text_primary);
+    div().absolute().inset_0().child(
+        canvas(
+            |_, _, _| (),
+            move |bounds, (), window, cx| {
+                let center = bounds.center();
+                let radius = f32::from(bounds.size.width) / 2.0;
+                let (low, high) = axes.log_frequency;
+                let radial = |frequency: f64| {
+                    radius * ((frequency.ln() - low) / (high - low)).clamp(0.0, 1.0) as f32
+                };
+                let at = |distance: f32, angle: f32| {
+                    let (sin, cos) = angle.to_radians().sin_cos();
+                    center + point(px(distance * cos), px(-distance * sin))
+                };
+                for angle in [-90.0_f32, 0.0, 90.0, 180.0] {
+                    if show_grid {
+                        let mut line = PathBuilder::stroke(px(1.0));
+                        line.move_to(center);
+                        line.line_to(at(radius, angle));
+                        if let Ok(path) = line.build() {
+                            window.paint_path(path, grid_color);
+                        }
+                    }
+                    let label = match angle {
+                        -90.0 => "−90°",
+                        0.0 => "0°",
+                        90.0 => "90°",
+                        _ => "±180°",
+                    };
+                    let margin = if angle == 180.0 { 1.55 } else { 1.15 };
+                    let p = at(radius + label_size * margin, angle);
+                    paint_chart_text_at(
+                        window,
+                        cx,
+                        label,
+                        p.x.into(),
+                        p.y.into(),
+                        &text,
+                        HorizontalTextAnchor::Middle,
+                        VerticalTextAnchor::Middle,
+                    );
+                }
+                let mut last_radius = -label_size * 2.0;
+                let frequencies = [100.0_f64, 1000.0, 10_000.0]
+                    .into_iter()
+                    .filter(|hz| low < hz.ln() && hz.ln() < high)
+                    .chain(std::iter::once(high.exp()));
+                for freq in frequencies {
+                    let ring_radius = radial(freq);
+                    if show_grid {
+                        let mut ring = PathBuilder::stroke(px(1.0));
+                        ring.move_to(at(ring_radius, 0.0));
+                        for angle in (5..=360).step_by(5) {
+                            ring.line_to(at(ring_radius, angle as f32));
+                        }
+                        if let Ok(path) = ring.build() {
+                            window.paint_path(path, grid_color);
+                        }
+                    }
+                    if ring_radius - last_radius >= label_size * 2.6 {
+                        let p = at(ring_radius, 45.0);
+                        let frequency = format_frequency(freq.round());
+                        let label = frequency
+                            .strip_suffix('k')
+                            .map_or_else(|| format!("{frequency} Hz"), |khz| format!("{khz} kHz"));
+                        paint_chart_text_at(
+                            window,
+                            cx,
+                            &label,
+                            p.x.into(),
+                            p.y.into(),
+                            &text,
+                            HorizontalTextAnchor::Middle,
+                            VerticalTextAnchor::Middle,
+                        );
+                        last_radius = ring_radius;
+                    }
+                }
+                if let Some(chosen) = chosen {
+                    let marker = at(radial(chosen.frequency), chosen.angle as f32);
+                    for (size, color) in [(6.0, gpui::black()), (4.0, gpui::white())] {
+                        let r = px(size);
+                        let mut diamond = PathBuilder::fill();
+                        diamond.move_to(point(marker.x, marker.y - r));
+                        diamond.line_to(point(marker.x + r, marker.y));
+                        diamond.line_to(point(marker.x, marker.y + r));
+                        diamond.line_to(point(marker.x - r, marker.y));
+                        diamond.close();
+                        if let Ok(path) = diamond.build() {
+                            window.paint_path(path, color);
+                        }
+                    }
+                }
+            },
+        )
+        .size_full(),
+    )
+}
+
+/// Render a full measured globe preview (circular heatmap, radial angle spokes,
+/// frequency rings, perimeter labels, and optional SPL colorbar) for gallery/details cards.
+pub(in crate::app) fn render_globe_preview(
+    axes: ContourAxes,
+    image: Arc<RenderImage>,
+    display: crate::types::GraphDisplayOptions,
+    (width, height): (f32, f32),
+    theme: &Theme,
+) -> Div {
+    let card_scale = (width / 460.0).clamp(0.78, 1.0);
+    let label_size = (11.0 * display.text_size.scale() * card_scale).round().max(8.0);
+    let gap = 4.0_f32;
+    let colors = ContourColors {
+        palette: display.contour_palette,
+        bands: display.contour_bands,
+    };
+    let colorbar_layout = super::super::ColorbarLayout::new(
+        display,
+        width.max(40.0),
+        (width * 0.72).max(80.0),
+        (label_size * 0.92).round().max(8.0),
+        (11.0 * card_scale).round().max(8.0),
+        Some(gap),
+    );
+    let colorbar_height = if display.colorbar {
+        gap + colorbar_layout.height()
+    } else {
+        0.0
+    };
+    let size = width.min((height - colorbar_height).max(48.0));
+    let gutter = label_size * 2.4;
+    let diameter = (size - 2.0 * gutter).max(32.0);
+    let grid = globe_overlay_canvas(axes, None, display.grid, label_size, theme);
+    div()
+        .w_full()
+        .h_full()
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .gap(px(gap))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_center()
+                .size(px(diameter + 2.0 * gutter))
+                .child(
+                    div()
+                        .relative()
+                        .size(px(diameter))
+                        .child(img(image).size_full())
+                        .child(grid),
+                ),
+        )
+        .when(display.colorbar, |el| {
+            el.child(super::super::render_contour_colorbar(
+                colorbar_layout,
+                true,
+                super::super::ColorbarColors::Contour(colors),
+                theme,
+            ))
+        })
+}
+
 impl SpinoramaApp {
     pub(in crate::app) fn render_measured_globe_fallback(
         &self,
@@ -103,102 +277,7 @@ impl SpinoramaApp {
         let image = self.cached_contour_texture(Projection::Globe, colors, |grid| {
             Some(raster(grid, axes, colors))
         });
-        let grid_color = theme.border;
-        let text = GlyphTextConfig::horizontal(label_size, theme.text_primary);
-        let grid = canvas(
-            |_, _, _| (),
-            move |bounds, (), window, cx| {
-                let center = bounds.center();
-                let radius = f32::from(bounds.size.width) / 2.0;
-                let (low, high) = axes.log_frequency;
-                let radial = |frequency: f64| {
-                    radius * ((frequency.ln() - low) / (high - low)).clamp(0.0, 1.0) as f32
-                };
-                let at = |distance: f32, angle: f32| {
-                    let (sin, cos) = angle.to_radians().sin_cos();
-                    center + point(px(distance * cos), px(-distance * sin))
-                };
-                for angle in [-90.0_f32, 0.0, 90.0, 180.0] {
-                    if display.grid {
-                        let mut line = PathBuilder::stroke(px(1.0));
-                        line.move_to(center);
-                        line.line_to(at(radius, angle));
-                        if let Ok(path) = line.build() {
-                            window.paint_path(path, grid_color);
-                        }
-                    }
-                    let label = match angle {
-                        -90.0 => "−90°",
-                        0.0 => "0°",
-                        90.0 => "90°",
-                        _ => "±180°",
-                    };
-                    let margin = if angle == 180.0 { 1.55 } else { 1.15 };
-                    let p = at(radius + label_size * margin, angle);
-                    paint_chart_text_at(
-                        window,
-                        cx,
-                        label,
-                        p.x.into(),
-                        p.y.into(),
-                        &text,
-                        HorizontalTextAnchor::Middle,
-                        VerticalTextAnchor::Middle,
-                    );
-                }
-                let mut last_radius = -label_size * 2.0;
-                let frequencies = [100.0_f64, 1000.0, 10_000.0]
-                    .into_iter()
-                    .filter(|hz| low < hz.ln() && hz.ln() < high)
-                    .chain(std::iter::once(high.exp()));
-                for freq in frequencies {
-                    let ring_radius = radial(freq);
-                    if display.grid {
-                        let mut ring = PathBuilder::stroke(px(1.0));
-                        ring.move_to(at(ring_radius, 0.0));
-                        for angle in (5..=360).step_by(5) {
-                            ring.line_to(at(ring_radius, angle as f32));
-                        }
-                        if let Ok(path) = ring.build() {
-                            window.paint_path(path, grid_color);
-                        }
-                    }
-                    if ring_radius - last_radius >= label_size * 2.6 {
-                        let p = at(ring_radius, 45.0);
-                        let frequency = format_frequency(freq.round());
-                        let label = frequency
-                            .strip_suffix('k')
-                            .map_or_else(|| format!("{frequency} Hz"), |khz| format!("{khz} kHz"));
-                        paint_chart_text_at(
-                            window,
-                            cx,
-                            &label,
-                            p.x.into(),
-                            p.y.into(),
-                            &text,
-                            HorizontalTextAnchor::Middle,
-                            VerticalTextAnchor::Middle,
-                        );
-                        last_radius = ring_radius;
-                    }
-                }
-                let marker = at(radial(chosen.frequency), chosen.angle as f32);
-                for (size, color) in [(6.0, gpui::black()), (4.0, gpui::white())] {
-                    let r = px(size);
-                    let mut diamond = PathBuilder::fill();
-                    diamond.move_to(point(marker.x, marker.y - r));
-                    diamond.line_to(point(marker.x + r, marker.y));
-                    diamond.line_to(point(marker.x, marker.y + r));
-                    diamond.line_to(point(marker.x - r, marker.y));
-                    diamond.close();
-                    if let Ok(path) = diamond.build() {
-                        window.paint_path(path, color);
-                    }
-                }
-            },
-        )
-        .absolute()
-        .inset_0();
+        let grid = globe_overlay_canvas(axes, Some(chosen), display.grid, label_size, &theme);
 
         let gap = cx.design().spacing.control_gap;
         div().flex().justify_center().py(px(gap)).child(

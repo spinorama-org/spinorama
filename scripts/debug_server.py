@@ -75,14 +75,49 @@ class CORSRequestHandler(SimpleHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
-    def proxy_graph(self):
+    def do_POST(self):
+        path_only = self.path.split("?", 1)[0]
+        if self.graph_socket and path_only.startswith("/v1/"):
+            self.proxy_graph(method="POST")
+            return
+        self.send_error(405, "Method Not Allowed")
+
+    def proxy_graph(self, method="GET"):
         connection = UnixHTTPConnection(self.graph_socket)
         try:
-            connection.request("GET", self.path)
+            body_out = None
+            if method == "POST":
+                length = int(self.headers.get("Content-Length") or "0")
+                body_out = self.rfile.read(length) if length > 0 else b""
+            forwarded = {}
+            for name in (
+                "Authorization",
+                "Cookie",
+                "Content-Type",
+                "User-Agent",
+                "Referer",
+                "Origin",
+                "Accept-Encoding",
+                "Accept-Language",
+                "Sec-Fetch-Site",
+                "Sec-Fetch-Mode",
+                "Sec-Fetch-Dest",
+                "Sec-CH-UA",
+                "Priority",
+                "X-Spin-Session",
+            ):
+                value = self.headers.get(name)
+                if value:
+                    forwarded[name] = value
+            if body_out is not None:
+                forwarded["Content-Length"] = str(len(body_out))
+            client_ip = self.client_address[0] if getattr(self, "client_address", None) else "127.0.0.1"
+            forwarded["X-Real-IP"] = client_ip
+            connection.request(method, self.path, body=body_out, headers=forwarded)
             response = connection.getresponse()
             body = response.read()
             self.send_response(response.status)
-            for name in ("Content-Type", "Retry-After", "Link"):
+            for name in ("Content-Type", "Retry-After", "Link", "Set-Cookie"):
                 value = response.getheader(name)
                 if value:
                     self.send_header(name, value)
@@ -103,7 +138,7 @@ class CORSRequestHandler(SimpleHTTPRequestHandler):
         self.send_header("Access-Control-Allow-Origin", origin or "*")
         if origin:
             self.send_header("Vary", "Origin")
-        self.send_header("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, HEAD, OPTIONS")
         requested_headers = self.headers.get("Access-Control-Request-Headers")
         if requested_headers:
             self.send_header("Access-Control-Allow-Headers", requested_headers)

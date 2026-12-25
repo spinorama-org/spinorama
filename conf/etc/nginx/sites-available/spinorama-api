@@ -4,7 +4,7 @@ upstream app_server {
 
 server {
     include /etc/nginx/snippets/deny-repository-metadata.conf;
-    listen 443 ssl;
+    listen 443 ssl http2;
     server_name api.spinorama.org;
     access_log /var/log/nginx/spinorama-api.access.log spinorama_bot;
     error_log /var/log/nginx/spinorama-api.error.log;
@@ -20,8 +20,37 @@ server {
         limit_req_status 429;
         proxy_set_header Host $host;
         proxy_set_header X-Request-ID $request_id;
+        proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-HTTP-Proto $server_protocol;
+        proxy_set_header X-SSL-Proto $ssl_protocol;
+        proxy_set_header X-SSL-Cipher $ssl_cipher;
+        proxy_set_header X-SSL-Curves $ssl_curves;
+        proxy_set_header X-SSL-Session-Reused $ssl_session_reused;
+        proxy_hide_header X-Spin-Cohort;
+        proxy_request_buffering on;
+        proxy_cache off;
+        add_header Cache-Control "private, no-store" always;
+        proxy_redirect off;
+        proxy_pass http://app_server;
+    }
+
+    # Session bootstrap & PoW challenge: never cached.
+    location = /v1/session {
+        limit_req zone=spin_api_clients burst=10 nodelay;
+        limit_req_status 429;
+        proxy_set_header Host $host;
+        proxy_set_header X-Request-ID $request_id;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-HTTP-Proto $server_protocol;
+        proxy_set_header X-SSL-Proto $ssl_protocol;
+        proxy_set_header X-SSL-Cipher $ssl_cipher;
+        proxy_set_header X-SSL-Curves $ssl_curves;
+        proxy_set_header X-SSL-Session-Reused $ssl_session_reused;
+        proxy_hide_header X-Spin-Cohort;
         proxy_request_buffering on;
         proxy_cache off;
         add_header Cache-Control "private, no-store" always;
@@ -35,8 +64,15 @@ server {
         limit_req_status 429;
         proxy_set_header Host $host;
         proxy_set_header X-Request-ID $request_id;
+        proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-HTTP-Proto $server_protocol;
+        proxy_set_header X-SSL-Proto $ssl_protocol;
+        proxy_set_header X-SSL-Cipher $ssl_cipher;
+        proxy_set_header X-SSL-Curves $ssl_curves;
+        proxy_set_header X-SSL-Session-Reused $ssl_session_reused;
+        proxy_hide_header X-Spin-Cohort;
         proxy_request_buffering on;
         proxy_cache spin_compare_cache;
         proxy_cache_key "$host$request_uri";

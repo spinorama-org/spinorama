@@ -197,6 +197,7 @@ fn product_photo_path(url: &str) -> Option<&str> {
         .strip_prefix("pictures/")
 }
 
+#[cfg(not(target_family = "wasm"))]
 fn manufacturer_photo(published: &str) -> Option<&'static str> {
     let stem = urlencoding::decode(product_photo_path(published)?.strip_suffix(".webp")?).ok()?;
     Some(match stem.as_ref() {
@@ -232,6 +233,19 @@ fn manufacturer_photo(published: &str) -> Option<&'static str> {
     })
 }
 
+#[cfg(target_family = "wasm")]
+fn photo_fallback<'a>(
+    _current: &str,
+    _preferred: &str,
+    _published: &'a str,
+    _status: reqwest::StatusCode,
+) -> Option<&'a str> {
+    // Under COEP: require-corp in the browser, cross-origin fallbacks to
+    // www.spinorama.org or third-party manufacturer hosts are blocked by CORS.
+    None
+}
+
+#[cfg(not(target_family = "wasm"))]
 fn photo_fallback<'a>(
     current: &str,
     preferred: &str,

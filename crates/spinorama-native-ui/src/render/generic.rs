@@ -156,6 +156,32 @@ pub fn render_generic_freq_chart(
     )
 }
 
+/// Renders an embedded UI frequency chart (gallery, details, ref-vs-EQ cards)
+/// with the same compact axes, tick thinning, 11/12 px typography, tight gutters,
+/// and styled validity bands as the interactive single-graph view.
+pub(crate) fn render_ui_freq_chart(
+    plot: &PlotData,
+    def: &GraphDef,
+    hidden: &HashSet<String>,
+    chart_width: f32,
+    chart_height: f32,
+    ui_theme: &Theme,
+    options: &GraphDisplayOptions,
+) -> Div {
+    frequency_chart_impl(
+        plot,
+        def,
+        hidden,
+        (chart_width, chart_height),
+        ui_theme,
+        options,
+        (None, None),
+        false,
+        false,
+        true,
+    )
+}
+
 /// Renders the Settings example preview chart, preserving its single sample
 /// annotation even inside the compact preview box so users can preview the toggle.
 pub(crate) fn render_settings_example_freq_chart(
@@ -176,6 +202,7 @@ pub(crate) fn render_settings_example_freq_chart(
         options,
         (None, None),
         false,
+        true,
         true,
     )
 }
@@ -394,6 +421,7 @@ pub(crate) fn frequency_chart_full(
         cursor_and_overlay,
         compact_band_key,
         false,
+        false,
     )
 }
 
@@ -411,13 +439,15 @@ fn frequency_chart_impl(
     (cursor, overlay): (Option<FrequencyCursor>, Option<gpui::AnyElement>),
     compact_band_key: bool,
     allow_small_annotations: bool,
+    ui_style: bool,
 ) -> Div {
     let theme = ChartTheme::from_theme(ui_theme);
     let scale = (chart_width / 800.0).clamp(0.7, 1.2);
     let interactive = cursor.is_some();
-    let compact_axes = interactive || chart_width < 420.;
+    let styled_ui = interactive || ui_style;
+    let compact_axes = styled_ui || chart_width < 420.;
     let text_scale = options.text_size.scale();
-    let (label_size, title_size) = if interactive {
+    let (label_size, title_size) = if styled_ui {
         (11.0 * text_scale, 12.0 * text_scale)
     } else {
         preview_axis_fonts(chart_width, text_scale)
@@ -589,7 +619,7 @@ fn frequency_chart_impl(
         .collect();
     for (idx, trace) in visible_scatter.iter().enumerate() {
         let Some(fill) = trace.fill else { continue };
-        if interactive && trace.unmeasured_band().is_some() {
+        if styled_ui && trace.unmeasured_band().is_some() {
             continue;
         }
         let fill_domain = if trace.secondary_axis && has_secondary {
@@ -676,7 +706,7 @@ fn frequency_chart_impl(
                 .bg(theme.line_color)
         })
     };
-    let bands: Vec<_> = if interactive {
+    let bands: Vec<_> = if styled_ui {
         visible_scatter
             .iter()
             .enumerate()
@@ -1077,7 +1107,7 @@ fn frequency_chart_impl(
         x_title = "Frequency (Hz) · Shading outside the valid range".to_owned();
     }
     let compact_frequency_labels = interactive && x_domain.1 - x_domain.0 < 1000.0;
-    let x_formatter = if interactive {
+    let x_formatter = if styled_ui {
         formatter_for(x_domain)
     } else {
         fmt

@@ -1,7 +1,7 @@
 // Rust guideline compliant 2026-10-09
 
 mod cut;
-mod globe;
+pub(super) mod globe;
 mod values;
 
 use super::{CONTOUR_SPL_RANGE, SpinoramaApp, axis_bracket, navigation::Page};
