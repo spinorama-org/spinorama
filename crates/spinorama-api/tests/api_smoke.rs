@@ -448,12 +448,24 @@ fn api_smoke() {
     let eac_filters = "/graph-render/graph.webp?measurement=filters_spin_noeq&w=900\
         &speaker=Test%20Speaker&origin=ErinsAudioCorner&version=filters";
     let (status, headers, body) = request_raw(eac_filters);
-    assert_eq!(status, 404, "restricted origin filters must not render: {headers}");
+    assert_eq!(
+        status, 404,
+        "restricted origin filters must not render: {headers}"
+    );
     assert_ne!(body.get(..4), Some(b"RIFF".as_slice()));
     let (status, headers, body) = request_app(eac_filters, Some(APP_TOKEN));
-    assert_eq!(status, 200, "authorized origin filters must render: {headers}");
-    assert!(headers.contains("Cache-Control: private, no-store"), "{headers}");
-    assert!(!headers.contains("Access-Control-Allow-Origin:"), "{headers}");
+    assert_eq!(
+        status, 200,
+        "authorized origin filters must render: {headers}"
+    );
+    assert!(
+        headers.contains("Cache-Control: private, no-store"),
+        "{headers}"
+    );
+    assert!(
+        !headers.contains("Access-Control-Allow-Origin:"),
+        "{headers}"
+    );
     assert_eq!(&body[..4], b"RIFF");
     let asr_filters = "/graph-render/graph.webp?measurement=filters_spin_noeq&w=900\
         &speaker=Test%20Speaker&origin=ASR&version=filters";
@@ -561,6 +573,84 @@ fn api_smoke() {
         "{headers}"
     );
     assert_eq!(&body[..4], b"RIFF");
+
+    // WASM session PoW bootstrap (/v1/session) and canary scraper trap (429).
+    let (status, ch_headers, ch_body) = request_raw("/v1/session");
+    assert_eq!(status, 200, "session challenge: {ch_headers}");
+    assert!(ch_headers.contains("Cache-Control: private, no-store"));
+    let ch_json: serde_json::Value = serde_json::from_slice(&ch_body).expect("challenge JSON");
+    let challenge = ch_json["challenge"].as_str().expect("challenge token");
+    let difficulty = u8::try_from(ch_json["difficulty"].as_u64().unwrap_or(0)).unwrap_or(0);
+    let caps: u8 = 5; // CAP_HARDWARE_WEBGPU | CAP_COOP_SAB
+    let mut counter: u64 = 0;
+    loop {
+        use sha2::{Digest as _, Sha256};
+        let digest = Sha256::digest(format!("{challenge}:{counter}:{caps}").as_bytes());
+        let mut zeros = 0u32;
+        for &b in &digest {
+            if b == 0 {
+                zeros += 8;
+            } else {
+                zeros += b.leading_zeros();
+                break;
+            }
+        }
+        if zeros >= u32::from(difficulty) {
+            break;
+        }
+        counter += 1;
+    }
+    let post_body = serde_json::json!({
+        "challenge": challenge,
+        "counter": counter,
+        "capabilities": caps,
+    })
+    .to_string();
+    {
+        let mut stream = TcpStream::connect(("127.0.0.1", PORT)).expect("connect");
+        stream
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .expect("timeout");
+        stream
+            .write_all(
+                format!(
+                    "POST /v1/session HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                    post_body.len(),
+                    post_body
+                )
+                .as_bytes(),
+            )
+            .expect("write session POST");
+        let mut raw = String::new();
+        stream.read_to_string(&mut raw).expect("read session POST");
+        assert!(raw.starts_with("HTTP/1.1 200 OK"), "session POST: {raw}");
+        assert!(
+            raw.contains("Set-Cookie: spin_sid="),
+            "missing Set-Cookie: {raw}"
+        );
+    }
+    // Hit canary speaker from an isolated X-Real-IP so loopback tests stay unaffected.
+    {
+        let mut stream = TcpStream::connect(("127.0.0.1", PORT)).expect("connect");
+        stream
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .expect("timeout");
+        stream
+            .write_all(
+                b"GET /v1/speaker/Spinorama%20Calibration%20Canary/version/asr/measurements/CEA2034 HTTP/1.1\r\n\
+                  Host: measurements.spinorama.org\r\n\
+                  X-Real-IP: 203.0.113.200\r\n\
+                  User-Agent: Mozilla/5.0 Chrome/131.0.0.0\r\n\r\n",
+            )
+            .expect("write canary GET");
+        let mut raw = String::new();
+        stream.read_to_string(&mut raw).expect("read canary GET");
+        assert!(
+            raw.starts_with("HTTP/1.1 429 Too Many Requests"),
+            "canary must trigger 429: {raw}"
+        );
+        assert!(raw.contains("Retry-After:"), "missing Retry-After: {raw}");
+    }
 
     // Reject oversized and ambiguous framing before allocating or routing a body.
     for headers in [

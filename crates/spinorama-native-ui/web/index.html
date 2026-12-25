@@ -153,6 +153,24 @@
             for (const [name, bytes] of readyFonts) {
               mod.register_preloaded_font(name, bytes);
             }
+            if (typeof mod.set_web_capabilities === 'function') {
+              let caps = 0;
+              const info = adapter.info || {};
+              const label = `${info.vendor || ''} ${info.architecture || ''} ${info.description || ''}`.toLowerCase();
+              const isSoftware = Boolean(adapter.isFallbackAdapter) ||
+                label.includes('swiftshader') ||
+                label.includes('llvmpipe') ||
+                label.includes('lavapipe') ||
+                label.includes('microsoft basic render');
+              caps |= isSoftware ? 2 : 1;
+              if (window.crossOriginIsolated && typeof SharedArrayBuffer !== 'undefined') {
+                caps |= 4;
+              }
+              if (navigator.webdriver) {
+                caps |= 8;
+              }
+              mod.set_web_capabilities(caps);
+            }
             mod.start();
           }
         } catch (err) {

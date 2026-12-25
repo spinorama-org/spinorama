@@ -26,6 +26,12 @@ export SPINORAMA_COMPARE_CACHE="${SPINORAMA_COMPARE_CACHE:-$DIR/cache/compare}"
 # `public_api = false` measurements): set to the hex SHA-256 of the
 # app bearer token to enable; unset disables the routes (404).
 # export SPINORAMA_APP_TOKEN_SHA256="$(printf %s "$TOKEN" | sha256sum | cut -d' ' -f1)"
+# Anti-scraping cohort detector: "enforce" (default, returns 429 on
+# bulk database scraping / fake browsers / VPN rotation), "audit"
+# (log http.scraper.detected events without blocking), or "off".
+export SPINORAMA_BOT_MODE="${SPINORAMA_BOT_MODE:-enforce}"
+export SPINORAMA_BOT_BLOCK_SCORE="${SPINORAMA_BOT_BLOCK_SCORE:-100}"
+export SPINORAMA_POW_BITS="${SPINORAMA_POW_BITS:-16}"
 
 cd "$DIR"
 exec "$BIN" serve

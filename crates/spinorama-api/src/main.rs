@@ -6,6 +6,7 @@
 
 // Rust guideline compliant 2026-02-21
 
+mod bot_detect;
 mod compare;
 mod validate;
 
@@ -479,6 +480,8 @@ struct State {
     /// On-the-fly comparison pictures (`/compare.webp`): disk cache,
     /// render lock, and per-minute render budget.
     compare: compare::CompareState,
+    /// Bounded in-memory API scraper, fake-browser, and VPN-rotation detector.
+    detector: bot_detect::Detector,
     /// SHA-256 of the native-app bearer token (`SPINORAMA_APP_TOKEN_SHA256`,
     /// hex). `None` disables the `/v1/app` routes entirely.
     app_token_sha256: Option<[u8; 32]>,
@@ -542,6 +545,7 @@ fn load_state() -> Result<State> {
         }
         PathBuf::from("dist/pictures")
     });
+    let detector = bot_detect::Detector::new(&speakers.records);
     Ok(State {
         speakers,
         headphones,
@@ -555,6 +559,7 @@ fn load_state() -> Result<State> {
         compare: compare::CompareState::new(env_path("SPINORAMA_COMPARE_CACHE", || {
             PathBuf::from("dist/compare-cache")
         })),
+        detector,
         app_token_sha256: app_token_from_env()?,
     })
 }
@@ -714,8 +719,10 @@ fn reason(status: u16) -> &'static str {
     match status {
         200 => "OK",
         400 => "Bad Request",
+        401 => "Unauthorized",
         404 => "Not Found",
         405 => "Method Not Allowed",
+        429 => "Too Many Requests",
         500 => "Internal Server Error",
         503 => "Service Unavailable",
         _ => "OK",
@@ -1065,7 +1072,9 @@ fn graph_request_is_public(
     ) else {
         return false;
     };
-    let is_overview = query.get("kind").is_some_and(|kind| kind == "speaker-overview");
+    let is_overview = query
+        .get("kind")
+        .is_some_and(|kind| kind == "speaker-overview");
     let store = if query.get("kind").is_some_and(|kind| kind == "headphone") {
         &state.headphones
     } else {
@@ -1278,6 +1287,43 @@ fn route(state: &State, request: &Request) -> Response {
             }
         };
     }
+    if segments.as_slice() == ["v1", "session"] {
+        return match request.method.as_str() {
+            "GET" => {
+                let challenge = state.detector.issue_challenge(&request.headers);
+                let mut response = Response::json(200, &challenge);
+                response
+                    .extra_headers
+                    .push(("Cache-Control".to_owned(), "private, no-store".to_owned()));
+                response
+            }
+            "POST" => match state
+                .detector
+                .redeem_challenge(&request.headers, &request.body)
+            {
+                Ok((_, set_cookie, payload)) => {
+                    let mut response = Response::json(200, &payload);
+                    response.allow_wildcard_cors = false;
+                    response
+                        .extra_headers
+                        .push(("Cache-Control".to_owned(), "private, no-store".to_owned()));
+                    response
+                        .extra_headers
+                        .push(("Set-Cookie".to_owned(), set_cookie));
+                    response
+                }
+                Err(message) => {
+                    let mut response =
+                        Response::json(400, &serde_json::json!({ "detail": message }));
+                    response
+                        .extra_headers
+                        .push(("Cache-Control".to_owned(), "private, no-store".to_owned()));
+                    response
+                }
+            },
+            _ => Response::json(405, &serde_json::json!({ "detail": "Method Not Allowed" })),
+        };
+    }
     if request.method != "GET" && segments.as_slice() != ["v1", "validate"] {
         return Response::json(405, &serde_json::json!({ "detail": "Method Not Allowed" }));
     }
@@ -1287,7 +1333,15 @@ fn route(state: &State, request: &Request) -> Response {
         ["v1", "catalog", "headphones"] => state.headphones.catalog(app),
         ["v1", "brands"] => Response::json(200, &serde_json::json!(state.speakers.brands_for(app))),
         ["v1", "speakers"] => {
-            Response::json(200, &serde_json::json!(state.speakers.names_for(app)))
+            let mut names = state.speakers.names_for(app);
+            if !app
+                && state.detector.catalog.inject_canary
+                && !names.contains(&state.detector.catalog.canary_speaker)
+            {
+                names.push(state.detector.catalog.canary_speaker.clone());
+                names.sort();
+            }
+            Response::json(200, &serde_json::json!(names))
         }
         ["v1", "speaker", name, "metadata"] => match state.speakers.raw_record_for(name, app) {
             Some(raw) => Response::json_text(200, raw.clone()),
@@ -1683,7 +1737,48 @@ fn handle_stream<S: Read + Write + TryCloneStream>(state: &State, stream: S) {
                 .filter(|id| id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()))
                 .cloned()
                 .unwrap_or(local_id);
-            let mut response = route(state, &request);
+            let authorized = app_authorized(state, &request);
+            let bot_decision =
+                state
+                    .detector
+                    .evaluate(&request.segments, &request.headers, authorized);
+            if let Some(reasons) = &bot_decision.alert_reasons {
+                eprintln!(
+                    "{}",
+                    serde_json::json!({
+                        "event": "http.scraper.detected",
+                        "timestamp_unix_ms": timestamp.as_millis(),
+                        "timestamp_utc": utc_timestamp(UNIX_EPOCH + timestamp),
+                        "request_id": request_id,
+                        "cohort": bot_decision.cohort_tag,
+                        "verdict": bot_decision.verdict,
+                        "bot_score": bot_decision.score,
+                        "blocked": bot_decision.block,
+                        "unique_speakers": bot_decision.unique_speakers,
+                        "distinct_subnets": bot_decision.distinct_subnets,
+                        "reasons": reasons,
+                        "resource": request.segments.join("/").chars().take(512).collect::<String>(),
+                    })
+                );
+            }
+            let mut response = if bot_decision.block {
+                let mut throttled = Response::json(
+                    429,
+                    &serde_json::json!({
+                        "detail": "Bulk automated scraping detected. For bulk or commercial access, see LICENSE-DATA or contact pierre@spinorama.org."
+                    }),
+                );
+                throttled
+                    .extra_headers
+                    .push(("Cache-Control".to_owned(), "no-store".to_owned()));
+                throttled.extra_headers.push((
+                    "Retry-After".to_owned(),
+                    bot_decision.retry_after_secs.to_string(),
+                ));
+                throttled
+            } else {
+                route(state, &request)
+            };
             // Authenticated app payloads must never land in shared caches
             // or advertise wildcard CORS.
             if request.segments.len() >= 2
@@ -1701,6 +1796,9 @@ fn handle_stream<S: Read + Write + TryCloneStream>(state: &State, stream: S) {
             response
                 .extra_headers
                 .push(("X-Request-ID".to_owned(), request_id.clone()));
+            response
+                .extra_headers
+                .push(("X-Spin-Cohort".to_owned(), bot_decision.cohort_tag.clone()));
             let written = write_response(&mut writer, &response).is_ok();
             let cache = response
                 .extra_headers
@@ -1727,6 +1825,7 @@ fn handle_stream<S: Read + Write + TryCloneStream>(state: &State, stream: S) {
                     "resource": request.segments.join("/").chars().take(512).collect::<String>(),
                     "status": response.status, "duration_ms": started.elapsed().as_millis(),
                     "render_outcome": render_outcome, "response_written": written,
+                    "cohort": bot_decision.cohort_tag, "bot_score": bot_decision.score,
                 })
             );
         }

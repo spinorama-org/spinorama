@@ -46,6 +46,14 @@ pub(crate) fn get(url: impl reqwest::IntoUrl) -> reqwest::RequestBuilder {
     request
 }
 
+#[cfg(target_family = "wasm")]
+pub(crate) fn post_json(
+    url: impl reqwest::IntoUrl,
+    body: &serde_json::Value,
+) -> reqwest::RequestBuilder {
+    client().post(url).json(body)
+}
+
 pub(crate) async fn download(url: String, timeout_secs: u64) -> Result<Vec<u8>, String> {
     download_bytes(&url, timeout_secs)
         .await

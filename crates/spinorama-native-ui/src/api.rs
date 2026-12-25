@@ -4,8 +4,11 @@ use crate::types::DirectivityPlane;
 use base64::Engine as _;
 use ndarray::Array1;
 use serde_json::Value;
+#[cfg(any(test, target_family = "wasm"))]
+use sha2::{Digest as _, Sha256};
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, Ordering};
 
 #[derive(Debug, Clone)]
 pub struct Curve {
@@ -238,7 +241,144 @@ impl From<reqwest::Error> for ApiError {
     }
 }
 
+static WEB_CAPABILITIES: AtomicU8 = AtomicU8::new(1);
+
+/// Records coarse anonymous WebGPU/COOP capability flags from the WASM host page.
+pub fn set_web_capabilities(capabilities: u8) {
+    WEB_CAPABILITIES.store(capabilities, Ordering::Relaxed);
+}
+
+/// Solves the stateless `/v1/session` SHA-256 micro-Proof-of-Work challenge.
+/// Caps difficulty at 20 bits so a misconfigured server cannot stall the UI thread.
+#[cfg(any(test, target_family = "wasm"))]
+pub(crate) fn solve_session_pow(challenge: &str, capabilities: u8, difficulty: u8) -> Option<u64> {
+    if difficulty == 0 {
+        return Some(0);
+    }
+    if difficulty > 20 {
+        return None;
+    }
+    let max_iters = 1u64 << (u32::from(difficulty) + 4);
+    for counter in 0..max_iters {
+        let digest = Sha256::digest(format!("{challenge}:{counter}:{capabilities}").as_bytes());
+        let mut zeros = 0u32;
+        for &byte in &digest {
+            if byte == 0 {
+                zeros += 8;
+            } else {
+                zeros += byte.leading_zeros();
+                break;
+            }
+        }
+        if zeros >= u32::from(difficulty) {
+            return Some(counter);
+        }
+    }
+    None
+}
+
+#[cfg(target_family = "wasm")]
+mod wasm_session {
+    use super::{WEB_CAPABILITIES, api_url, solve_session_pow};
+    use serde_json::Value;
+    use std::future::Future;
+    use std::pin::Pin;
+    use std::sync::{Mutex, OnceLock};
+    use std::task::{Context, Poll, Waker};
+
+    enum Gate {
+        Idle,
+        InFlight(Vec<Waker>),
+        Ready,
+    }
+
+    fn gate() -> &'static Mutex<Gate> {
+        static GATE: OnceLock<Mutex<Gate>> = OnceLock::new();
+        GATE.get_or_init(|| Mutex::new(Gate::Idle))
+    }
+
+    struct WaitReady;
+
+    impl Future for WaitReady {
+        type Output = ();
+
+        fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+            let mut guard = gate().lock().unwrap_or_else(|e| e.into_inner());
+            match &mut *guard {
+                Gate::Ready | Gate::Idle => Poll::Ready(()),
+                Gate::InFlight(wakers) => {
+                    if !wakers.iter().any(|w| w.will_wake(cx.waker())) {
+                        wakers.push(cx.waker().clone());
+                    }
+                    Poll::Pending
+                }
+            }
+        }
+    }
+
+    /// Lazily establishes the `HttpOnly` `spin_sid` cookie before the first `/v1/`
+    /// data call on WASM, coalescing concurrent callers into one handshake.
+    pub(super) async fn ensure() {
+        let should_run = {
+            let mut guard = gate().lock().unwrap_or_else(|e| e.into_inner());
+            match &*guard {
+                Gate::Ready => return,
+                Gate::InFlight(_) => false,
+                Gate::Idle => {
+                    *guard = Gate::InFlight(Vec::new());
+                    true
+                }
+            }
+        };
+        if !should_run {
+            WaitReady.await;
+            return;
+        }
+
+        let _ = handshake().await;
+
+        let wakers = {
+            let mut guard = gate().lock().unwrap_or_else(|e| e.into_inner());
+            let prev = std::mem::replace(&mut *guard, Gate::Ready);
+            match prev {
+                Gate::InFlight(wakers) => wakers,
+                _ => Vec::new(),
+            }
+        };
+        for waker in wakers {
+            waker.wake();
+        }
+    }
+
+    async fn handshake() -> Option<()> {
+        let session_url = api_url("session").ok()?;
+        let resp = crate::public_http::get(&session_url).send().await.ok()?;
+        if !resp.status().is_success() {
+            return None;
+        }
+        let body: Value = resp.json().await.ok()?;
+        let challenge = body.get("challenge")?.as_str()?;
+        let difficulty = u8::try_from(body.get("difficulty")?.as_u64()?).ok()?;
+        let capabilities = WEB_CAPABILITIES.load(std::sync::atomic::Ordering::Relaxed);
+        let counter = solve_session_pow(challenge, capabilities, difficulty)?;
+        let payload = serde_json::json!({
+            "challenge": challenge,
+            "counter": counter,
+            "capabilities": capabilities,
+        });
+        let _ = crate::public_http::post_json(&session_url, &payload)
+            .send()
+            .await
+            .ok()?;
+        Some(())
+    }
+}
+
 async fn get_path_response(path: &str) -> Result<Value, ApiError> {
+    #[cfg(target_family = "wasm")]
+    if path != "session" {
+        wasm_session::ensure().await;
+    }
     let url = api_url(path).map_err(|error| ApiError::Message(error.into()))?;
     match get_inner(&url, None).await {
         Ok(value) => Ok(value),
@@ -1842,5 +1982,17 @@ mod tests {
     #[test]
     fn save_app_token_rejects_blank_input() {
         assert!(save_app_token("   ").is_err());
+    }
+
+    #[test]
+    fn solve_session_pow_satisfies_difficulty_and_rejects_excessive_caps() {
+        set_web_capabilities(5);
+        assert_eq!(WEB_CAPABILITIES.load(Ordering::Relaxed), 5);
+        assert_eq!(solve_session_pow("ch", 5, 0), Some(0));
+        assert_eq!(solve_session_pow("ch", 5, 21), None);
+        let counter = solve_session_pow("test-challenge-nonce", 5, 10).expect("10-bit PoW");
+        let digest = Sha256::digest(format!("test-challenge-nonce:{counter}:5").as_bytes());
+        assert_eq!(digest[0], 0);
+        assert!(digest[1].leading_zeros() >= 2);
     }
 }

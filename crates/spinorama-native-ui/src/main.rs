@@ -15,6 +15,12 @@ pub fn register_preloaded_font(name: &str, bytes: Vec<u8>) {
 
 #[cfg(target_family = "wasm")]
 #[wasm_bindgen::prelude::wasm_bindgen]
+pub fn set_web_capabilities(capabilities: u8) {
+    spinorama_native_ui::api::set_web_capabilities(capabilities);
+}
+
+#[cfg(target_family = "wasm")]
+#[wasm_bindgen::prelude::wasm_bindgen]
 pub fn start() {
     gpui_miniapp::web_init();
     spinorama_native_ui::run_app();
