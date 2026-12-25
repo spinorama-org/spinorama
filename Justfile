@@ -73,12 +73,12 @@ _ensure-js:
 # Build the optional Python annotation wheel with Maturin.
 [group('build')]
 annotation-wheel:
-    "$MATURIN" build --locked --release --manifest-path {{ quote(ANNOTATIONS_MANIFEST) }} --features python
+    "$MATURIN" build --release --manifest-path {{ quote(ANNOTATIONS_MANIFEST) }} --features python
 
 # Build and install the optional Python annotation extension with Maturin.
 [group('build')]
 rust-python:
-    "$MATURIN" develop --locked --release --manifest-path {{ quote(ANNOTATIONS_MANIFEST) }} --features python
+    "$MATURIN" develop --release --manifest-path {{ quote(ANNOTATIONS_MANIFEST) }} --features python
 
 # Install optional extensions for Python reference and parity tests.
 [group('build')]
@@ -86,12 +86,12 @@ python-reference:
     "$PYTHON" -m pip install -e '.[dev,reference]'
     cd src/spinorama/compute_scores_cython && "$PYTHON" setup.py build_ext --inplace
     "$MATURIN" develop --release --manifest-path src/spinorama/compute_scores_rust/Cargo.toml
-    "$MATURIN" develop --locked --release --manifest-path {{ quote(ANNOTATIONS_MANIFEST) }} --features python
+    "$MATURIN" develop --release --manifest-path {{ quote(ANNOTATIONS_MANIFEST) }} --features python
 
 # Type-check the whole Rust workspace.
 [group('build')]
 workspace-check:
-    "$CARGO" check --locked --workspace
+    "$CARGO" check --workspace
 
 # Check formatting of the whole Rust workspace.
 [group('build')]
@@ -101,22 +101,22 @@ workspace-fmt:
 # Lint the whole Rust workspace and deny warnings.
 [group('lint')]
 workspace-clippy:
-    "$CARGO" clippy --locked --workspace --all-targets -- -D warnings
+    "$CARGO" clippy --workspace --all-targets -- -D warnings
 
 # Run all Rust workspace tests.
 [group('test')]
 workspace-test:
-    "$CARGO" test --locked --workspace
+    "$CARGO" test --workspace
 
 # Build all release binaries of the Rust workspace.
 [group('build')]
 workspace-build:
-    "$CARGO" build --locked --release --workspace
+    "$CARGO" build --release --workspace
 
 # Build the macOS release GPUI image renderer from this workspace.
 [group('build')]
 renderer-build:
-    "$CARGO" build --locked --release -p spinorama-native-ui --bin spinorama-render-images --features capture-bench
+    "$CARGO" build --release -p spinorama-native-ui --bin spinorama-render-images --features capture-bench
 
 # Generate private graph payloads; optional SPEAKER and VERSION filters.
 [group('generate')]
@@ -299,9 +299,10 @@ build-wasm:
     #!/usr/bin/env bash
     set -euo pipefail
     RUSTUP_TOOLCHAIN=nightly CARGO_UNSTABLE_BUILD_STD=std,panic_abort \
-        cargo build --locked --profile wasm-release -p spinorama-native-ui --bin spinorama --target wasm32-unknown-unknown
+        cargo build --profile wasm-release -p spinorama-native-ui --bin spinorama --target wasm32-unknown-unknown
     mkdir -p build
     stage=$(mktemp -d build/.wasm.XXXXXX)
+    chmod 755 "$stage"
     trap 'rm -rf "$stage"' EXIT
     mkdir -p "$stage/fonts"
     wasm-bindgen --target web --out-dir "$stage" --no-typescript \
@@ -332,7 +333,6 @@ build-wasm:
                 "metadata",
                 "--format-version",
                 "1",
-                "--locked",
                 "--offline",
                 "--filter-platform",
                 "wasm32-unknown-unknown",
@@ -463,9 +463,36 @@ test: workspace-test test-python test-js
 # Replay native interactions on a Metal-capable Mac and compare reviewed screenshots.
 [group('test')]
 test-native-replay:
-    "$CARGO" build --locked -p spinorama-native-ui --features capture-bench --bin spinorama
+    "$CARGO" build -p spinorama-native-ui --features capture-bench --bin spinorama
     "$PYTHON" scripts/test_native_replay.py --binary {{ quote(NATIVE_TARGET_DIR / "debug/spinorama") }} --output {{ quote(NATIVE_TARGET_DIR / "native-replay") }} $NATIVE_REPLAY_FLAGS
     "$PYTHON" scripts/compare_native_visuals.py {{ quote(NATIVE_TARGET_DIR / "native-replay") }} $NATIVE_REPLAY_FLAGS
+
+# Capture a curated native UX review set across desktop, ultrawide, tablet, and phone viewports.
+[group('test')]
+visual-review-native out="target/visual-review-native":
+    "$CARGO" build -p spinorama-native-ui --features capture-bench --bin spinorama
+    mkdir -p {{ quote(out) }}
+    for f in \
+        native-browse-desktop-wide-dark-standard \
+        native-browse-desktop-ultrawide-dark-standard \
+        native-browse-tablet-landscape-dark-standard \
+        native-browse-narrow-dark-standard \
+        native-headphone-browse-desktop-wide-dark-standard \
+        native-cea2034-desktop-wide-dark-standard \
+        native-cea2034-narrow-dark-standard \
+        native-compare-desktop-wide-dark-standard \
+        native-compare-narrow-dark-standard \
+        native-statistics-desktop-wide-dark-standard \
+        native-room-fit-desktop-wide-dark-standard \
+        native-settings-index-desktop-wide-dark-standard \
+        native-settings-index-narrow-dark-standard; do \
+        {{ quote(NATIVE_TARGET_DIR / "debug/spinorama") }} --capture-visuals {{ quote(out) }} --filter "$f"; \
+    done
+
+# Serve build/wasm with COOP/COEP headers and run Playwright WebGPU visual smoke captures.
+[group('test')]
+test-wasm-visuals out="target/visual-review-wasm": _ensure-js
+    node scripts/test_wasm_visuals.mjs --output {{ quote(out) }}
 
 # Run the complete Python test suite.
 [group('test')]

@@ -529,10 +529,11 @@ impl SpinoramaApp {
                     Button::new(item.id(), item.label())
                         .selected(selected)
                         .full_width(true)
+                        .align_left(true)
                         .variant(if selected {
                             ButtonVariant::Primary
                         } else {
-                            ButtonVariant::Secondary
+                            ButtonVariant::Ghost
                         }),
                     item.label(),
                     cx,
@@ -593,6 +594,8 @@ impl SpinoramaApp {
                 } else {
                     section("settings-split")
                         .size_full()
+                        .max_w(px(960.0))
+                        .mx_auto()
                         .flex_row()
                         .child(
                             div()
@@ -653,42 +656,46 @@ impl SpinoramaApp {
                                 })
                                 .unwrap_or_default();
                             let entity = cx.entity().clone();
-                            ButtonSet::new("settings-theme")
-                                .options(
-                                    THEMES
-                                        .iter()
-                                        .map(|(_, name)| ButtonSetOption::new(*name, *name))
-                                        .collect(),
-                                )
-                                .selected(selected)
-                                .size(ButtonSetSize::Sm)
-                                .option_wrapper(|index, segment| {
-                                    let name = THEMES[index].1;
-                                    div()
-                                        .id(format!("settings-theme-{name}"))
-                                        .debug_selector(move || format!("settings-theme-{name}"))
-                                        .flex_none()
-                                        .child(segment)
-                                        .into_any_element()
-                                })
-                                .on_change(move |value, _, cx| {
-                                    let Some((choice, _)) =
-                                        THEMES.iter().find(|(_, name)| name == &value.as_ref())
-                                    else {
-                                        return;
-                                    };
-                                    let choice = *choice;
-                                    entity.update(cx, |app, cx| {
-                                        app.settings.notice = app
-                                            .local_state
-                                            .update(|preferences| {
-                                                preferences.appearance = Some(choice);
-                                                Ok(())
+                            div().flex().items_center().child(
+                                ButtonSet::new("settings-theme")
+                                    .options(
+                                        THEMES
+                                            .iter()
+                                            .map(|(_, name)| ButtonSetOption::new(*name, *name))
+                                            .collect(),
+                                    )
+                                    .selected(selected)
+                                    .size(ButtonSetSize::Sm)
+                                    .option_wrapper(|index, segment| {
+                                        let name = THEMES[index].1;
+                                        div()
+                                            .id(format!("settings-theme-{name}"))
+                                            .debug_selector(move || {
+                                                format!("settings-theme-{name}")
                                             })
-                                            .err();
-                                        cx.notify();
-                                    });
-                                })
+                                            .flex_none()
+                                            .child(segment)
+                                            .into_any_element()
+                                    })
+                                    .on_change(move |value, _, cx| {
+                                        let Some((choice, _)) =
+                                            THEMES.iter().find(|(_, name)| name == &value.as_ref())
+                                        else {
+                                            return;
+                                        };
+                                        let choice = *choice;
+                                        entity.update(cx, |app, cx| {
+                                            app.settings.notice = app
+                                                .local_state
+                                                .update(|preferences| {
+                                                    preferences.appearance = Some(choice);
+                                                    Ok(())
+                                                })
+                                                .err();
+                                            cx.notify();
+                                        });
+                                    }),
+                            )
                         },
                     )
                     .child(

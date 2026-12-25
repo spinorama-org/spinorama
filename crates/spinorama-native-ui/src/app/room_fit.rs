@@ -244,12 +244,10 @@ impl SpinoramaApp {
                 StepItem::new(label).status(status)
             })
             .collect();
-        let mut body = div()
-            .id("room-fit-body")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .p(px(cx.design().spacing.card_padding))
+        let mut inner = div()
+            .w_full()
+            .max_w(px(720.0))
+            .flex_none()
             .flex()
             .flex_col()
             .gap_3()
@@ -265,8 +263,8 @@ impl SpinoramaApp {
                         });
                     }),
             );
-        body = match step {
-            0 => body
+        inner = match step {
+            0 => inner
                 .child(
                     div()
                         .flex()
@@ -312,7 +310,7 @@ impl SpinoramaApp {
                     cx,
                     |app, index, _, _| app.room_fit_ui.furnishing = index,
                 )),
-            1 => body
+            1 => inner
                 .child(self.room_fit_input(
                     "room-fit-distance",
                     "Listening distance (m)",
@@ -321,7 +319,7 @@ impl SpinoramaApp {
                     |ui, v| ui.distance = v,
                 ))
                 .child(self.choose_room_fit_speaker(cx)),
-            _ => self.room_fit_results(body, cx),
+            _ => self.room_fit_results(inner, cx),
         };
         let can_advance = match step {
             0 => [
@@ -374,16 +372,40 @@ impl SpinoramaApp {
                     |app| app.room_fit_ui.step = 0,
                 ))
             });
+        let (inner, footer_nav) = if step < 2 {
+            (inner.child(div().pt_2().child(nav)), None)
+        } else {
+            (inner, Some(nav))
+        };
+        let body = div()
+            .id("room-fit-body")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .items_center()
+            .p(px(cx.design().spacing.card_padding))
+            .child(inner);
         div()
             .size_full()
             .flex()
             .flex_col()
             .child(self.render_navigation(cx))
             .child(body)
-            .child(div().p_4().child(nav))
+            .when_some(footer_nav, |el, nav| {
+                el.child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .justify_center()
+                        .p(px(cx.design().spacing.card_padding))
+                        .child(div().w_full().max_w(px(720.0)).child(nav)),
+                )
+            })
     }
 
-    fn room_fit_results(&mut self, body: Stateful<Div>, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn room_fit_results(&mut self, body: Div, cx: &mut Context<Self>) -> Div {
         let Some(room) = self.room_input() else {
             return body.child("Enter positive room dimensions and distance first.");
         };

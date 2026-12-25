@@ -325,8 +325,8 @@ impl ProductLayout {
         Self {
             columns,
             width: (available - gap * (columns - 1) as f32) / columns as f32,
-            // Leave space for the name and metrics beside or below the thumbnail.
-            height: if grid { 208.0 + gap } else { 88.0 },
+            // Leave enough height for title + 3-line score summary without clipping.
+            height: if grid { 228.0 + gap } else { 88.0 },
             gap,
         }
     }
@@ -618,8 +618,8 @@ impl BrowseRow {
 
 // Identity, four metrics, three secondary rows, and the footer at the grid's minimum width.
 // The published product photos are 340 × 510 and the website cards are 300 px wide.
-const CATALOG_PORTRAIT_RATIO: f32 = 1.5;
-const CATALOG_CARD_WIDTH: f32 = 300.0;
+const CATALOG_PORTRAIT_RATIO: f32 = 0.92;
+const CATALOG_CARD_WIDTH: f32 = 248.0;
 const CATALOG_CARD_DETAILS_HEIGHT: f32 = 306.0;
 const CATALOG_SPEC_LINE_HEIGHT: f32 = 22.0;
 
@@ -1243,7 +1243,7 @@ impl SpinoramaApp {
             Destination::Page(Page::Browse) => WebsiteIcon::Home,
             Destination::Page(Page::HeadphoneBrowse) => WebsiteIcon::Headphones,
             Destination::Page(Page::Compare) => WebsiteIcon::Compare,
-            Destination::Page(Page::Similar) => WebsiteIcon::Similar,
+            Destination::Page(Page::Similar) => WebsiteIcon::ChartLine,
             Destination::Page(Page::Ranking | Page::HeadphoneRanking) => WebsiteIcon::Table,
             Destination::Page(Page::Statistics) | Destination::Pareto => WebsiteIcon::Statistics,
             Destination::Equalizer(_) => WebsiteIcon::Sliders,
@@ -1872,6 +1872,36 @@ impl SpinoramaApp {
         }
     }
 
+    fn rail_navigation_selected(&self, destination: Destination, collapsed: bool) -> bool {
+        let section = match self.page {
+            Page::Speaker | Page::SpeakerInfo => self.speaker_back,
+            Page::SpeakerFilters(list) => list.page(),
+            Page::HeadphoneFilters(list) => list.page(),
+            Page::HeadphoneDetail => self.headphones.back,
+            page => page,
+        };
+        let section = if section == Page::RankingMeasurements {
+            Page::Ranking
+        } else {
+            section
+        };
+        match destination {
+            Destination::Page(Page::Browse) => section == Page::Browse,
+            Destination::Page(Page::Explore) => {
+                section == Page::Explore
+                    || (collapsed && matches!(section, Page::RoomFit | Page::HeadphoneRanking))
+            }
+            Destination::Page(Page::Saved) => {
+                matches!(section, Page::Saved | Page::LocalMeasurement)
+            }
+            Destination::Page(page) => section == page,
+            Destination::Equalizer(kind) => {
+                matches!(section, Page::EqLibrary | Page::EqPreset) && self.eq.kind == kind
+            }
+            Destination::Pareto => false,
+        }
+    }
+
     fn rail_navigation_item(
         &self,
         item: NavigationItem,
@@ -1879,7 +1909,7 @@ impl SpinoramaApp {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let theme = cx.theme();
-        let active = self.navigation_selected(item.destination);
+        let active = self.rail_navigation_selected(item.destination, collapsed);
         let icon = Self::destination_icon(item.destination);
         let activate = Rc::new(cx.listener(move |app, _: &(), window, cx| {
             app.open_destination(item.destination, window, cx);
@@ -3525,9 +3555,9 @@ impl SpinoramaApp {
                         let grid = self.browse.grid;
                         let available = self.content_width;
                         let columns = if grid {
-                            // The website centers its grid inside a padded desktop container.
+                            // Scale columns up to wide/ultrawide displays while keeping balanced margins.
                             let gutters = (available - 768.).clamp(0., 96.);
-                            let inner = (available - gutters).min(1344.);
+                            let inner = (available - gutters).min(2160.);
                             ((inner + 16.) / (CATALOG_CARD_WIDTH + 16.)).floor().max(1.) as usize
                         } else {
                             1

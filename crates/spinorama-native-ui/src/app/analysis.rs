@@ -1613,21 +1613,29 @@ impl SpinoramaApp {
                 panel.child(queries)
             })
         } else {
-            body.child(views)
-                .child(self.statistics_preset_buttons(cx))
-                .when(view == View::Custom, |el| {
-                    el.child(self.configure_statistics_button(cx))
-                })
-                .when(have_chart, |el| el.child(self.statistics_screen_picker(cx)))
-                .child(self.render_saved_views(SavedKind::Statistics, cx))
-                .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .gap_2()
-                        .child(filter_button)
-                        .children(self.statistics_link_button(cx)),
-                )
+            body.child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .child(views)
+                    .child(self.statistics_preset_buttons(cx))
+                    .when(view == View::Custom, |el| {
+                        el.child(self.configure_statistics_button(cx))
+                    }),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .when(have_chart, |el| el.child(self.statistics_screen_picker(cx)))
+                    .child(self.render_saved_views(SavedKind::Statistics, cx))
+                    .child(filter_button)
+                    .children(self.statistics_link_button(cx)),
+            )
         };
         let body = body
             .when(self.analysis.show_filters, |el| el.child(self.filters(cx)))

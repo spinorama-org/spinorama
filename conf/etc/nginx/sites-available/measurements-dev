@@ -33,6 +33,39 @@ server {
         try_files /measurements_home.html =404;
     }
 
+    # GPUI WebGPU/WASM preview: enable COOP/COEP for SharedArrayBuffer workers
+    # and serve pre-compressed .gz artifacts when present (dev nginx has no brotli module).
+    location ^~ /app/ {
+        include /etc/nginx/conf.d/headers-strict.conf;
+        add_header Cross-Origin-Opener-Policy "same-origin" always;
+        add_header Cross-Origin-Embedder-Policy "require-corp" always;
+        add_header Cross-Origin-Resource-Policy "same-origin" always;
+        add_header Cache-Control "no-store" always;
+        gzip_static on;
+        expires off;
+        try_files $uri $uri/ =404;
+
+        # Content-hashed WASM/JS bundles and static font files are immutable.
+        location ~* "\.(?:[0-9a-f]{8,}\.(?:wasm|js)|ttf|woff2)$" {
+            include /etc/nginx/conf.d/headers-strict.conf;
+            add_header Cross-Origin-Opener-Policy "same-origin" always;
+            add_header Cross-Origin-Embedder-Policy "require-corp" always;
+            add_header Cross-Origin-Resource-Policy "same-origin" always;
+            add_header Cache-Control "public, max-age=31536000, immutable" always;
+            gzip_static on;
+            expires 1y;
+            try_files $uri =404;
+        }
+    }
+
     include /etc/nginx/snippets/spinorama-dev-cache.conf;
     include /etc/nginx/snippets/bot-protection-server.conf;
+}
+
+server {
+    include /etc/nginx/snippets/deny-repository-metadata.conf;
+    listen 80;
+    listen [::]:80;
+    server_name measurements.dev.spinorama.org;
+    return 301 https://measurements.dev.spinorama.org$request_uri;
 }

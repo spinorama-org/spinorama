@@ -250,26 +250,64 @@ impl Store {
         }
     }
 
-    /// Whether `version` of `name` may be served by the public API.
-    /// Unknown products/versions fail closed: their pictures are
-    /// refused rather than rendered.
-    fn measurement_is_public(&self, name: &str, version: &str) -> bool {
+    /// Whether `(origin, version)` of `name` may be served by the public API.
+    /// Unknown products, mismatched origins, and unknown versions fail closed:
+    /// their pictures are refused rather than rendered.
+    fn measurement_is_public(
+        &self,
+        name: &str,
+        origin: &str,
+        version: &str,
+        is_overview: bool,
+    ) -> bool {
         let Some(record) = self.find_record_all(name) else {
             return false;
         };
         let Some(measurements) = record.get("measurements").and_then(Value::as_object) else {
             return false;
         };
-        if let Some(measurement) = measurements.get(base_version(version)) {
-            return can_distribute_measurement(measurement);
+        let requested_origin = vendor_stripped(origin);
+        if is_overview {
+            // Speaker overviews (`eq_compare`, `spider`) live at the speaker root
+            // (`origin=overview&version=overview`) and follow the default measurement.
+            return requested_origin == "overview"
+                && version == "overview"
+                && record
+                    .get("default_measurement")
+                    .and_then(Value::as_str)
+                    .and_then(|default| measurements.get(default))
+                    .is_some_and(can_distribute_measurement);
         }
-        // Derived views (`filters`, `overview`, EQ variants of an
-        // unlisted key) inherit the default measurement's flag.
-        record
-            .get("default_measurement")
+        if version == "filters" {
+            // Filter graphs live under `<speaker>/<origin>/filters/` and are shared
+            // across that origin's measurements. Require at least one measurement for
+            // the requested origin and fail closed if any measurement for that origin
+            // is restricted.
+            let mut matched = false;
+            for measurement in measurements.values() {
+                let meas_origin = measurement
+                    .get("origin")
+                    .and_then(Value::as_str)
+                    .map(vendor_stripped)
+                    .unwrap_or("");
+                if meas_origin == requested_origin {
+                    if !can_distribute_measurement(measurement) {
+                        return false;
+                    }
+                    matched = true;
+                }
+            }
+            return matched;
+        }
+        let Some(measurement) = measurements.get(base_version(version)) else {
+            return false;
+        };
+        let meas_origin = measurement
+            .get("origin")
             .and_then(Value::as_str)
-            .and_then(|default| measurements.get(default))
-            .is_some_and(can_distribute_measurement)
+            .map(vendor_stripped)
+            .unwrap_or("");
+        meas_origin == requested_origin && can_distribute_measurement(measurement)
     }
 }
 
@@ -643,6 +681,7 @@ struct Response {
     content_type: String,
     body: Vec<u8>,
     extra_headers: Vec<(String, String)>,
+    allow_wildcard_cors: bool,
 }
 
 impl Response {
@@ -652,6 +691,7 @@ impl Response {
             content_type: "application/json".to_owned(),
             body: serde_json::to_vec(value).unwrap_or_default(),
             extra_headers: Vec::new(),
+            allow_wildcard_cors: true,
         }
     }
 
@@ -661,6 +701,7 @@ impl Response {
             content_type: "application/json".to_owned(),
             body: text.into_bytes(),
             extra_headers: Vec::new(),
+            allow_wildcard_cors: true,
         }
     }
 
@@ -934,6 +975,7 @@ fn headphone_frequency_response(
         content_type: "text/csv; charset=utf-8".to_owned(),
         body: text.into_bytes(),
         extra_headers: Vec::new(),
+        allow_wildcard_cors: true,
     };
     cache_measurement(&mut response);
     license_header(&mut response, measurement);
@@ -1016,15 +1058,20 @@ fn graph_request_is_public(
     state: &State,
     query: &std::collections::HashMap<String, String>,
 ) -> bool {
-    let (Some(speaker), Some(version)) = (query.get("speaker"), query.get("version")) else {
+    let (Some(speaker), Some(origin), Some(version)) = (
+        query.get("speaker"),
+        query.get("origin"),
+        query.get("version"),
+    ) else {
         return false;
     };
+    let is_overview = query.get("kind").is_some_and(|kind| kind == "speaker-overview");
     let store = if query.get("kind").is_some_and(|kind| kind == "headphone") {
         &state.headphones
     } else {
         &state.speakers
     };
-    store.measurement_is_public(speaker, version)
+    store.measurement_is_public(speaker, origin, version, is_overview)
 }
 
 fn compare_request_is_public(
@@ -1032,13 +1079,16 @@ fn compare_request_is_public(
     query: &std::collections::HashMap<String, String>,
 ) -> bool {
     ["a", "b"].iter().all(|prefix| {
-        let (Some(speaker), Some(version)) = (
+        let (Some(speaker), Some(origin), Some(version)) = (
             query.get(&format!("{prefix}_speaker")),
+            query.get(&format!("{prefix}_origin")),
             query.get(&format!("{prefix}_version")),
         ) else {
             return false;
         };
-        state.speakers.measurement_is_public(speaker, version)
+        state
+            .speakers
+            .measurement_is_public(speaker, origin, version, false)
     })
 }
 
@@ -1086,6 +1136,7 @@ fn serve_picture(pictures_dir: &Path, filename: &str) -> Response {
                     "Cache-Control".to_owned(),
                     "public, max-age=86400".to_owned(),
                 )],
+                allow_wildcard_cors: true,
             };
         }
     }
@@ -1208,6 +1259,7 @@ fn route(state: &State, request: &Request) -> Response {
                         if picture.cache_hit { "hit" } else { "miss" }.to_owned(),
                     ),
                 ],
+                allow_wildcard_cors: public,
             },
             Err(failure) => {
                 let mut response = Response {
@@ -1215,6 +1267,7 @@ fn route(state: &State, request: &Request) -> Response {
                     content_type: "text/plain; charset=utf-8".to_owned(),
                     body: format!("{}\n", failure.message).into_bytes(),
                     extra_headers: Vec::new(),
+                    allow_wildcard_cors: public,
                 };
                 if let Some(retry) = failure.retry_after {
                     response
@@ -1418,6 +1471,7 @@ fn docs_response(kind: &str) -> Response {
         content_type: "text/html; charset=utf-8".to_owned(),
         body: html.as_bytes().to_vec(),
         extra_headers: Vec::new(),
+        allow_wildcard_cors: true,
     }
 }
 
@@ -1580,12 +1634,15 @@ fn read_request(reader: &mut BufReader<impl Read>) -> Result<Option<Request>> {
 
 fn write_response(writer: &mut impl Write, response: &Response) -> Result<()> {
     let mut head = format!(
-        "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Expose-Headers: Link\r\n",
+        "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n",
         response.status,
         reason(response.status),
         response.content_type,
         response.body.len()
     );
+    if response.allow_wildcard_cors {
+        head.push_str("Access-Control-Allow-Origin: *\r\nAccess-Control-Expose-Headers: Link\r\n");
+    }
     if !response
         .extra_headers
         .iter()
@@ -1627,11 +1684,13 @@ fn handle_stream<S: Read + Write + TryCloneStream>(state: &State, stream: S) {
                 .cloned()
                 .unwrap_or(local_id);
             let mut response = route(state, &request);
-            // Authenticated app payloads must never land in shared caches.
+            // Authenticated app payloads must never land in shared caches
+            // or advertise wildcard CORS.
             if request.segments.len() >= 2
                 && request.segments[0] == "v1"
                 && request.segments[1] == "app"
             {
+                response.allow_wildcard_cors = false;
                 response
                     .extra_headers
                     .retain(|(name, _)| !name.eq_ignore_ascii_case("Cache-Control"));

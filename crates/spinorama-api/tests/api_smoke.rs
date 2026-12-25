@@ -51,6 +51,13 @@ fn fixture() -> PathBuf {
     let eac_traces = blocked.join("traces");
     std::fs::create_dir_all(&eac_traces).expect("restricted traces");
     std::fs::write(eac_traces.join("CEA2034.json"), bundle_json()).expect("restricted bundle");
+    // Filter bundles for both ASR (public) and ErinsAudioCorner (restricted) on the mixed speaker.
+    for origin in ["ASR", "ErinsAudioCorner"] {
+        let filter_traces = dir.join(format!("speakers/Test Speaker/{origin}/filters/traces"));
+        std::fs::create_dir_all(&filter_traces).expect("filter traces");
+        std::fs::write(filter_traces.join("filters_spin_noeq.json"), bundle_json())
+            .expect("filter bundle");
+    }
 
     // Trace bundles for the /compare.webp overlay (one per speaker).
     for speaker in ["Test Speaker", "Old Speaker"] {
@@ -398,6 +405,10 @@ fn api_smoke() {
         headers.contains("Cache-Control: private, no-store"),
         "{headers}"
     );
+    assert!(
+        !headers.contains("Access-Control-Allow-Origin:"),
+        "authenticated app routes must not emit wildcard CORS: {headers}"
+    );
     // The app catalogue carries restricted measurements; the public
     // one asserted above does not.
     let (status, _, body) = request_app("/v1/app/catalog/speakers", Some(APP_TOKEN));
@@ -427,7 +438,37 @@ fn api_smoke() {
         headers.contains("Cache-Control: private, no-store"),
         "{headers}"
     );
+    assert!(
+        !headers.contains("Access-Control-Allow-Origin:"),
+        "restricted render must not emit wildcard CORS: {headers}"
+    );
     assert_eq!(&unlocked_color[..4], b"RIFF");
+    // Filter graphs on a mixed speaker with a public default must check the requested origin:
+    // restricted ErinsAudioCorner filters stay blocked anonymously while ASR filters work.
+    let eac_filters = "/graph-render/graph.webp?measurement=filters_spin_noeq&w=900\
+        &speaker=Test%20Speaker&origin=ErinsAudioCorner&version=filters";
+    let (status, headers, body) = request_raw(eac_filters);
+    assert_eq!(status, 404, "restricted origin filters must not render: {headers}");
+    assert_ne!(body.get(..4), Some(b"RIFF".as_slice()));
+    let (status, headers, body) = request_app(eac_filters, Some(APP_TOKEN));
+    assert_eq!(status, 200, "authorized origin filters must render: {headers}");
+    assert!(headers.contains("Cache-Control: private, no-store"), "{headers}");
+    assert!(!headers.contains("Access-Control-Allow-Origin:"), "{headers}");
+    assert_eq!(&body[..4], b"RIFF");
+    let asr_filters = "/graph-render/graph.webp?measurement=filters_spin_noeq&w=900\
+        &speaker=Test%20Speaker&origin=ASR&version=filters";
+    let (status, headers, body) = request_raw(asr_filters);
+    assert_eq!(status, 200, "public origin filters must render: {headers}");
+    assert_eq!(&body[..4], b"RIFF");
+    // Mismatched origin or unknown version must fail closed rather than falling back to default.
+    assert_eq!(
+        request_raw(&format!("{graph}&origin=ErinsAudioCorner&version=asr")).0,
+        404
+    );
+    assert_eq!(
+        request_raw(&format!("{graph}&origin=ErinsAudioCorner&version=unknown")).0,
+        404
+    );
     let (_, _, unlocked_mono) = request_app(
         &format!("{graph}&origin=ErinsAudioCorner&version=eac&colorful=0"),
         Some(APP_TOKEN),

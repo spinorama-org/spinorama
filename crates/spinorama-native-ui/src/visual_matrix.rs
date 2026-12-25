@@ -39,7 +39,7 @@ const PHONE_LANDSCAPE: Viewport = Viewport {
     scale_factor: NATIVE_CAPTURE_SCALE,
 };
 
-const REDESIGN_VIEWPORTS: [Viewport; 6] = [
+const REDESIGN_VIEWPORTS: [Viewport; 7] = [
     Viewport {
         id: "phone-small",
         label: "Small phone",
@@ -68,6 +68,13 @@ const REDESIGN_VIEWPORTS: [Viewport; 6] = [
         label: "Wide desktop",
         width: 1440,
         height: 900,
+        scale_factor: NATIVE_CAPTURE_SCALE,
+    },
+    Viewport {
+        id: "desktop-ultrawide",
+        label: "Ultrawide desktop",
+        width: 2560,
+        height: 1440,
         scale_factor: NATIVE_CAPTURE_SCALE,
     },
 ];

@@ -273,7 +273,6 @@ def test_dev_nginx_installs_all_policies_and_rolls_back(tmp_path, invalid):
         "snippets/bot-protection-server.conf",
         "snippets/deny-repository-metadata.conf",
         "conf.d/bot-protection.conf",
-        "conf.d/brotli.conf",
         "conf.d/gzip.conf",
     ]
     for relative in relatives:

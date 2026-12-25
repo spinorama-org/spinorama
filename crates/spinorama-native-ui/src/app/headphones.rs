@@ -1102,7 +1102,8 @@ impl SpinoramaApp {
                     .gap_2()
                     .child(Self::plot_control_action(
                         "headphone-filter-button",
-                        Button::new("headphone-filter-button", filters.clone()),
+                        Button::new("headphone-filter-button", filters.clone())
+                            .variant(ButtonVariant::Secondary),
                         filters,
                         cx,
                         move |app, window, cx| {
@@ -1113,7 +1114,8 @@ impl SpinoramaApp {
                     ))
                     .child(Self::plot_control_action(
                         "headphone-switch-list",
-                        Button::new("headphone-switch-list", switch_label),
+                        Button::new("headphone-switch-list", switch_label)
+                            .variant(ButtonVariant::Secondary),
                         switch_label,
                         cx,
                         move |app, window, cx| {
@@ -1127,7 +1129,8 @@ impl SpinoramaApp {
                             Button::new(
                                 "headphone-layout",
                                 if self.browse.grid { "Grid" } else { "List" },
-                            ),
+                            )
+                            .variant(ButtonVariant::Secondary),
                             if self.browse.grid {
                                 "Grid view. Switch to list"
                             } else {

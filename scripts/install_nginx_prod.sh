@@ -4,7 +4,7 @@ set -euo pipefail
 case ${1:-} in --apply|--check) ;; *) exit 2;; esac
 stage=$PWD
 candidate=$stage/candidate
-nginx_files=(nginx.conf conf.d/bot-protection.conf conf.d/brotli.conf conf.d/gzip.conf
+nginx_files=(nginx.conf conf.d/bot-protection.conf conf.d/gzip.conf
     snippets/bot-protection-server.conf
     snippets/deny-repository-metadata.conf snippets/portal-redirects-prod.conf
     sites-available/spinorama-api sites-available/spinorama-prod sites-available/measurements-prod)
@@ -25,7 +25,7 @@ directive = next(line for line in Path("conf/etc/nginx/nginx.conf").read_text().
 user = r"(?m)^[ \t]*user\s+[^;\n]+;[^\n]*$"
 s = re.sub(user, directive, s) if re.search(user, s) else directive + "\n" + s
 if not re.search(r"(?m)^\s*include\s+/etc/nginx/conf\.d/\*\.conf;", s):
-    for conf in ("bot-protection.conf", "brotli.conf", "gzip.conf"):
+    for conf in ("bot-protection.conf", "gzip.conf"):
         if not re.search(rf"(?m)^\s*include\s+/etc/nginx/conf\.d/{re.escape(conf)};", s):
             s, count = re.subn(
                 r"(?m)^([ \t]*)include /etc/nginx/sites-enabled/",
@@ -70,7 +70,7 @@ rollback() {
     done
     cp -p "$backup/launcher" "$launch"
     supervisorctl restart spinorama-api
-    nginx -t && systemctl reload nginx
+    nginx -t && systemctl reload-or-restart nginx
     exit 1
 }
 trap rollback ERR
@@ -87,7 +87,7 @@ for i in {1..20}; do
 done
 curl -fsS --unix-socket "$socket" http://localhost/v1/speakers >/dev/null
 test "$(stat -c '%G:%a' "$socket")" = spinorama-proxy:660
-systemctl reload nginx
+systemctl reload-or-restart nginx
 # Wait for new workers to handle fresh TLS connections.
 for i in {1..15}; do
     if curl -fsS --resolve api.spinorama.org:443:127.0.0.1 https://api.spinorama.org/v1/speakers >/dev/null; then

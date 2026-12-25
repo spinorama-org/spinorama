@@ -29,25 +29,23 @@ server {
     }
 
     # GPUI WebGPU/WASM web app: enable COOP/COEP for SharedArrayBuffer workers
-    # and serve pre-compressed .br / .gz artifacts when present.
+    # and serve pre-compressed .gz artifacts when present (VPS nginx has no brotli module).
     location ^~ /app/ {
         include /etc/nginx/conf.d/headers-strict.conf;
         add_header Cross-Origin-Opener-Policy "same-origin" always;
         add_header Cross-Origin-Embedder-Policy "require-corp" always;
         add_header Cross-Origin-Resource-Policy "same-origin" always;
         add_header Cache-Control "public, no-cache" always;
-        brotli_static on;
         gzip_static on;
         try_files $uri $uri/ =404;
 
         # Content-hashed WASM/JS bundles and static font files are immutable.
-        location ~* \.(?:[0-9a-f]{8,}\.(?:wasm|js)|ttf|woff2)$ {
+        location ~* "\.(?:[0-9a-f]{8,}\.(?:wasm|js)|ttf|woff2)$" {
             include /etc/nginx/conf.d/headers-strict.conf;
             add_header Cross-Origin-Opener-Policy "same-origin" always;
             add_header Cross-Origin-Embedder-Policy "require-corp" always;
             add_header Cross-Origin-Resource-Policy "same-origin" always;
             add_header Cache-Control "public, max-age=31536000, immutable" always;
-            brotli_static on;
             gzip_static on;
             expires 1y;
             try_files $uri =404;
