@@ -1738,10 +1738,12 @@ fn handle_stream<S: Read + Write + TryCloneStream>(state: &State, stream: S) {
                 .cloned()
                 .unwrap_or(local_id);
             let authorized = app_authorized(state, &request);
-            let bot_decision =
-                state
-                    .detector
-                    .evaluate(&request.segments, &request.headers, authorized);
+            let bot_decision = state.detector.evaluate(
+                &request.segments,
+                &request.query,
+                &request.headers,
+                authorized,
+            );
             if let Some(reasons) = &bot_decision.alert_reasons {
                 eprintln!(
                     "{}",

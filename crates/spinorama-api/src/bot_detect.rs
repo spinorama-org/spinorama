@@ -352,9 +352,46 @@ pub struct Decision {
     pub distinct_subnets: u8,
 }
 
+const DISALLOWED_RENDER_AND_API_BOTS: &[&str] = &[
+    "googlebot",
+    "bingbot",
+    "applebot",
+    "baiduspider",
+    "yandexbot",
+    "duckduckbot",
+    "gptbot",
+    "chatgpt-user",
+    "claudebot",
+    "claude-user",
+    "claude-searchbot",
+    "ccbot",
+    "amazonbot",
+    "amzn-searchbot",
+    "meta-externalagent",
+    "bytespider",
+    "petalbot",
+    "semrushbot",
+    "ahrefsbot",
+    "mj12bot",
+    "dotbot",
+    "serankingbacklinksbot",
+    "awariobot",
+    "elevenlabscrawler",
+    "exasearchbot",
+    "shapbot",
+    "keenablebot",
+    "riverbot",
+    "halobot",
+    "wiimspeakerinventory",
+    "lyraeq",
+    "everse-mixer-pro",
+    "roomfit snapshot",
+];
+
 #[derive(Clone, Copy)]
 enum RouteKind<'a> {
-    UiImage,
+    Pictures,
+    DynamicRender,
     ApiDocs,
     V1Session,
     V1Validate,
@@ -572,6 +609,7 @@ impl Detector {
     pub fn evaluate(
         &self,
         segments: &[String],
+        query: &HashMap<String, String>,
         headers: &HashMap<String, String>,
         app_authorized: bool,
     ) -> Decision {
@@ -621,7 +659,7 @@ impl Detector {
         let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         ensure_capacity(&mut guard.buckets);
 
-        if matches!(route, RouteKind::UiImage) {
+        if matches!(route, RouteKind::Pictures) {
             for key in [
                 Some(BucketKey::Subnet(subnet)),
                 session.as_ref().map(|s| BucketKey::Session(s.sid)),
@@ -648,22 +686,41 @@ impl Detector {
             };
         }
 
-        // Update Subnet, optional Session, and SoftFp buckets for /v1/ data routes.
-        let speaker_lookup = match route {
-            RouteKind::V1SpeakerMeta(sp) => self
-                .catalog
-                .speaker_to_idx
-                .get(sp)
-                .copied()
-                .map(|idx| (idx, false)),
-            RouteKind::V1SpeakerPlot { speaker, is_plot } => self
-                .catalog
-                .speaker_to_idx
-                .get(speaker)
-                .copied()
-                .map(|idx| (idx, is_plot)),
-            _ => None,
-        };
+        // Resolve speaker/headphone target(s) for /v1/ data routes and dynamic WebP renders.
+        let mut speaker_targets: Vec<(u16, bool)> = Vec::with_capacity(2);
+        let mut headphone_target: Option<&str> = None;
+        let mut canary_query_hit = false;
+
+        match route {
+            RouteKind::V1SpeakerMeta(sp) => {
+                if let Some(&idx) = self.catalog.speaker_to_idx.get(sp) {
+                    speaker_targets.push((idx, false));
+                }
+            }
+            RouteKind::V1SpeakerPlot { speaker, is_plot } => {
+                if let Some(&idx) = self.catalog.speaker_to_idx.get(speaker) {
+                    speaker_targets.push((idx, is_plot));
+                }
+            }
+            RouteKind::V1Headphone { name, .. } => {
+                headphone_target = Some(name);
+            }
+            RouteKind::DynamicRender => {
+                let is_hp = query.get("kind").is_some_and(|k| k == "headphone");
+                for param in ["speaker", "a_speaker", "b_speaker"] {
+                    if let Some(name) = query.get(param).map(String::as_str) {
+                        if name == self.catalog.canary_speaker {
+                            canary_query_hit = true;
+                        } else if is_hp {
+                            headphone_target = Some(name);
+                        } else if let Some(&idx) = self.catalog.speaker_to_idx.get(name) {
+                            speaker_targets.push((idx, true));
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
 
         let mut keys = Vec::with_capacity(3);
         keys.push(BucketKey::Subnet(subnet));
@@ -681,7 +738,7 @@ impl Detector {
             b.v1_requests = b.v1_requests.saturating_add(1);
             b.record_subnet(subnet);
             b.record_timing(now_ms);
-            if matches!(route, RouteKind::V1Canary) {
+            if matches!(route, RouteKind::V1Canary) || canary_query_hit {
                 b.canary_hit = true;
             }
             if matches!(
@@ -692,11 +749,11 @@ impl Detector {
             ) {
                 b.enum_requests = b.enum_requests.saturating_add(1);
             }
-            if let Some((idx, is_plot)) = speaker_lookup {
+            for &(idx, is_plot) in &speaker_targets {
                 let is_pop = self.catalog.popular_indices.contains(&idx);
                 b.record_speaker(idx, is_pop, subnet, is_plot);
             }
-            if let RouteKind::V1Headphone { name, .. } = route {
+            if let Some(name) = headphone_target {
                 b.record_headphone(name);
             }
         }
@@ -707,16 +764,20 @@ impl Detector {
         let mut reasons: Vec<String> = Vec::new();
         let mut score: u16 = 0;
 
-        // 1. Passive & active fake-browser signals.
+        // 1. Passive & active fake-browser and disallowed-crawler signals.
+        let has_disallowed_bot = fake_reasons
+            .iter()
+            .any(|(r, _)| *r == "disallowed_crawler_or_scraper_ua");
         if !fake_reasons.is_empty() {
             let mut fb: u16 = 0;
             for &(label, weight) in &fake_reasons {
                 fb = fb.saturating_add(weight);
                 reasons.push(label.to_owned());
             }
-            // Allow 1-4 casual direct browser views (< 100) unless paired with enumeration
-            // or multi-speaker/multi-subnet scraping.
-            score = score.saturating_add(fb.min(85));
+            // Disallowed bots on /v1/ or /graph-render/ block immediately (>= 120);
+            // pure header mismatches cap at 85 so 1-4 casual direct views still work.
+            let cap = if has_disallowed_bot { 150 } else { 85 };
+            score = score.saturating_add(fb.min(cap));
             if matches!(
                 route,
                 RouteKind::V1Enum
@@ -835,8 +896,20 @@ impl Detector {
                 ));
             }
             // Unauthenticated or fake-browser fingerprint rotating across >= 3 subnets.
+            // Static-website /graph-render/ users legitimately have no WASM session, so on
+            // DynamicRender only apply cross-subnet grouping when fake-browser or missing-referer
+            // anomalies are present.
+            let claims_native = headers
+                .get("user-agent")
+                .is_some_and(|ua| ua.starts_with("SpinoramaNative/"));
+            let suspicious_unauthed = if matches!(route, RouteKind::DynamicRender) {
+                !fake_reasons.is_empty()
+            } else {
+                session.is_none() || !fake_reasons.is_empty()
+            };
             if fp_bucket.subnet_len >= 3
-                && (session.is_none() || !fake_reasons.is_empty())
+                && !claims_native
+                && suspicious_unauthed
                 && fp_bucket.total_items() >= 8
             {
                 score = score.saturating_add(55);
@@ -908,12 +981,12 @@ impl Detector {
         let segs: Vec<&str> = segments.iter().map(String::as_str).collect();
         match segs.as_slice() {
             ["docs"] | ["redoc"] | ["openapi.json"] => return RouteKind::ApiDocs,
-            ["pictures", _]
-            | ["graph.webp"]
+            ["pictures", _] => return RouteKind::Pictures,
+            ["graph.webp"]
             | ["graph-render", "graph.webp"]
             | ["compare.webp"]
             | ["compare-render", "compare.webp"]
-            | ["compare-render", "paired-v1.zip"] => return RouteKind::UiImage,
+            | ["compare-render", "paired-v1.zip"] => return RouteKind::DynamicRender,
             _ => {}
         }
         if segs.first().copied() != Some("v1") {
@@ -969,6 +1042,16 @@ fn fake_browser_checks(
 ) -> Vec<(&'static str, u16)> {
     let mut out = Vec::new();
     let ua = headers.get("user-agent").map_or("", String::as_str);
+    if !ua.is_empty() {
+        let ua_lower = ua.to_ascii_lowercase();
+        if DISALLOWED_RENDER_AND_API_BOTS
+            .iter()
+            .any(|marker| ua_lower.contains(marker))
+        {
+            out.push(("disallowed_crawler_or_scraper_ua", 120));
+            return out;
+        }
+    }
     let claims_browser = ua.contains("Mozilla/5.0") && !ua.starts_with("SpinoramaNative/");
     if !claims_browser {
         if let Some(claims) = session
@@ -980,6 +1063,9 @@ fn fake_browser_checks(
     }
 
     let referer = headers.get("referer").map_or("", String::as_str);
+    if matches!(route, RouteKind::DynamicRender) && (referer.is_empty() || referer == "-") {
+        out.push(("render_missing_referer", 35));
+    }
     let from_swagger = referer.ends_with("/docs")
         || referer.contains("/docs?")
         || referer.ends_with("/redoc")
@@ -1389,7 +1475,7 @@ mod tests {
                 "measurements".into(),
                 "CEA2034".into(),
             ];
-            let decision = detector.evaluate(&segs, &headers, false);
+            let decision = detector.evaluate(&segs, &HashMap::new(), &headers, false);
             assert!(
                 !decision.block,
                 "normal user blocked at speaker {idx}: score={}",
@@ -1423,7 +1509,7 @@ mod tests {
                 "measurements".into(),
                 "CEA2034".into(),
             ];
-            let decision = detector.evaluate(&segs, &headers, false);
+            let decision = detector.evaluate(&segs, &HashMap::new(), &headers, false);
             if decision.block {
                 blocked_at = Some((idx, decision.verdict, decision.score));
                 break;
@@ -1452,8 +1538,72 @@ mod tests {
             "measurements".into(),
             "CEA2034".into(),
         ];
-        let decision = detector.evaluate(&segs, &headers, false);
+        let decision = detector.evaluate(&segs, &HashMap::new(), &headers, false);
         assert!(decision.block);
         assert!(decision.score >= 150);
+    }
+
+    #[test]
+    fn disallowed_crawlers_and_no_referer_render_fleets_are_blocked_while_static_browsers_pass() {
+        let mut detector = Detector::new(&sample_records(120));
+        detector.mode = BotMode::Enforce;
+        let render_segs = vec!["graph-render".into(), "graph.webp".into()];
+
+        // 1. Commercial / search crawler hitting Disallow'ed /graph-render/ blocks immediately.
+        for bot_ua in [
+            "WiiMSpeakerInventory",
+            "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)",
+            "Mozilla/5.0 (compatible; ElevenlabsCrawler/1.0)",
+        ] {
+            let mut h = HashMap::new();
+            h.insert("x-real-ip".into(), "38.84.166.48".into());
+            h.insert("user-agent".into(), bot_ua.into());
+            let mut q = HashMap::new();
+            q.insert("speaker".into(), "Brand001 Speaker001".into());
+            let d = detector.evaluate(&render_segs, &q, &h, false);
+            assert!(d.block, "bot {bot_ua} must be blocked on /graph-render/");
+            assert!(d.score >= 120);
+        }
+
+        // 2. Real static-website browser (no WASM spin_sid cookie, valid Referer + H2 + Sec-Fetch)
+        // browsing 10 speakers via /graph-render/ passes cleanly.
+        let mut static_browser = browser_headers("198.51.100.88", None, false);
+        static_browser.insert(
+            "referer".into(),
+            "https://measurements.spinorama.org/speakers/Brand000%20Speaker000/ASR/index_asr.html?static=1".into(),
+        );
+        for idx in [0, 2, 1, 4, 3, 15, 28, 44, 60, 75] {
+            let mut q = HashMap::new();
+            q.insert("speaker".into(), format!("Brand{idx:03} Speaker{idx:03}"));
+            let d = detector.evaluate(&render_segs, &q, &static_browser, false);
+            assert!(
+                !d.block,
+                "static browser blocked at speaker {idx}: score={}",
+                d.score
+            );
+        }
+
+        // 3. Multi-subnet fake-browser no-Referer /graph-render/ scraper fleet gets blocked.
+        let proxy_ips = [
+            "100.1.220.54",
+            "104.165.180.151",
+            "108.171.50.18",
+            "146.70.99.77",
+        ];
+        let mut blocked = false;
+        for idx in 10..26 {
+            let ip = proxy_ips[(idx - 10) / 3 % proxy_ips.len()];
+            let h = browser_headers(ip, None, true); // no Referer, HTTP/1.1, no zstd, no Sec-Fetch
+            let mut q = HashMap::new();
+            q.insert("speaker".into(), format!("Brand{idx:03} Speaker{idx:03}"));
+            if detector.evaluate(&render_segs, &q, &h, false).block {
+                blocked = true;
+                break;
+            }
+        }
+        assert!(
+            blocked,
+            "multi-subnet no-Referer /graph-render/ scraper must be blocked"
+        );
     }
 }

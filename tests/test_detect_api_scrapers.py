@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from urllib.parse import quote
 
 from scripts.detect_api_scrapers import (
@@ -178,3 +179,40 @@ def test_canary_speaker_and_cli_json_output(tmp_path, capsys):
     assert len(payload) == 1
     assert payload[0]["score"] >= 120
     assert any("canary_speaker_hit" in r for r in payload[0]["reasons"])
+
+
+def test_robots_txt_disallows_graph_render_and_bulk_scrapers():
+    robots_src = (
+        Path(__file__).resolve().parents[1] / "src/website/robots.txt"
+    ).read_text(encoding="utf-8")
+    for expected in (
+        "Disallow: /graph-render/",
+        "Disallow: /compare-render/",
+        "Disallow: /graph.webp",
+        "Disallow: /compare.webp",
+        "Disallow: /v1/",
+        "User-agent: WiiMSpeakerInventory",
+        "User-agent: ElevenlabsCrawler",
+        "User-agent: ExaSearchBot",
+        "User-agent: ShapBot",
+    ):
+        assert expected in robots_src
+
+
+def test_no_referer_graph_render_harvest_is_flagged(tmp_path):
+    catalog = _sample_catalog(tmp_path)
+    lines = [
+        _nginx_line(
+            "38.84.166.48",
+            idx * 2,
+            f"/graph-render/graph.webp?measurement=CEA2034&speaker={quote(f'Brand{idx + 10:02d} Speaker{idx + 10:02d}')}&origin=ASR&version=asr&w=1400",
+            ua="WiiMSpeakerInventory",
+            referer="-",
+        )
+        for idx in range(40)
+    ]
+    results = analyze_events(parse_log_lines(lines), catalog=catalog)
+    assert results
+    assert results[0].score >= 140
+    assert results[0].unique_speakers == 40
+

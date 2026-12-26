@@ -6,13 +6,28 @@
 User-agent: GPTBot
 Disallow: /
 
+User-agent: ChatGPT-User
+Disallow: /
+
 User-agent: ClaudeBot
+Disallow: /
+
+User-agent: Claude-User
+Disallow: /
+
+User-agent: Claude-SearchBot
 Disallow: /
 
 User-agent: CCBot
 Disallow: /
 
 User-agent: Amazonbot
+Disallow: /
+
+User-agent: Amzn-SearchBot
+Disallow: /
+
+User-agent: meta-externalagent
 Disallow: /
 
 User-agent: Bytespider
@@ -33,6 +48,33 @@ Disallow: /
 User-agent: DotBot
 Disallow: /
 
+User-agent: SERankingBacklinksBot
+Disallow: /
+
+User-agent: AwarioBot
+Disallow: /
+
+User-agent: ElevenlabsCrawler
+Disallow: /
+
+User-agent: ExaSearchBot
+Disallow: /
+
+User-agent: ShapBot
+Disallow: /
+
+User-agent: KeenableBot
+Disallow: /
+
+User-agent: RiverBot
+Disallow: /
+
+User-agent: HaloBot
+Disallow: /
+
+User-agent: WiiMSpeakerInventory
+Disallow: /
+
 # Crawlers can index pages without fetching every graph or API resource.
 User-agent: *
 Disallow: /speakers/*/*.webp
@@ -40,7 +82,10 @@ Disallow: /speakers/*/*.json
 Disallow: /headphones/*/*.webp
 Disallow: /headphones/*/*.json
 Disallow: /json/
+Disallow: /graph-render/
 Disallow: /compare-render/
+Disallow: /graph.webp
+Disallow: /compare.webp
 Disallow: /v1/
 Crawl-delay: 2
 Sitemap: https://www.spinorama.org/sitemap.xml

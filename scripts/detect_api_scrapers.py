@@ -262,11 +262,25 @@ def classify_route(path: str, *, canary_speaker: str = CANARY_SPEAKER_DEFAULT) -
         return RouteTarget(kind=f"ui_{first}")
     if first == "json":
         return RouteTarget(kind="ui_catalog_json")
+    if first == "speakers" and len(segments) >= 2:
+        speaker = segments[1]
+        last = segments[-1].lower()
+        if last.endswith((".json", ".json.gz", ".json.br", ".csv", ".txt", ".zip")):
+            return RouteTarget(kind="static_speaker_raw_probe", item=speaker, measurement=segments[-1])
+        if last.endswith((".webp", ".png", ".jpg")):
+            return RouteTarget(kind="static_speaker_img", item=speaker, measurement=segments[-1])
+        return RouteTarget(kind="static_speaker_html", item=speaker)
     if first in ("graph-render", "compare-render") or clean_path in (
         "/graph.webp",
         "/compare.webp",
     ):
-        return RouteTarget(kind="render_image")
+        query_str = urlsplit(path).query
+        speaker_q = ""
+        for kv in query_str.split("&"):
+            if kv.startswith(("speaker=", "a_speaker=")):
+                speaker_q = unquote(kv.split("=", 1)[1].replace("+", " "))
+                break
+        return RouteTarget(kind="render_image", item=speaker_q)
     if first in ("docs", "redoc", "openapi.json"):
         return RouteTarget(kind="api_docs")
     if first != "v1":
@@ -596,9 +610,49 @@ def _record_event(
         return
     if route.kind == "render_image":
         stats.render_image_requests += 1
+        has_self_ref = "spinorama.org" in event.referer
+        ua_low = event.ua.lower()
+        is_bot_ua = any(
+            m in ua_low
+            for m in (
+                "wiimspeakerinventory",
+                "googlebot",
+                "bingbot",
+                "applebot",
+                "elevenlabscrawler",
+                "exasearchbot",
+                "shapbot",
+                "lyraeq",
+            )
+        )
+        if not has_self_ref or is_bot_ua:
+            stats.v1_requests += 1
+            if route.item:
+                stats.speaker_touch_counts[route.item] += 1
+                stats.ordered_speaker_events.append((event.timestamp, event.subnet, route.item))
+            if event.timestamp > 0:
+                stats.v1_timestamps.append(event.timestamp)
         return
     if route.kind == "v1_session":
         stats.session_bootstraps += 1
+        return
+    if route.kind.startswith("static_speaker_"):
+        has_self_ref = "spinorama.org" in event.referer
+        # Direct no-referer sweeps or raw .json/.txt/.csv probes after API migration.
+        if route.kind == "static_speaker_raw_probe" and (not has_self_ref or event.status in (301, 404, 429)):
+            stats.v1_requests += 1
+            stats.speaker_touch_counts[route.item] += 1
+            if route.measurement:
+                stats.speaker_measurements[route.item].add(route.measurement)
+            if event.timestamp > 0:
+                stats.v1_timestamps.append(event.timestamp)
+            stats.ordered_speaker_events.append((event.timestamp, event.subnet, route.item))
+        elif not has_self_ref and route.kind in ("static_speaker_html", "static_speaker_img"):
+            stats.v1_requests += 1
+            stats.speaker_touch_counts[route.item] += 1
+            if event.timestamp > 0:
+                stats.v1_timestamps.append(event.timestamp)
+            stats.ordered_speaker_events.append((event.timestamp, event.subnet, route.item))
         return
     if not route.kind.startswith("v1_"):
         return
@@ -711,17 +765,46 @@ def score_cohort(
             score += 25
             reasons.append(f"elevated_item_cardinality({total_unique_items})")
 
-    # Cross-subnet VPN rotation signals.
+    top_ua = stats.user_agents.most_common(1)[0][0] if stats.user_agents else ""
+    is_native_app_cohort = top_ua.startswith("SpinoramaNative/")
+    is_declared_crawler = any(
+        marker in top_ua.lower()
+        for marker in (
+            "bingbot",
+            "googlebot",
+            "baiduspider",
+            "semrushbot",
+            "seranking",
+            "awariobot",
+            "keenablebot",
+            "chatgpt-user",
+            "claude-user",
+            "meta-externalagent",
+            "applebot",
+            "yandexbot",
+            "ahrefsbot",
+        )
+    )
+    if is_declared_crawler:
+        reasons.append("declared_search_or_ai_crawler_ua")
+
+    # Cross-subnet VPN rotation signals (exempt multi-user SpinoramaNative cohorts unless
+    # cross-IP catalog-index adjacency proves one coordinated loop).
     if distinct_subnets >= 3 and total_unique_items >= 12:
         if stats.kind == "session_or_upstream":
             score += 60
             reasons.append(
                 f"session_rotated_across_subnets({distinct_subnets}_subnets,{total_unique_items}_items)"
             )
-        elif is_global_fp and (
-            stats.fake_browser_reasons
-            or stats.ui_asset_requests == 0
-            or stats.session_bootstraps >= distinct_subnets
+        elif (
+            is_global_fp
+            and not is_native_app_cohort
+            and not is_declared_crawler
+            and (
+                stats.fake_browser_reasons
+                or stats.ui_asset_requests == 0
+                or stats.session_bootstraps >= distinct_subnets
+            )
         ):
             score += 50
             reasons.append(
@@ -792,7 +875,9 @@ def score_cohort(
         score += 20
         reasons.append(f"vpn_or_hosting_asn({stats.vpn_hosting_hits}_reqs)")
 
-    if score >= 100:
+    if is_declared_crawler and score >= 60:
+        verdict = "DECLARED_CRAWLER"
+    elif score >= 100:
         verdict = (
             "VPN_ROTATING_BOT"
             if distinct_subnets >= 3
@@ -803,7 +888,6 @@ def score_cohort(
     else:
         verdict = "NORMAL_BROWSING"
 
-    top_ua = stats.user_agents.most_common(1)[0][0] if stats.user_agents else ""
     return ScoredCohort(
         cohort_id=stats.cohort_id,
         kind=stats.kind,
