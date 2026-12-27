@@ -19,7 +19,7 @@
 set -eu
 
 # Resolve the sibling checkout independently of the caller's working directory.
-root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$root"
 pictures_root="$(dirname "$root")/spinorama-pictures"
 sourcedir="$pictures_root/web"

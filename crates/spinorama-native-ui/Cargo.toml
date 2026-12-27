@@ -8,9 +8,8 @@ autobins = false
 
 # Member of the spinorama workspace (see the root Cargo.toml);
 # dependency versions are inherited from [workspace.dependencies].
-# Copied from gpui-toolkit/crates/gpui-spinorama (0.11.6) and adapted:
-# library crate + thin binaries so the iOS/Android host crates under
-# ios/ and android/ can reuse the same app entity.
+# Structured as a library crate + thin binaries so the iOS/Android host crates
+# under ios/ and android/ can reuse the same app entity.
 
 [features]
 # Headless Metal capture benchmark (`--capture-bench`, macOS only).
@@ -79,4 +78,7 @@ tempfile = "3"
 [target.'cfg(target_family = "wasm")'.dependencies]
 gpui-miniapp = { workspace = true, default-features = false, features = ["minimal-font"] }
 wasm-bindgen.workspace = true
-web-sys = { workspace = true, features = ["Window", "Location", "Document", "Element", "Storage"] }
+web-sys = { workspace = true, features = ["DomRect", "Document", "Element", "Event", "EventTarget", "Location", "MouseEvent", "PointerEvent", "Storage", "Window"] }
+
+[lints]
+workspace = true

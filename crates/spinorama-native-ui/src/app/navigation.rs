@@ -2142,7 +2142,7 @@ impl SpinoramaApp {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let theme = cx.theme();
-        div()
+        let frame = div()
             .id("app-frame")
             .size_full()
             .flex()
@@ -2153,7 +2153,8 @@ impl SpinoramaApp {
             .pt(insets.top)
             .pb(insets.bottom)
             .pl(insets.left)
-            .pr(insets.right)
+            .pr(insets.right);
+        self.bind_root_orbit_second_touch(frame, cx)
             .on_key_down(cx.listener(|app, event: &gpui::KeyDownEvent, window, cx| {
                 let keystroke = &event.keystroke;
                 let chord = keystroke.modifiers.platform || keystroke.modifiers.control;

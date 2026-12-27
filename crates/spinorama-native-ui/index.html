@@ -56,6 +56,14 @@
       }
 
       ready.observe(root, { attributeFilter: ['data-gpui-ready'] });
+      for (const gesture of ['gesturestart', 'gesturechange', 'gestureend']) {
+        window.addEventListener(gesture, (e) => {
+          if (e.cancelable) e.preventDefault();
+        }, { passive: false });
+      }
+      window.addEventListener('touchmove', (e) => {
+        if (e.touches.length > 1 && e.cancelable) e.preventDefault();
+      }, { passive: false });
       try {
         if (!('gpu' in navigator)) {
           clearTimeout(timeout);

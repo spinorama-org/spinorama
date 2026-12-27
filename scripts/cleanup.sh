@@ -1,3 +1,4 @@
+#!/bin/sh
 # A library to display spinorama charts
 #
 # Copyright (C) 2020-2025 Pierre Aubert pierre(at)spinorama(dot)org

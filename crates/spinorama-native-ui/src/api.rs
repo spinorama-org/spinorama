@@ -1000,7 +1000,11 @@ pub(crate) fn contour_plot_data(plot: &Value) -> Result<ContourPlotData, String>
     } else {
         line_numbers(&trace["z"])?
     };
-    if spl.len() != freq.len() * angles.len() {
+    let expected_len = freq
+        .len()
+        .checked_mul(angles.len())
+        .ok_or("Contour grid dimensions overflow")?;
+    if spl.len() != expected_len {
         return Err("Contour grid dimensions do not match".into());
     }
     Ok(ContourPlotData {
@@ -1971,6 +1975,20 @@ mod tests {
         assert_eq!(data.angles.last(), Some(&180.0));
         assert_eq!(data.spl.len(), data.angle_count * data.freq_count);
         assert!(data.freq_count > 100);
+    }
+
+    #[test]
+    fn contour_plot_data_rejects_mismatched_grid_dimensions() {
+        let plot = serde_json::json!({
+            "data": [{
+                "type": "contour",
+                "x": [100.0, 1000.0, 10000.0],
+                "y": [-30.0, 0.0, 30.0],
+                "z": [1.0, 2.0, 3.0, 4.0]
+            }]
+        });
+        let err = contour_plot_data(&plot).unwrap_err();
+        assert_eq!(err, "Contour grid dimensions do not match");
     }
 
     #[test]

@@ -34,7 +34,7 @@ class ImageBuildTests(unittest.TestCase):
                 "import json, os, sys\n"
                 "with open(os.environ['JUST_TEST_LOG'], 'a') as output:\n"
                 "    output.write(json.dumps(sys.argv[1:]) + '\\n')\n"
-                "if os.environ.get('JUST_TEST_FAIL') and 'gpui-spinorama' in sys.argv:\n"
+                "if os.environ.get('JUST_TEST_FAIL') and 'spinorama-render-images' in sys.argv:\n"
                 "    sys.exit(9)\n"
             )
             stub.chmod(0o755)
@@ -52,33 +52,32 @@ class ImageBuildTests(unittest.TestCase):
             result = subprocess.run(
                 [
                     "just", f"CARGO={stub}", f"CARGO_TARGET_DIR={target}",
-                    "GPUI_TOOLKIT_DIR=/tmp/toolkit with spaces",
                     "SPEAKER=Topping MA4", "VERSION=asr", "images",
                 ],
                 cwd=root, env=env, capture_output=True, text=True, check=False,
             )
             commands = [json.loads(line) for line in log.read_text().splitlines()]
-            return result, commands
+            return result, commands, target
 
     def test_images_rebuilds_both_tools_before_rendering(self):
-        result, commands = self.run_images()
+        result, commands, target = self.run_images()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(len(commands), 3)
         workspace, renderer, render = commands
         self.assertEqual(workspace, ["build", "--release", "--workspace"])
-        self.assertEqual(renderer[renderer.index("-p") + 1], "gpui-spinorama")
-        self.assertEqual(renderer[renderer.index("--manifest-path") + 1],
-                         "/tmp/toolkit with spaces/Cargo.toml")
+        self.assertEqual(renderer[renderer.index("-p") + 1], "spinorama-native-ui")
+        self.assertEqual(renderer[renderer.index("--bin") + 1], "spinorama-render-images")
+        self.assertNotIn("--manifest-path", renderer)
         self.assertIn("--release", renderer)
         self.assertEqual(render[render.index("--speaker") + 1], "Topping MA4")
         self.assertEqual(render[render.index("--mversion") + 1], "asr")
         self.assertEqual(render[render.index("--render-images-bin") + 1],
-                         "/tmp/toolkit with spaces/target/release/spinorama-render-images")
+                         str(target / "release/spinorama-render-images"))
         for flag in ["--render-png", "--render-webp", "--force"]:
             self.assertIn(flag, render)
 
     def test_failed_renderer_build_prevents_image_generation(self):
-        result, commands = self.run_images(fail_renderer=True)
+        result, commands, _ = self.run_images(fail_renderer=True)
         self.assertNotEqual(result.returncode, 0)
         self.assertFalse(any("--render-webp" in cmd for cmd in commands))
 
@@ -222,7 +221,7 @@ class DependencyChainTests(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("GENERATE_META_BIN", result.stderr)
-        self.assertIn("gpui-spinorama", result.stderr)
+        self.assertIn("spinorama-render-images", result.stderr)
         self.assertIn("scripts/generate_dev_graphs.mjs", result.stderr)
         self.assertLess(
             result.stderr.index("GENERATE_META_BIN"),

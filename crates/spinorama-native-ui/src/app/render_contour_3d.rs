@@ -51,27 +51,49 @@ impl SpinoramaApp {
         let text_scale = display.text_size.scale();
 
         let bg = theme.surface;
-        let config = Surface3DConfig::new()
-            .colormap(colormap)
-            .color_bands(if display.contour_bands {
-                contour_views::CONTOUR_BAND_COUNT
-            } else {
-                0
-            })
-            .wireframe(self.surface_wireframe)
-            .background_color(bg.r, bg.g, bg.b)
-            .opacity(self.surface_opacity)
-            .isolines(self.surface_isolines)
-            .show_grid(self.surface_show_grid)
-            .axis_text_scale(text_scale)
-            .show_colorbar(!interactive_contour && (self.chart_only || display.colorbar))
-            .billboard_labels(interactive_contour)
-            .plot_type(SurfacePlotType::Cartesian) // Set plot type
-            .camera_position(
-                5.4,
-                self.surface_rotation_azimuth,
-                self.surface_rotation_elevation,
-            );
+        let color_bands = if display.contour_bands {
+            contour_views::CONTOUR_BAND_COUNT
+        } else {
+            0
+        };
+        let show_colorbar = !interactive_contour && (self.chart_only || display.colorbar);
+        let config_key = Surface3DConfigKey {
+            colormap: display.contour_palette,
+            color_bands,
+            wireframe: self.surface_wireframe,
+            background_rgb_bits: [bg.r.to_bits(), bg.g.to_bits(), bg.b.to_bits()],
+            opacity_bits: self.surface_opacity.to_bits(),
+            isolines: self.surface_isolines,
+            show_grid: self.surface_show_grid,
+            axis_text_scale_bits: text_scale.to_bits(),
+            show_colorbar,
+            billboard_labels: interactive_contour,
+            spherical: false,
+            camera_bits: [
+                5.4_f32.to_bits(),
+                self.surface_rotation_azimuth.to_bits(),
+                self.surface_rotation_elevation.to_bits(),
+            ],
+        };
+        let build_config = || {
+            Surface3DConfig::new()
+                .colormap(colormap)
+                .color_bands(color_bands)
+                .wireframe(self.surface_wireframe)
+                .background_color(bg.r, bg.g, bg.b)
+                .opacity(self.surface_opacity)
+                .isolines(self.surface_isolines)
+                .show_grid(self.surface_show_grid)
+                .axis_text_scale(text_scale)
+                .show_colorbar(show_colorbar)
+                .billboard_labels(interactive_contour)
+                .plot_type(SurfacePlotType::Cartesian)
+                .camera_position(
+                    5.4,
+                    self.surface_rotation_azimuth,
+                    self.surface_rotation_elevation,
+                )
+        };
 
         // Keep initial camera framing consistent between static pictures and
         // non-fitted 3D views so the front edge is never clipped.
@@ -81,24 +103,28 @@ impl SpinoramaApp {
             state.update_camera();
         }
 
-        // Create element with shared state
-        // Retain the registration across GPUI frame submission and interaction.
+        // Create element with shared state. Gate set_config behind config_key so
+        // interactive camera orbits do not clear Surface3DElement's geometry_cache.
         let surface_element = if let Some(element) = self.surface_element.as_mut() {
             if let Some(data) = surface_data {
                 element.set_data(data);
             }
-            element.set_config(config);
+            if self.surface_config_key != Some(config_key) {
+                element.set_config(build_config());
+                self.surface_config_key = Some(config_key);
+            }
             element.clone()
         } else {
             let Some(data) = surface_data else {
                 return div();
             };
             let mut element =
-                Surface3DElement::new(data, config).with_state(self.surface_state.clone());
+                Surface3DElement::new(data, build_config()).with_state(self.surface_state.clone());
             if interactive_contour {
                 element = watch_surface(element, cx);
             }
             self.surface_element = Some(element.clone());
+            self.surface_config_key = Some(config_key);
             element
         };
         self.surface_data_revision = self.contour_data_revision;
@@ -127,81 +153,52 @@ impl SpinoramaApp {
             .debug_selector(|| "surface-3d-view".into())
             .relative()
             .when(!self.chart_only, |el| {
-                let plot = directivity_controls::OrbitPlot::Surface;
-                let el = self.bind_orbit_keyboard(plot, el, cx);
-                self.bind_orbit_touches(plot, el, cx)
+                self.bind_orbit_keyboard(directivity_controls::OrbitPlot::Surface, el, cx)
             })
             .flex_1()
             .w_full()
             .bg(theme.surface)
-            .when(interactive_contour, |el| {
-                el.overflow_hidden()
-                    .capture_pinch(cx.listener(|app, event: &PinchEvent, _, cx| {
-                        let factor = 1.0 + event.delta;
-                        if event.phase == TouchPhase::Moved && !app.orbit_touches.is_active() {
-                            let mut state = app.surface_state.borrow_mut();
-                            state.dragging = false;
-                            state.last_mouse = None;
-                            directivity_controls::zoom_orbit(&mut state, factor);
-                            cx.stop_propagation();
-                            cx.notify();
-                        }
-                    }))
-            })
+            .when(!self.chart_only, |el| el.overflow_hidden())
             .child(surface_element)
             .when_some(probe, |el, position| {
                 el.child(self.render_surface_probe(position))
-            })
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, event: &MouseDownEvent, window, cx| {
+            });
+        let surface_view = if self.chart_only {
+            surface_view
+        } else {
+            let (surface_view, viewport_height) = directivity_controls::bind_orbit_surface(
+                surface_view,
+                self.surface_state.clone(),
+                Some(self.directivity_focus.clone()),
+                cx,
+            );
+            surface_view.on_scroll_wheel(cx.listener(
+                move |this, event: &ScrollWheelEvent, _, cx| {
                     if this.orbit_touches.is_active() {
+                        cx.stop_propagation();
                         return;
                     }
-                    if !this.chart_only {
-                        window.focus(&this.directivity_focus, cx);
-                    }
                     let mut state = this.surface_state.borrow_mut();
-                    state.dragging = true;
-                    state.last_mouse = Some(event.position);
-                    cx.notify();
-                }),
-            )
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|this, _: &MouseUpEvent, _, cx| {
-                    let mut state = this.surface_state.borrow_mut();
-                    state.dragging = false;
-                    state.last_mouse = None;
-                    cx.notify();
-                }),
-            )
-            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
-                let mut state = this.surface_state.borrow_mut();
-                if state.dragging
-                    && let Some(from) = state.last_mouse.replace(event.position)
-                {
-                    directivity_controls::rotate_orbit(&mut state, from, event.position);
-                    cx.notify();
-                }
-            }))
-            .on_scroll_wheel(cx.listener(|this, event: &ScrollWheelEvent, _, cx| {
-                if this.orbit_touches.is_active() {
-                    cx.stop_propagation();
-                    return;
-                }
-                let mut state = this.surface_state.borrow_mut();
-                let delta = match event.delta {
-                    ScrollDelta::Lines(lines) => lines.y * 0.5,
-                    ScrollDelta::Pixels(pixels) => {
-                        let py: f32 = pixels.y.into();
-                        py * 0.01
+                    if event.modifiers.shift && !event.modifiers.control {
+                        let (dx, dy) = directivity_controls::wheel_pixel_delta(event.delta);
+                        directivity_controls::pan_orbit(
+                            &mut state,
+                            Point::default(),
+                            point(px(dx), px(dy)),
+                            viewport_height.get(),
+                        );
+                    } else {
+                        let delta = match event.delta {
+                            ScrollDelta::Lines(lines) => lines.y * 0.5,
+                            ScrollDelta::Pixels(pixels) => f32::from(pixels.y) * 0.01,
+                        };
+                        state.controls.zoom(delta);
+                        state.update_camera();
                     }
-                };
-                state.controls.zoom(delta);
-                state.update_camera();
-                cx.notify();
-            }));
+                    cx.notify();
+                },
+            ))
+        };
 
         // Headless (chart-only) pictures carry the payload title and
         // no interactive controls.
@@ -246,14 +243,9 @@ impl SpinoramaApp {
                         )),
                 )
                 .when(show_camera_controls, |el| {
-                    el.child(
-                        div().w_full().child(
-                            self.render_camera_controls(
-                                directivity_controls::OrbitPlot::Surface,
-                                cx,
-                            ),
-                        ),
-                    )
+                    el.child(div().w_full().child(
+                        self.render_camera_controls(directivity_controls::OrbitPlot::Surface, cx),
+                    ))
                 })
                 .child(
                     div()

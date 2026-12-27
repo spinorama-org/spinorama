@@ -292,6 +292,8 @@ pub struct SpinoramaApp {
     pub(super) sphere_element: Option<d3rs::gpu3d::Surface3DElement>,
     pub(super) surface_data_revision: u64,
     pub(super) sphere_data_revision: Option<(u64, u64, bool)>,
+    pub(super) surface_config_key: Option<super::Surface3DConfigKey>,
+    pub(super) sphere_config_key: Option<super::Surface3DConfigKey>,
     pub surface_wireframe: bool,
     pub surface_isolines: bool,
     pub surface_opacity: f32,
@@ -302,6 +304,7 @@ pub struct SpinoramaApp {
 
     // Polar contour plot state
     pub polar_contour_freq_range: (f64, f64),
+    pub(super) polar_contour_cache: RefCell<Option<super::PolarContourCache>>,
 
     // Layout: available content dimensions (updated each render)
     pub content_width: f32,
@@ -638,6 +641,8 @@ impl SpinoramaApp {
             sphere_element: None,
             surface_data_revision: u64::MAX,
             sphere_data_revision: None,
+            surface_config_key: None,
+            sphere_config_key: None,
             surface_wireframe: false,
             surface_isolines: false,
             surface_opacity: 1.0,
@@ -647,6 +652,7 @@ impl SpinoramaApp {
             surface_plot_type: SurfacePlotType::Cartesian,
             sphere_freq_idx: 0,
             polar_contour_freq_range: (20.0, 20000.0),
+            polar_contour_cache: RefCell::new(None),
             content_width: 800.0,
             desktop_menu_visible: false,
             desktop_rail_visible: false,
@@ -950,8 +956,11 @@ impl SpinoramaApp {
         self.contour_data = None;
         self.surface_element = None;
         self.surface_data_revision = u64::MAX;
+        self.surface_config_key = None;
         self.sphere_element = None;
         self.sphere_data_revision = None;
+        self.sphere_config_key = None;
+        self.polar_contour_cache.borrow_mut().take();
         self.generic_plot = None;
         self.generic_contour = None;
         self.hidden_cea2034_curves.clear();
@@ -3109,6 +3118,8 @@ impl Render for SpinoramaApp {
             self.capture_protected = capture_protected;
             crate::secure_window::set_capture_protected(window, capture_protected);
         }
+        #[cfg(target_family = "wasm")]
+        crate::web_touch::ensure_installed(window.window_handle(), cx);
         #[cfg(target_family = "wasm")]
         if let Some(root) = web_sys::window()
             .and_then(|w| w.document())

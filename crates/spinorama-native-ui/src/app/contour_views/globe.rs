@@ -187,7 +187,9 @@ pub(in crate::app) fn render_globe_preview(
     theme: &Theme,
 ) -> Div {
     let card_scale = (width / 460.0).clamp(0.78, 1.0);
-    let label_size = (11.0 * display.text_size.scale() * card_scale).round().max(8.0);
+    let label_size = (11.0 * display.text_size.scale() * card_scale)
+        .round()
+        .max(8.0);
     let gap = 4.0_f32;
     let colors = ContourColors {
         palette: display.contour_palette,

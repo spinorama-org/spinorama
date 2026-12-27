@@ -26,10 +26,10 @@ fn repo_root() -> PathBuf {
 
 fn measurements_dir() -> Option<PathBuf> {
     let dir = repo_root().join("datas/measurements");
-    if dir.is_dir() {
+    if dir.join("KEF R3").is_dir() {
         Some(dir)
     } else {
-        eprintln!("skipping: {} not found", dir.display());
+        eprintln!("skipping: {} not populated", dir.display());
         None
     }
 }

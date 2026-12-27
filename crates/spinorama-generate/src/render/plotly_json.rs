@@ -20,7 +20,7 @@ const Y2_RANGE_DB: [f64; 2] = [-5.0, 45.0];
 ///
 /// Byte equality with Python `fig.to_json()` is explicitly not claimed;
 /// measurement traces keep their names, axes, and values across the
-/// gpui-toolkit renderer and the trace bundle.
+/// `spinorama-native-ui` renderer and the trace bundle.
 ///
 /// # Errors
 ///

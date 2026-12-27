@@ -8,10 +8,10 @@ use spinorama_generate::metadata::{catalogue_from_dir, check_metadata, load_meta
 
 fn repo_measurements() -> Option<PathBuf> {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../datas/measurements");
-    if dir.is_dir() {
+    if dir.join("KEF R3").is_dir() {
         Some(dir)
     } else {
-        eprintln!("skipping: {} not found", dir.display());
+        eprintln!("skipping: {} not populated", dir.display());
         None
     }
 }

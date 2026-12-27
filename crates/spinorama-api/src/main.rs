@@ -251,64 +251,130 @@ impl Store {
         }
     }
 
-    /// Whether `(origin, version)` of `name` may be served by the public API.
-    /// Unknown products, mismatched origins, and unknown versions fail closed:
-    /// their pictures are refused rather than rendered.
-    fn measurement_is_public(
-        &self,
-        name: &str,
-        origin: &str,
-        version: &str,
-        is_overview: bool,
-    ) -> bool {
-        let Some(record) = self.find_record_all(name) else {
+    /// Whether `target` may be served by the public API without authentication.
+    /// The typed enum forces every caller to identify the exact access scope
+    /// (`Overview`, `Filters`, or `Measurement` with `origin`), making it
+    /// structurally impossible to omit `origin` or fall back to
+    /// `default_measurement` for an unlisted version key.
+    fn picture_target_is_public(&self, target: PictureTarget<'_>) -> bool {
+        let speaker = target.speaker();
+        let Some(record) = self.find_record_all(speaker) else {
             return false;
         };
         let Some(measurements) = record.get("measurements").and_then(Value::as_object) else {
             return false;
         };
-        let requested_origin = vendor_stripped(origin);
-        if is_overview {
-            // Speaker overviews (`eq_compare`, `spider`) live at the speaker root
-            // (`origin=overview&version=overview`) and follow the default measurement.
-            return requested_origin == "overview"
-                && version == "overview"
-                && record
-                    .get("default_measurement")
-                    .and_then(Value::as_str)
-                    .and_then(|default| measurements.get(default))
-                    .is_some_and(can_distribute_measurement);
-        }
-        if version == "filters" {
-            // Filter graphs live under `<speaker>/<origin>/filters/` and are shared
-            // across that origin's measurements. Require at least one measurement for
-            // the requested origin and fail closed if any measurement for that origin
-            // is restricted.
-            let mut matched = false;
-            for measurement in measurements.values() {
+        match target {
+            PictureTarget::Overview { .. } => record
+                .get("default_measurement")
+                .and_then(Value::as_str)
+                .and_then(|default| measurements.get(default))
+                .is_some_and(can_distribute_measurement),
+            PictureTarget::Filters { origin, .. } => {
+                // Filter graphs live under `<speaker>/<origin>/filters/` and are shared
+                // across that origin's measurements. Require at least one measurement for
+                // the requested origin and fail closed if any measurement for that origin
+                // is restricted.
+                let requested_origin = vendor_stripped(origin);
+                let mut matched = false;
+                for measurement in measurements.values() {
+                    let meas_origin = measurement
+                        .get("origin")
+                        .and_then(Value::as_str)
+                        .map(vendor_stripped)
+                        .unwrap_or("");
+                    if meas_origin == requested_origin {
+                        if !can_distribute_measurement(measurement) {
+                            return false;
+                        }
+                        matched = true;
+                    }
+                }
+                matched
+            }
+            PictureTarget::Measurement {
+                origin, version, ..
+            } => {
+                let requested_origin = vendor_stripped(origin);
+                let Some(measurement) = measurements.get(base_version(version)) else {
+                    return false;
+                };
                 let meas_origin = measurement
                     .get("origin")
                     .and_then(Value::as_str)
                     .map(vendor_stripped)
                     .unwrap_or("");
-                if meas_origin == requested_origin {
-                    if !can_distribute_measurement(measurement) {
-                        return false;
-                    }
-                    matched = true;
-                }
+                meas_origin == requested_origin && can_distribute_measurement(measurement)
             }
-            return matched;
         }
-        let Some(measurement) = measurements.get(base_version(version)) else {
-            return false;
-        };
-        let meas_origin = measurement
-            .get("origin")
-            .and_then(Value::as_str)
-            .map(vendor_stripped)
-            .unwrap_or("");
-        meas_origin == requested_origin && can_distribute_measurement(measurement)
+    }
+}
+
+/// Typed access-control target for rendered picture requests.
+///
+/// Forces callers to distinguish speaker overviews, origin-level filter plots,
+/// and versioned measurements at parse time so unknown versions never silently
+/// fall back to `default_measurement`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PictureTarget<'a> {
+    Overview {
+        speaker: &'a str,
+    },
+    Filters {
+        speaker: &'a str,
+        origin: &'a str,
+    },
+    Measurement {
+        speaker: &'a str,
+        origin: &'a str,
+        version: &'a str,
+    },
+}
+
+impl<'a> PictureTarget<'a> {
+    fn speaker(self) -> &'a str {
+        match self {
+            Self::Overview { speaker }
+            | Self::Filters { speaker, .. }
+            | Self::Measurement { speaker, .. } => speaker,
+        }
+    }
+
+    fn from_graph_query(query: &'a HashMap<String, String>) -> Option<Self> {
+        let speaker = query.get("speaker")?.as_str();
+        let origin = query.get("origin")?.as_str();
+        let version = query.get("version")?.as_str();
+        if query
+            .get("kind")
+            .is_some_and(|kind| kind == "speaker-overview")
+        {
+            return (vendor_stripped(origin) == "overview" && version == "overview")
+                .then_some(Self::Overview { speaker });
+        }
+        if version == "filters" {
+            Some(Self::Filters { speaker, origin })
+        } else {
+            Some(Self::Measurement {
+                speaker,
+                origin,
+                version,
+            })
+        }
+    }
+
+    fn from_compare_side(query: &'a HashMap<String, String>, prefix: &str) -> Option<Self> {
+        let speaker = query.get(&format!("{prefix}_speaker"))?.as_str();
+        let origin = query.get(&format!("{prefix}_origin"))?.as_str();
+        let version = query.get(&format!("{prefix}_version"))?.as_str();
+        if version == "filters" {
+            Some(Self::Filters { speaker, origin })
+        } else {
+            Some(Self::Measurement {
+                speaker,
+                origin,
+                version,
+            })
+        }
     }
 }
 
@@ -1065,22 +1131,15 @@ fn graph_request_is_public(
     state: &State,
     query: &std::collections::HashMap<String, String>,
 ) -> bool {
-    let (Some(speaker), Some(origin), Some(version)) = (
-        query.get("speaker"),
-        query.get("origin"),
-        query.get("version"),
-    ) else {
+    let Some(target) = PictureTarget::from_graph_query(query) else {
         return false;
     };
-    let is_overview = query
-        .get("kind")
-        .is_some_and(|kind| kind == "speaker-overview");
     let store = if query.get("kind").is_some_and(|kind| kind == "headphone") {
         &state.headphones
     } else {
         &state.speakers
     };
-    store.measurement_is_public(speaker, origin, version, is_overview)
+    store.picture_target_is_public(target)
 }
 
 fn compare_request_is_public(
@@ -1088,16 +1147,8 @@ fn compare_request_is_public(
     query: &std::collections::HashMap<String, String>,
 ) -> bool {
     ["a", "b"].iter().all(|prefix| {
-        let (Some(speaker), Some(origin), Some(version)) = (
-            query.get(&format!("{prefix}_speaker")),
-            query.get(&format!("{prefix}_origin")),
-            query.get(&format!("{prefix}_version")),
-        ) else {
-            return false;
-        };
-        state
-            .speakers
-            .measurement_is_public(speaker, origin, version, false)
+        PictureTarget::from_compare_side(query, prefix)
+            .is_some_and(|target| state.speakers.picture_target_is_public(target))
     })
 }
 
@@ -2072,6 +2123,86 @@ mod tests {
 
         assert_eq!(serve_picture(&dir, "../secret.webp").status, 400);
         assert_eq!(serve_picture(&dir, "missing.webp").status, 404);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn picture_target_access_control_enforces_origin_and_fails_closed() {
+        let dir = std::env::temp_dir().join(format!(
+            "spinorama-api-picture-target-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let meta = dir.join("metadata.json");
+        std::fs::write(
+            &meta,
+            r#"{
+                "Mixed Speaker": {
+                    "brand": "Mixed",
+                    "default_measurement": "asr",
+                    "measurements": {
+                        "asr": { "origin": "ASR" },
+                        "eac": { "origin": "ErinsAudioCorner", "public_api": false }
+                    }
+                },
+                "Restricted Only": {
+                    "brand": "Restricted",
+                    "default_measurement": "eac",
+                    "measurements": {
+                        "eac": { "origin": "ErinsAudioCorner", "public_api": false }
+                    }
+                }
+            }"#,
+        )
+        .unwrap();
+        let store = Store::load(&meta).unwrap();
+
+        // Public ASR measurement and filters allowed.
+        assert!(store.picture_target_is_public(PictureTarget::Measurement {
+            speaker: "Mixed Speaker",
+            origin: "ASR",
+            version: "asr",
+        }));
+        assert!(store.picture_target_is_public(PictureTarget::Filters {
+            speaker: "Mixed Speaker",
+            origin: "ASR",
+        }));
+        // Restricted origin filters must be rejected even when default_measurement is public.
+        assert!(!store.picture_target_is_public(PictureTarget::Filters {
+            speaker: "Mixed Speaker",
+            origin: "ErinsAudioCorner",
+        }));
+        // Mismatched origin or unknown version fails closed.
+        assert!(!store.picture_target_is_public(PictureTarget::Measurement {
+            speaker: "Mixed Speaker",
+            origin: "ErinsAudioCorner",
+            version: "asr",
+        }));
+        assert!(!store.picture_target_is_public(PictureTarget::Measurement {
+            speaker: "Mixed Speaker",
+            origin: "ErinsAudioCorner",
+            version: "unlisted",
+        }));
+        // Overview allowed only when default measurement is public.
+        assert!(store.picture_target_is_public(PictureTarget::Overview {
+            speaker: "Mixed Speaker",
+        }));
+        assert!(!store.picture_target_is_public(PictureTarget::Overview {
+            speaker: "Restricted Only",
+        }));
+        // Overview query must explicitly supply origin=overview&version=overview.
+        let bad_overview: HashMap<String, String> = [
+            ("kind", "speaker-overview"),
+            ("speaker", "Mixed Speaker"),
+            ("origin", "ErinsAudioCorner"),
+            ("version", "filters"),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_owned(), v.to_owned()))
+        .collect();
+        assert!(PictureTarget::from_graph_query(&bad_overview).is_none());
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

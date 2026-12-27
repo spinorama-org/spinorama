@@ -516,8 +516,8 @@ fn run(args: &Args) -> Result<()> {
         jsmeta.len()
     );
     let scale = compute_scale(&jsmeta);
-    let emit_public = args.render_webp
-        || std::env::var("SPINORAMA_EMIT_PUBLIC_IMAGES").as_deref() == Ok("1");
+    let emit_public =
+        args.render_webp || std::env::var("SPINORAMA_EMIT_PUBLIC_IMAGES").as_deref() == Ok("1");
     // Speakers are independent: each writes only its own directory.
     let work: Vec<&Map<String, Value>> = jsmeta
         .values()

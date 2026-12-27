@@ -25,6 +25,14 @@ members = [
 version = "0.2.4"
 edition = "2024"
 
+[workspace.lints.rust]
+unused_must_use = "deny"
+
+[workspace.lints.clippy]
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"
+
 [profile.wasm-release]
 inherits = "release"
 opt-level = "z"

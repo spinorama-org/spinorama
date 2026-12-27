@@ -14,7 +14,7 @@ SCRIPT = Path(__file__).resolve().parents[1] / "justfile"
 
 
 class HeadphoneUpdateTests(unittest.TestCase):
-    def run_update(self, args=(), fail="", locked=False):
+    def run_update(self, args=(), fail="", locked=False, *, emit_public_images=False):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             shutil.copyfile(SCRIPT, root / SCRIPT.name)
@@ -56,6 +56,8 @@ class HeadphoneUpdateTests(unittest.TestCase):
                 HEADPHONE_TEST_LOG=str(log),
                 HEADPHONE_TEST_FAIL=fail,
             )
+            if emit_public_images:
+                env["SPINORAMA_EMIT_PUBLIC_IMAGES"] = "1"
             result = subprocess.run(
                 [shutil.which("just"), "update-headphones", *args],
                 cwd=root,
@@ -115,14 +117,19 @@ class HeadphoneUpdateTests(unittest.TestCase):
     def test_builds_then_updates_and_deploys(self):
         result, calls, _ = self.run_update()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        workspace, renderer = calls[:2]
-        self.assertEqual(workspace, ["cargo", "build", "--release", "--workspace"])
-        self.assertEqual(renderer[renderer.index("-p") + 1], "gpui-spinorama")
+        self.assertEqual(calls[0], ["cargo", "build", "--release", "--workspace"])
         scrape = next(i for i, call in enumerate(calls) if "./scripts/scrape_asr_headphones.py" in call)
         catalogue = next(i for i, call in enumerate(calls) if "./scripts/generate_headphone_datas.py" in call)
         self.assertLess(scrape, catalogue)
         self.assertIn("--rescrape-bad", calls[scrape])
         self.assertEqual(calls[-1], ["update_dev.sh"])
+
+        result_img, calls_img, _ = self.run_update(emit_public_images=True)
+        self.assertEqual(result_img.returncode, 0, result_img.stdout + result_img.stderr)
+        workspace, renderer = calls_img[:2]
+        self.assertEqual(workspace, ["cargo", "build", "--release", "--workspace"])
+        self.assertEqual(renderer[renderer.index("-p") + 1], "spinorama-native-ui")
+        self.assertEqual(renderer[renderer.index("--bin") + 1], "spinorama-render-images")
 
     def test_selected_headphone_limits_scraping(self):
         result, calls, _ = self.run_update(["--skip-build", "--skip-deploy", "--headphone", "Aune Audio AR9000"])

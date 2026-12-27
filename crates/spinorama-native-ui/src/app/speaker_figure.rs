@@ -18,7 +18,9 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 enum Figure {
-    Loading { _task: gpui::Task<()> },
+    Loading {
+        _task: gpui::Task<()>,
+    },
     Plot(&'static crate::types::GraphDef, Box<PlotData>),
     Contour {
         grid: Arc<crate::api::ContourPlotData>,
@@ -220,31 +222,27 @@ impl RenderOnce for SpeakerFigure {
             ),
             Figure::Contour { grid, raster } => {
                 let theme = cx.theme();
-                body.child(
-                    div().w(px(width)).h(px(height)).child(
-                        super::render_contour_2d_preview(
-                            grid,
-                            raster.clone(),
-                            options,
-                            (width, height),
-                            &theme,
-                        ),
+                body.child(div().w(px(width)).h(px(height)).child(
+                    super::render_contour_2d_preview(
+                        grid,
+                        raster.clone(),
+                        options,
+                        (width, height),
+                        &theme,
                     ),
-                )
+                ))
             }
             Figure::Globe { axes, raster } => {
                 let theme = cx.theme();
-                body.child(
-                    div().w(px(width)).h(px(height)).child(
-                        super::contour_views::globe::render_globe_preview(
-                            *axes,
-                            raster.clone(),
-                            options,
-                            (width, height),
-                            &theme,
-                        ),
+                body.child(div().w(px(width)).h(px(height)).child(
+                    super::contour_views::globe::render_globe_preview(
+                        *axes,
+                        raster.clone(),
+                        options,
+                        (width, height),
+                        &theme,
                     ),
-                )
+                ))
             }
             Figure::Surface(data) => {
                 let bg = cx.theme().surface;

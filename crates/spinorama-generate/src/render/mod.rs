@@ -14,12 +14,11 @@ use sha2::Digest as _;
 
 use crate::figures::{Figure, FigureKind};
 
-/// Default location of the gpui-toolkit batch renderer binary.
+/// Default location of the workspace batch renderer binary
+/// (`spinorama-native-ui`'s `spinorama-render-images` target).
 ///
-/// `gpui-spinorama` exposes no library boundary (no `lib.rs`,
-/// `publish = false`), so the existing `spinorama-render-images` binary
-/// is the cleanest rendering boundary available; this constant matches
-/// the path used by `scripts/render_images_gpui.py`. Override with
+/// Running the renderer as a separate process isolates headless Metal/GPUI
+/// window creation from the batch generator; override with
 /// `--render-images-bin` or the `SPINORAMA_RENDER_IMAGES` env var.
 pub const DEFAULT_RENDER_IMAGES_BIN: &str = "target/release/spinorama-render-images";
 
@@ -140,9 +139,8 @@ pub fn write_figure_with_bundle(
 
 /// Renders every Plotly JSON under `private_root` to PNGs under `out_root`.
 ///
-/// Drives the existing Rust `spinorama-render-images` binary from
-/// gpui-toolkit — the only subprocess this crate spawns, and never a
-/// Python process.
+/// Drives the workspace `spinorama-render-images` binary (`spinorama-native-ui`) —
+/// the only subprocess this crate spawns, and never a Python process.
 ///
 /// # Errors
 ///

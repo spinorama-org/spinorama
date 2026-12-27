@@ -81,7 +81,7 @@ for site in "${enabled_sites[@]}"; do ln -sfn "../sites-available/$site" "/etc/n
 install -o spin -g spin -m 755 scripts/spinorama-api-start.sh "$launch"
 nginx -t
 supervisorctl restart spinorama-api
-for i in {1..20}; do
+for _ in {1..20}; do
     if curl -fsS --unix-socket "$socket" http://localhost/v1/speakers >/dev/null 2>&1; then break; fi
     sleep 1
 done
@@ -89,7 +89,7 @@ curl -fsS --unix-socket "$socket" http://localhost/v1/speakers >/dev/null
 test "$(stat -c '%G:%a' "$socket")" = spinorama-proxy:660
 systemctl reload-or-restart nginx
 # Wait for new workers to handle fresh TLS connections.
-for i in {1..15}; do
+for _ in {1..15}; do
     if curl -fsS --resolve api.spinorama.org:443:127.0.0.1 https://api.spinorama.org/v1/speakers >/dev/null; then
         echo 'Production API reachable through nginx.'
         exit 0

@@ -48,8 +48,8 @@ pub(super) fn visual_manifest_json() -> String {
     }
     serde_json::to_string_pretty(&json!({
         "schema_version": 1,
-        "report_type": "gpui-spinorama-visual-capture-manifest",
-        "crate_name": "gpui-spinorama",
+        "report_type": "spinorama-native-ui-visual-capture-manifest",
+        "crate_name": "spinorama-native-ui",
         "crate_version": env!("CARGO_PKG_VERSION"),
         "viewports": BROWSER_VIEWPORTS,
         "captures": browser_captures,

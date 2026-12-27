@@ -3,7 +3,7 @@
 //! Thin argument parser over the `spinorama_generate` library. Computes
 //! CEA2034 curves in Rust, writes Plotly JSON + v2 trace bundles under
 //! `<data-dir>/dist-private/speakers/<speaker>/<origin>/<version>/`, and
-//! optionally drives the gpui-toolkit `spinorama-render-images` binary
+//! optionally drives the `spinorama-render-images` binary (`spinorama-native-ui`)
 //! to rasterize PNGs. Never spawns Python.
 
 // Rust guideline compliant 2026-02-21

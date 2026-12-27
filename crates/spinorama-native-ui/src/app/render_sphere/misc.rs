@@ -1,8 +1,10 @@
 use super::super::contour_views::{CONTOUR_BAND_COUNT, ContourColors};
-use super::super::directivity_controls::{OrbitFit, OrbitPlot, rotate_orbit};
+use super::super::directivity_controls::{
+    OrbitFit, OrbitPlot, bind_orbit_surface, pan_orbit, wheel_pixel_delta,
+};
 use super::super::{
-    CONTOUR_SPL_RANGE, ColorbarColors, ColorbarLayout, SpinoramaApp, render_contour_colorbar,
-    watch_surface,
+    CONTOUR_SPL_RANGE, ColorbarColors, ColorbarLayout, SpinoramaApp, Surface3DConfigKey,
+    render_contour_colorbar, watch_surface,
 };
 use crate::api::{DirectivityCurve, DirectivityData};
 use crate::render::plot_text::paint_chart_text_at;
@@ -114,27 +116,38 @@ fn paint_globe_axes(
 }
 
 /// Interpolate SPL at a given frequency from a directivity curve.
+/// Uses binary search (`partition_point`) with logarithmic frequency
+/// interpolation when `f0 > 0.0`.
 fn interpolate_spl_at_freq(freq: &[f64], spl: &[f64], target_freq: f64) -> f64 {
-    if freq.is_empty() || spl.is_empty() {
+    let n = freq.len().min(spl.len());
+    if n == 0 {
         return 0.0;
     }
-    if freq.len() == 1 {
+    if n == 1 || target_freq <= freq[0] {
         return spl[0];
     }
-
-    for i in 0..freq.len() - 1 {
-        if target_freq >= freq[i] && target_freq <= freq[i + 1] {
-            let t = (target_freq - freq[i]) / (freq[i + 1] - freq[i]);
-            return spl[i] * (1.0 - t) + spl[i + 1] * t;
-        }
+    if target_freq >= freq[n - 1] {
+        return spl[n - 1];
     }
 
-    // Out of range: return nearest
-    if target_freq < freq[0] {
-        spl[0]
+    let hi = freq[..n].partition_point(|&f| f < target_freq);
+    if hi < n && freq[hi] == target_freq {
+        return spl[hi];
+    }
+    let lo = hi.saturating_sub(1).min(n - 2);
+    let f0 = freq[lo];
+    let f1 = freq[lo + 1];
+    let t = if f0 > 0.0 && f1 > f0 && target_freq > 0.0 {
+        ((target_freq.ln() - f0.ln()) / (f1.ln() - f0.ln())).clamp(0.0, 1.0)
     } else {
-        spl[freq.len() - 1]
-    }
+        let span = f1 - f0;
+        if span == 0.0 {
+            0.0
+        } else {
+            ((target_freq - f0) / span).clamp(0.0, 1.0)
+        }
+    };
+    spl[lo] * (1.0 - t) + spl[lo + 1] * t
 }
 
 fn sample_plane(curves: &[DirectivityCurve], target_freq: f64) -> Vec<(f64, f64)> {
@@ -154,25 +167,32 @@ fn sample_plane(curves: &[DirectivityCurve], target_freq: f64) -> Vec<(f64, f64)
     angle_spl
 }
 
+/// Interpolate SPL at `angle` from a sorted `(angle, spl)` profile using binary search.
 fn interpolate_spl_at_angle(angle_spl: &[(f64, f64)], angle: f64) -> f64 {
-    let Some(&(first_angle, first_spl)) = angle_spl.first() else {
+    if angle_spl.is_empty() {
         return 0.0;
-    };
-    for pair in angle_spl.windows(2) {
-        let (a0, spl0) = pair[0];
-        let (a1, spl1) = pair[1];
-
-        if angle >= a0 && angle <= a1 {
-            let t = (angle - a0) / (a1 - a0);
-            return spl0 * (1.0 - t) + spl1 * t;
-        }
     }
-
-    if angle < first_angle {
-        first_spl
+    let n = angle_spl.len();
+    if n == 1 || angle <= angle_spl[0].0 {
+        return angle_spl[0].1;
+    }
+    if angle >= angle_spl[n - 1].0 {
+        return angle_spl[n - 1].1;
+    }
+    let hi = angle_spl.partition_point(|&(a, _)| a < angle);
+    if hi < n && angle_spl[hi].0 == angle {
+        return angle_spl[hi].1;
+    }
+    let lo = hi.saturating_sub(1).min(n - 2);
+    let (a0, spl0) = angle_spl[lo];
+    let (a1, spl1) = angle_spl[lo + 1];
+    let span = a1 - a0;
+    let t = if span == 0.0 {
+        0.0
     } else {
-        angle_spl[angle_spl.len() - 1].1
-    }
+        ((angle - a0) / span).clamp(0.0, 1.0)
+    };
+    spl0 * (1.0 - t) + spl1 * t
 }
 
 fn globe_data(
@@ -381,15 +401,36 @@ impl SpinoramaApp {
             self.sphere_state.clone()
         };
 
-        let config = Surface3DConfig::new()
-            .colormap(colormap)
-            .color_bands(if colors.bands { CONTOUR_BAND_COUNT } else { 0 })
-            .wireframe(self.surface_wireframe)
-            .background_color(theme.surface.r, theme.surface.g, theme.surface.b)
-            .opacity(self.surface_opacity)
-            .isolines(self.surface_isolines)
-            .show_colorbar(self.chart_only)
-            .plot_type(SurfacePlotType::Spherical);
+        let color_bands = if colors.bands { CONTOUR_BAND_COUNT } else { 0 };
+        let config_key = Surface3DConfigKey {
+            colormap: colors.palette,
+            color_bands,
+            wireframe: self.surface_wireframe,
+            background_rgb_bits: [
+                theme.surface.r.to_bits(),
+                theme.surface.g.to_bits(),
+                theme.surface.b.to_bits(),
+            ],
+            opacity_bits: self.surface_opacity.to_bits(),
+            isolines: self.surface_isolines,
+            show_grid: false,
+            axis_text_scale_bits: 1.0_f32.to_bits(),
+            show_colorbar: self.chart_only,
+            billboard_labels: false,
+            spherical: true,
+            camera_bits: [0; 3],
+        };
+        let build_config = || {
+            Surface3DConfig::new()
+                .colormap(colormap)
+                .color_bands(color_bands)
+                .wireframe(self.surface_wireframe)
+                .background_color(theme.surface.r, theme.surface.g, theme.surface.b)
+                .opacity(self.surface_opacity)
+                .isolines(self.surface_isolines)
+                .show_colorbar(self.chart_only)
+                .plot_type(SurfacePlotType::Spherical)
+        };
 
         let revision = (
             self.contour_data_revision,
@@ -407,19 +448,24 @@ impl SpinoramaApp {
             )
         };
         // A retained element keeps its custom draw alive through browser redraws.
+        // Gate set_config behind config_key so camera drags skip geometry_cache clears.
         let surface_element = if let Some(element) = self.sphere_element.as_mut() {
             if self.sphere_data_revision != Some(revision) {
                 element.set_data(sample_data());
             }
-            element.set_config(config);
+            if self.sphere_config_key != Some(config_key) {
+                element.set_config(build_config());
+                self.sphere_config_key = Some(config_key);
+            }
             element.clone()
         } else {
             let mut element =
-                Surface3DElement::new(sample_data(), config).with_state(orbit.clone());
+                Surface3DElement::new(sample_data(), build_config()).with_state(orbit.clone());
             if linked_frequency.is_some() {
                 element = watch_surface(element, cx);
             }
             self.sphere_element = Some(element.clone());
+            self.sphere_config_key = Some(config_key);
             element
         };
         self.sphere_data_revision = Some(revision);
@@ -461,8 +507,7 @@ impl SpinoramaApp {
             .id("sphere-3d-view")
             .debug_selector(|| "sphere-3d-view".into())
             .when(!self.chart_only, |el| {
-                let el = self.bind_orbit_keyboard(OrbitPlot::Globe, el, cx);
-                self.bind_orbit_touches(OrbitPlot::Globe, el, cx)
+                self.bind_orbit_keyboard(OrbitPlot::Globe, el, cx)
                     .overflow_hidden()
             })
             .flex_1()
@@ -474,77 +519,81 @@ impl SpinoramaApp {
             .when(self.chart_only, |el| el.child(freq_overlay))
             .when(!self.chart_only, |el| {
                 let label = GlyphTextConfig::horizontal(label_size, theme.text_primary);
+                let axes_orbit = orbit.clone();
                 el.child(
                     canvas(
                         |_, _, _| (),
                         move |bounds, (), window, cx| {
-                            paint_globe_axes(bounds, &orbit.borrow(), &label, window, cx);
+                            paint_globe_axes(bounds, &axes_orbit.borrow(), &label, window, cx);
                         },
                     )
                     .absolute()
                     .inset_0(),
                 )
-            })
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, event: &MouseDownEvent, window, cx| {
-                    if !this.orbit_touches.is_active() {
-                        if !this.chart_only {
-                            window.focus(&this.directivity_focus, cx);
-                        }
+            });
+        let surface_view = if self.chart_only {
+            surface_view
+        } else {
+            let (surface_view, viewport_height) = bind_orbit_surface(
+                surface_view,
+                self.sphere_state.clone(),
+                Some(self.directivity_focus.clone()),
+                cx,
+            );
+            surface_view.on_scroll_wheel(cx.listener(
+                move |this, event: &ScrollWheelEvent, _, cx| {
+                    if this.orbit_touches.is_active() {
+                        cx.stop_propagation();
+                        return;
+                    }
+                    if event.modifiers.control {
                         let mut state = this.sphere_state.borrow_mut();
-                        state.dragging = true;
-                        state.last_mouse = Some(event.position);
-                        cx.notify();
-                    }
-                }),
-            )
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|this, _: &MouseUpEvent, _, cx| {
-                    let mut state = this.sphere_state.borrow_mut();
-                    state.dragging = false;
-                    state.last_mouse = None;
-                    cx.notify();
-                }),
-            )
-            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
-                let mut state = this.sphere_state.borrow_mut();
-                if state.dragging
-                    && let Some(from) = state.last_mouse.replace(event.position)
-                {
-                    rotate_orbit(&mut state, from, event.position);
-                    cx.notify();
-                }
-            }))
-            .on_scroll_wheel(cx.listener(move |this, event: &ScrollWheelEvent, _, cx| {
-                if this.orbit_touches.is_active() {
-                    cx.stop_propagation();
-                    return;
-                }
-                let delta_y = match event.delta {
-                    ScrollDelta::Lines(lines) => lines.y,
-                    ScrollDelta::Pixels(pixels) => {
-                        let py: f32 = pixels.y.into();
-                        if py.abs() > 0.0 { py.signum() } else { 0.0 }
-                    }
-                };
-
-                if delta_y != 0.0 {
-                    if this.globe_inspection_frequency().is_some() {
-                        this.step_globe_frequency(delta_y > 0.0);
+                        let delta = match event.delta {
+                            ScrollDelta::Lines(lines) => lines.y * 0.5,
+                            ScrollDelta::Pixels(pixels) => f32::from(pixels.y) * 0.01,
+                        };
+                        state.controls.zoom(delta);
+                        state.update_camera();
                         cx.notify();
                         return;
                     }
-                    let max_idx = freq_count.saturating_sub(1);
-                    if delta_y > 0.0 && this.sphere_freq_idx < max_idx {
-                        this.sphere_freq_idx += 1;
-                    } else if delta_y < 0.0 && this.sphere_freq_idx > 0 {
-                        this.sphere_freq_idx -= 1;
+                    if event.modifiers.shift {
+                        let mut state = this.sphere_state.borrow_mut();
+                        let (dx, dy) = wheel_pixel_delta(event.delta);
+                        pan_orbit(
+                            &mut state,
+                            Point::default(),
+                            point(px(dx), px(dy)),
+                            viewport_height.get(),
+                        );
+                        cx.notify();
+                        return;
                     }
-                    cx.notify();
-                }
-            }));
+                    let delta_y = match event.delta {
+                        ScrollDelta::Lines(lines) => lines.y,
+                        ScrollDelta::Pixels(pixels) => {
+                            let py: f32 = pixels.y.into();
+                            if py.abs() > 0.0 { py.signum() } else { 0.0 }
+                        }
+                    };
+
+                    if delta_y != 0.0 {
+                        if this.globe_inspection_frequency().is_some() {
+                            this.step_globe_frequency(delta_y > 0.0);
+                            cx.notify();
+                            return;
+                        }
+                        let max_idx = freq_count.saturating_sub(1);
+                        if delta_y > 0.0 && this.sphere_freq_idx < max_idx {
+                            this.sphere_freq_idx += 1;
+                        } else if delta_y < 0.0 && this.sphere_freq_idx > 0 {
+                            this.sphere_freq_idx -= 1;
+                        }
+                        cx.notify();
+                    }
+                },
+            ))
+        };
 
         // Headless (chart-only) pictures carry the payload title and
         // no interactive controls.
@@ -649,5 +698,32 @@ impl SpinoramaApp {
                 .child(surface_view)
                 .children(colorbar)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{interpolate_spl_at_angle, interpolate_spl_at_freq};
+
+    #[test]
+    fn interpolate_spl_at_freq_uses_log_frequency_space() {
+        let freq = [100.0, 1000.0, 10000.0];
+        let spl = [80.0, 90.0, 70.0];
+        // Geometric midpoint sqrt(100 * 1000) is halfway in log-frequency space.
+        let geometric_mid = (100.0_f64 * 1000.0).sqrt();
+        assert!((interpolate_spl_at_freq(&freq, &spl, geometric_mid) - 85.0).abs() < 1e-9);
+        assert_eq!(interpolate_spl_at_freq(&freq, &spl, 50.0), 80.0);
+        assert_eq!(interpolate_spl_at_freq(&freq, &spl, 25000.0), 70.0);
+        assert_eq!(interpolate_spl_at_freq(&freq, &spl, 1000.0), 90.0);
+    }
+
+    #[test]
+    fn interpolate_spl_at_angle_binary_searches_sorted_profile() {
+        let profile = [(-90.0, -12.0), (0.0, 0.0), (90.0, -6.0)];
+        assert_eq!(interpolate_spl_at_angle(&profile, -120.0), -12.0);
+        assert!((interpolate_spl_at_angle(&profile, -45.0) - -6.0).abs() < 1e-9);
+        assert_eq!(interpolate_spl_at_angle(&profile, 0.0), 0.0);
+        assert!((interpolate_spl_at_angle(&profile, 45.0) - -3.0).abs() < 1e-9);
+        assert_eq!(interpolate_spl_at_angle(&profile, 180.0), -6.0);
     }
 }

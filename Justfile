@@ -13,8 +13,6 @@ export PYTHON_LINT_PATHS := env("PYTHON_LINT_PATHS", "src scripts tests")
 export CARGO_TARGET_DIR := env("CARGO_TARGET_DIR", root / "target")
 target_dir := absolute_path(CARGO_TARGET_DIR)
 NATIVE_TARGET_DIR := target_dir
-export GPUI_TOOLKIT_DIR := env("GPUI_TOOLKIT_DIR", clean(root / "../../gpui-toolkit"))
-export RENDER_TARGET_DIR := env("RENDER_TARGET_DIR", GPUI_TOOLKIT_DIR / "target")
 export RENDER_IMAGES_BIN := env("RENDER_IMAGES_BIN", target_dir / "release/spinorama-render-images")
 export GENERATE_GRAPH_BIN := env("GENERATE_GRAPH_BIN", target_dir / "release/generate-graph")
 export GENERATE_META_BIN := env("GENERATE_META_BIN", target_dir / "release/generate-meta")
@@ -44,7 +42,7 @@ version_arg := if trim(VERSION) == "" { "" } else { "--mversion " + quote(VERSIO
 help:
     @{{ quote(just_executable()) }} --justfile {{ quote(justfile()) }} --list
     @echo 'Example: just SPEAKER="Topping MA4" images'
-    @printf 'SPEAKER and VERSION filter image generation. Defaults: GPUI_TOOLKIT_DIR=%s, JOBS=%s\n' "$GPUI_TOOLKIT_DIR" "$JOBS"
+    @printf 'SPEAKER and VERSION filter image generation. Defaults: RENDER_IMAGES_BIN=%s, JOBS=%s\n' "$RENDER_IMAGES_BIN" "$JOBS"
 
 # Install Python in .venv, Rust via user-local rustup, and locked JS dependencies.
 [group('install')]
@@ -522,7 +520,7 @@ test-metaedit: workspace-build
 # Run CI-critical Ruff checks over Python source and tests.
 [group('lint')]
 lint-python:
-    "$PYTHON" -m ruff check --select E9,F63,F7,F82 $PYTHON_LINT_PATHS
+    "$PYTHON" -m ruff check --select E9,F63,F7,F82,F811,E711,E712 $PYTHON_LINT_PATHS
 
 # Run every Ruff rule configured in pyproject.toml.
 [group('lint')]

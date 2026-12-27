@@ -36,10 +36,6 @@ from spinorama.load import (
     filter_graphs_partial,
     spin_compute_di_eir,
 )
-from spinorama.load import (
-    filter_graphs,
-    filter_graphs_partial,
-)
 
 
 class SpinoramaFilterIIRTests(unittest.TestCase):

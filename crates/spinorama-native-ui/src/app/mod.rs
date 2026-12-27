@@ -51,6 +51,48 @@ use std::sync::Arc;
 // Shared SPL color domain for contours, surfaces, and spheres.
 const CONTOUR_SPL_RANGE: (f64, f64) = (-30.0, 3.0);
 
+/// Comparable fingerprint of `Surface3DConfig` inputs used to skip calling
+/// `Surface3DElement::set_config` (which clears `geometry_cache`) on unchanged
+/// interactive camera orbit frames.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Surface3DConfigKey {
+    pub(super) colormap: Colormap,
+    pub(super) color_bands: u32,
+    pub(super) wireframe: bool,
+    pub(super) background_rgb_bits: [u32; 3],
+    pub(super) opacity_bits: u32,
+    pub(super) isolines: bool,
+    pub(super) show_grid: bool,
+    pub(super) axis_text_scale_bits: u32,
+    pub(super) show_colorbar: bool,
+    pub(super) billboard_labels: bool,
+    pub(super) spherical: bool,
+    pub(super) camera_bits: [u32; 3],
+}
+
+/// Fingerprint for memoized polar contour color-bin wedge geometry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct PolarContourCacheKey {
+    pub(super) data_revision: u64,
+    pub(super) freq_min_bits: u64,
+    pub(super) freq_max_bits: u64,
+    pub(super) colormap: Colormap,
+    pub(super) chart_only: bool,
+    pub(super) outer_radius_bits: u32,
+}
+
+pub(super) type PolarQuadBatch = (Rgba, Vec<[f32; 8]>);
+
+/// Memoized batched quad bins (centered at `(0, 0)`) and SPL bounds for
+/// [`SpinoramaApp::render_polar_contour_plot`].
+#[derive(Clone)]
+pub(super) struct PolarContourCache {
+    pub(super) key: PolarContourCacheKey,
+    pub(super) spl_min: f64,
+    pub(super) spl_max: f64,
+    pub(super) bins: Arc<[PolarQuadBatch]>,
+}
+
 include!("render_cea2034.rs");
 include!("render_directivity.rs");
 include!("render_contour.rs");

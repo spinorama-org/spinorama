@@ -264,9 +264,7 @@ pub(super) fn frequency_chart(
                                     .flex()
                                     .items_center()
                                     .gap(px(2.0))
-                                    .children(
-                                        (0..3).map(|_| div().w(px(3.5)).h(px(2.5)).bg(color)),
-                                    )
+                                    .children((0..3).map(|_| div().w(px(3.5)).h(px(2.5)).bg(color)))
                                     .into_any_element()
                             } else {
                                 div().w(px(14.0)).h(px(2.5)).bg(color).into_any_element()

@@ -3,3 +3,6 @@ name = "spinorama-dsp"
 version.workspace = true
 edition.workspace = true
 publish = false
+
+[lints]
+workspace = true

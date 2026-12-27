@@ -226,6 +226,7 @@ def test_history_check_finds_deleted_measurements(tmp_path, data_case):
     run("init", "--quiet")
     run("config", "user.email", "synthetic@example.org")
     run("config", "user.name", "Synthetic Test")
+    run("config", "commit.gpgsign", "false")
     path = tmp_path / "datas/inroom/m001/L.txt"
     path.parent.mkdir(parents=True)
     if data_case == "synthetic":

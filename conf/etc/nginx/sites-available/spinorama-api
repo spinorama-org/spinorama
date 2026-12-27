@@ -16,6 +16,7 @@ server {
     # Authenticated native-app API (licence-restricted measurements):
     # never cached, responses are `private, no-store`.
     location /v1/app/ {
+        include /etc/nginx/conf.d/headers-strict.conf;
         limit_req zone=spin_api_clients burst=10 nodelay;
         limit_req_status 429;
         proxy_set_header Host $host;
@@ -38,6 +39,7 @@ server {
 
     # Session bootstrap & PoW challenge: never cached.
     location = /v1/session {
+        include /etc/nginx/conf.d/headers-strict.conf;
         limit_req zone=spin_api_clients burst=10 nodelay;
         limit_req_status 429;
         proxy_set_header Host $host;

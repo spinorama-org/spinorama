@@ -16,3 +16,6 @@ gpui-ios.workspace = true
 gpui-ui-kit.workspace = true
 log.workspace = true
 oslog.workspace = true
+
+[lints]
+workspace = true

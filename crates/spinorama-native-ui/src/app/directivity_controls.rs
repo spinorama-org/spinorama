@@ -4,12 +4,17 @@ use super::SpinoramaApp;
 use d3rs::gpu3d::Surface3DState;
 use gpui::prelude::*;
 use gpui::{
-    Context, Div, KeyDownEvent, Pixels, Point, PointerEvent, Role, Stateful, Window, div, px,
+    Context, Div, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, PinchEvent, Pixels, Point, PointerEvent, Role, ScrollDelta, Stateful, TouchPhase,
+    Window, canvas, div, point, px,
 };
 use gpui_design::DesignExt;
 use gpui_ui_kit::{Button, ButtonSize, ButtonVariant, theme::ThemeExt};
 use serde::{Deserialize, Serialize};
-use std::{cell::Cell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 pub(super) struct OrbitSnapshot {
@@ -75,7 +80,9 @@ impl OrbitFit {
             state.controls.distance = distance;
         }
         state.dragging = false;
+        state.panning = false;
         state.last_mouse = None;
+        state.update_camera();
     }
 }
 
@@ -85,41 +92,154 @@ pub(super) enum OrbitPlot {
     Globe,
 }
 
+#[derive(Clone)]
+struct OrbitTarget {
+    state: Rc<RefCell<Surface3DState>>,
+    viewport_height: Rc<Cell<f32>>,
+}
+
 #[derive(Default)]
-pub(super) struct OrbitTouches([Option<(u64, Point<Pixels>)>; 2]);
+pub(super) struct OrbitTouches {
+    contacts: [Option<(u64, Point<Pixels>)>; 2],
+    target: Option<OrbitTarget>,
+}
 
 impl OrbitTouches {
     pub(super) fn is_active(&self) -> bool {
-        self.0.iter().any(Option::is_some)
+        self.contacts.iter().any(Option::is_some)
     }
 
-    fn span(&self) -> Option<f32> {
-        let [Some((_, first)), Some((_, second))] = self.0 else {
+    pub(super) fn has_one_finger(&self) -> bool {
+        self.active_count() == 1
+    }
+
+    pub(super) fn has_two_fingers(&self) -> bool {
+        self.active_count() == 2
+    }
+
+    fn active_count(&self) -> usize {
+        self.contacts.iter().filter(|slot| slot.is_some()).count()
+    }
+
+    fn pair_geometry(&self) -> Option<(Point<Pixels>, f32)> {
+        let [Some((_, first)), Some((_, second))] = self.contacts else {
             return None;
         };
         let delta = second - first;
-        Some(f32::from(delta.x).hypot(f32::from(delta.y)))
+        let span = f32::from(delta.x).hypot(f32::from(delta.y));
+        let midpoint = point(
+            px((f32::from(first.x) + f32::from(second.x)) * 0.5),
+            px((f32::from(first.y) + f32::from(second.y)) * 0.5),
+        );
+        Some((midpoint, span))
     }
 
     fn position_mut(&mut self, id: u64) -> Option<&mut Option<(u64, Point<Pixels>)>> {
-        self.0
+        self.contacts
             .iter_mut()
             .find(|slot| slot.is_some_and(|(pointer, _)| pointer == id))
     }
 
+    pub(super) fn begin(
+        &mut self,
+        id: u64,
+        position: Point<Pixels>,
+        state: Rc<RefCell<Surface3DState>>,
+        viewport_height: Rc<Cell<f32>>,
+    ) -> bool {
+        if let Some(Some((_, existing))) = self.position_mut(id) {
+            *existing = position;
+            return true;
+        }
+        if !self.is_active() {
+            self.target = Some(OrbitTarget {
+                state,
+                viewport_height,
+            });
+        } else if let Some(active) = &self.target
+            && !Rc::ptr_eq(&active.state, &state)
+        {
+            return false;
+        }
+        if let Some(slot) = self.contacts.iter_mut().find(|slot| slot.is_none()) {
+            *slot = Some((id, position));
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(super) fn join_active(&mut self, id: u64, position: Point<Pixels>) -> bool {
+        if !self.has_one_finger() || self.target.is_none() || self.position_mut(id).is_some() {
+            return false;
+        }
+        if let Some(slot) = self.contacts.iter_mut().find(|slot| slot.is_none()) {
+            *slot = Some((id, position));
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(super) fn move_active(&mut self, id: u64, position: Point<Pixels>) -> bool {
+        let Some(target) = self.target.clone() else {
+            return false;
+        };
+        let vh = target.viewport_height.get();
+        self.move_camera_with_height(id, position, &mut target.state.borrow_mut(), vh)
+    }
+
+    pub(super) fn end(&mut self, id: u64) -> bool {
+        let Some(slot) = self.position_mut(id) else {
+            return false;
+        };
+        *slot = None;
+        if !self.is_active() {
+            self.target = None;
+        }
+        true
+    }
+
+    #[cfg(test)]
+    fn with_contacts(contacts: [Option<(u64, Point<Pixels>)>; 2]) -> Self {
+        Self {
+            contacts,
+            target: None,
+        }
+    }
+
+    #[cfg(test)]
     fn move_camera(
         &mut self,
         id: u64,
         position: Point<Pixels>,
         state: &mut Surface3DState,
     ) -> bool {
-        let previous_span = self.span();
+        self.move_camera_with_height(id, position, state, 400.0)
+    }
+
+    fn move_camera_with_height(
+        &mut self,
+        id: u64,
+        position: Point<Pixels>,
+        state: &mut Surface3DState,
+        viewport_height: f32,
+    ) -> bool {
+        let previous_pair = self.pair_geometry();
         let Some(Some((_, last))) = self.position_mut(id) else {
             return false;
         };
         let from = std::mem::replace(last, position);
-        if let (Some(before), Some(after)) = (previous_span, self.span()) {
-            zoom_orbit(state, after / before);
+        state.dragging = false;
+        state.panning = false;
+        state.last_mouse = None;
+        if let (Some((before_mid, before_span)), Some((after_mid, after_span))) =
+            (previous_pair, self.pair_geometry())
+        {
+            if before_span > 4.0 && after_span > 4.0 {
+                zoom_orbit(state, after_span / before_span);
+            }
+            pan_orbit(state, before_mid, after_mid, viewport_height);
         } else {
             rotate_orbit(state, from, position);
         }
@@ -139,6 +259,236 @@ pub(super) fn zoom_orbit(state: &mut Surface3DState, factor: f32) {
             .clamp(state.controls.min_distance, state.controls.max_distance);
         state.update_camera();
     }
+}
+
+/// Pans the orbit camera target in the camera's screen plane (`billboard_axes`),
+/// matching 1:1 finger/cursor travel at the target depth.
+pub(super) fn pan_orbit(
+    state: &mut Surface3DState,
+    from: Point<Pixels>,
+    to: Point<Pixels>,
+    viewport_height: f32,
+) {
+    let dx = f32::from(to.x - from.x);
+    let dy = f32::from(to.y - from.y);
+    if (dx == 0.0 && dy == 0.0) || !dx.is_finite() || !dy.is_finite() {
+        return;
+    }
+    let (right, up) = state.camera.billboard_axes();
+    let world_per_px = if viewport_height > 1.0 {
+        2.0 * state.controls.distance * (state.camera.fov * 0.5).tan() / viewport_height
+    } else {
+        state.controls.pan_speed * state.controls.distance
+    };
+    state.controls.target += right * (-dx * world_per_px) + up * (dy * world_per_px);
+    state.update_camera();
+}
+
+pub(super) fn wheel_pixel_delta(delta: ScrollDelta) -> (f32, f32) {
+    match delta {
+        ScrollDelta::Lines(lines) => (lines.x * 24.0, lines.y * 24.0),
+        ScrollDelta::Pixels(pixels) => (f32::from(pixels.x), f32::from(pixels.y)),
+    }
+}
+
+/// Attaches 1-finger rotate, 2-finger pinch-to-zoom, 2-finger pan, trackpad
+/// pinch, and mouse rotate/pan interactions to a 3D viewport, returning the
+/// interactive element and its live viewport height cell.
+pub(super) fn bind_orbit_surface(
+    scene: Stateful<Div>,
+    orbit: Rc<RefCell<Surface3DState>>,
+    focus: Option<FocusHandle>,
+    cx: &mut Context<SpinoramaApp>,
+) -> (Stateful<Div>, Rc<Cell<f32>>) {
+    let viewport_height = Rc::new(Cell::new(400.0_f32));
+    let measured_height = viewport_height.clone();
+
+    let pointer_down_orbit = orbit.clone();
+    let pointer_down_height = viewport_height.clone();
+    let pointer_down_focus = focus.clone();
+
+    let pinch_orbit = orbit.clone();
+    let left_down_orbit = orbit.clone();
+    let left_down_focus = focus.clone();
+    let middle_down_orbit = orbit.clone();
+    let middle_down_focus = focus.clone();
+    let right_down_orbit = orbit.clone();
+    let right_down_focus = focus;
+    let move_orbit = orbit.clone();
+    let move_height = viewport_height.clone();
+    let up_left = orbit.clone();
+    let up_left_out = orbit.clone();
+    let up_middle = orbit.clone();
+    let up_middle_out = orbit.clone();
+    let up_right = orbit.clone();
+    let up_right_out = orbit;
+
+    let end_mouse = |state: &mut Surface3DState| {
+        state.dragging = false;
+        state.panning = false;
+        state.last_mouse = None;
+    };
+
+    let scene = scene
+        .child(
+            canvas(
+                move |bounds, _, _| {
+                    let h = f32::from(bounds.size.height);
+                    if h > 1.0 {
+                        measured_height.set(h);
+                    }
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .inset_0(),
+        )
+        .on_pointer_down(cx.listener(move |app, event: &PointerEvent, window, cx| {
+            if app.orbit_touches.begin(
+                event.pointer_id,
+                event.position,
+                pointer_down_orbit.clone(),
+                pointer_down_height.clone(),
+            ) {
+                window.capture_direct_pointer(event.pointer_id);
+                if let Some(focus) = &pointer_down_focus {
+                    window.focus(focus, cx);
+                }
+                cx.stop_propagation();
+            }
+        }))
+        .on_pointer_move(cx.listener(|app, event: &PointerEvent, _, cx| {
+            if app
+                .orbit_touches
+                .move_active(event.pointer_id, event.position)
+            {
+                cx.stop_propagation();
+                cx.notify();
+            }
+        }))
+        .on_pointer_up(cx.listener(SpinoramaApp::finish_orbit_touch))
+        .on_pointer_cancel(cx.listener(SpinoramaApp::finish_orbit_touch))
+        .capture_pinch(cx.listener(move |app, event: &PinchEvent, _, cx| {
+            let factor = 1.0 + event.delta;
+            if event.phase == TouchPhase::Moved && !app.orbit_touches.has_two_fingers() {
+                let mut state = pinch_orbit.borrow_mut();
+                state.dragging = false;
+                state.panning = false;
+                state.last_mouse = None;
+                zoom_orbit(&mut state, factor);
+                cx.stop_propagation();
+                cx.notify();
+            }
+        }))
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |app, event: &MouseDownEvent, window, cx| {
+                if app.orbit_touches.is_active() {
+                    return;
+                }
+                if let Some(focus) = &left_down_focus {
+                    window.focus(focus, cx);
+                }
+                let mut state = left_down_orbit.borrow_mut();
+                state.panning = event.modifiers.shift;
+                state.dragging = !event.modifiers.shift;
+                state.last_mouse = Some(event.position);
+                cx.notify();
+            }),
+        )
+        .on_mouse_down(
+            MouseButton::Middle,
+            cx.listener(move |app, event: &MouseDownEvent, window, cx| {
+                if app.orbit_touches.is_active() {
+                    return;
+                }
+                if let Some(focus) = &middle_down_focus {
+                    window.focus(focus, cx);
+                }
+                let mut state = middle_down_orbit.borrow_mut();
+                state.dragging = false;
+                state.panning = true;
+                state.last_mouse = Some(event.position);
+                cx.notify();
+            }),
+        )
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |app, event: &MouseDownEvent, window, cx| {
+                if app.orbit_touches.is_active() {
+                    return;
+                }
+                if let Some(focus) = &right_down_focus {
+                    window.focus(focus, cx);
+                }
+                let mut state = right_down_orbit.borrow_mut();
+                state.dragging = false;
+                state.panning = true;
+                state.last_mouse = Some(event.position);
+                cx.notify();
+            }),
+        )
+        .on_mouse_move(cx.listener(move |app, event: &MouseMoveEvent, _, cx| {
+            if app.orbit_touches.is_active() {
+                return;
+            }
+            let mut state = move_orbit.borrow_mut();
+            if state.panning
+                && let Some(from) = state.last_mouse.replace(event.position)
+            {
+                pan_orbit(&mut state, from, event.position, move_height.get());
+                cx.notify();
+            } else if state.dragging
+                && let Some(from) = state.last_mouse.replace(event.position)
+            {
+                rotate_orbit(&mut state, from, event.position);
+                cx.notify();
+            }
+        }))
+        .on_mouse_up(
+            MouseButton::Left,
+            cx.listener(move |_, _: &MouseUpEvent, _, cx| {
+                end_mouse(&mut up_left.borrow_mut());
+                cx.notify();
+            }),
+        )
+        .on_mouse_up_out(
+            MouseButton::Left,
+            cx.listener(move |_, _: &MouseUpEvent, _, cx| {
+                end_mouse(&mut up_left_out.borrow_mut());
+                cx.notify();
+            }),
+        )
+        .on_mouse_up(
+            MouseButton::Middle,
+            cx.listener(move |_, _: &MouseUpEvent, _, cx| {
+                end_mouse(&mut up_middle.borrow_mut());
+                cx.notify();
+            }),
+        )
+        .on_mouse_up_out(
+            MouseButton::Middle,
+            cx.listener(move |_, _: &MouseUpEvent, _, cx| {
+                end_mouse(&mut up_middle_out.borrow_mut());
+                cx.notify();
+            }),
+        )
+        .on_mouse_up(
+            MouseButton::Right,
+            cx.listener(move |_, _: &MouseUpEvent, _, cx| {
+                end_mouse(&mut up_right.borrow_mut());
+                cx.notify();
+            }),
+        )
+        .on_mouse_up_out(
+            MouseButton::Right,
+            cx.listener(move |_, _: &MouseUpEvent, _, cx| {
+                end_mouse(&mut up_right_out.borrow_mut());
+                cx.notify();
+            }),
+        );
+
+    (scene, viewport_height)
 }
 
 #[derive(Clone, Copy)]
@@ -193,43 +543,35 @@ impl SpinoramaApp {
         state.update_camera();
     }
 
-    pub(super) fn bind_orbit_touches(
+    pub(super) fn bind_root_orbit_second_touch(
         &self,
-        plot: OrbitPlot,
-        scene: Stateful<Div>,
+        root: Stateful<Div>,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        scene
-            .on_pointer_down(cx.listener(|app, event: &PointerEvent, window, cx| {
-                if let Some(slot) = app.orbit_touches.0.iter_mut().find(|slot| slot.is_none()) {
-                    *slot = Some((event.pointer_id, event.position));
-                    // Android converts unclaimed drags to scroll events.
-                    window.capture_direct_pointer(event.pointer_id);
-                    window.focus(&app.directivity_focus, cx);
-                    cx.stop_propagation();
-                }
-            }))
-            .on_pointer_move(cx.listener(move |app, event: &PointerEvent, _, cx| {
-                let orbit = match plot {
-                    OrbitPlot::Surface => &app.surface_state,
-                    OrbitPlot::Globe => &app.sphere_state,
-                };
-                if app.orbit_touches.move_camera(
-                    event.pointer_id,
-                    event.position,
-                    &mut orbit.borrow_mut(),
-                ) {
-                    cx.stop_propagation();
-                    cx.notify();
-                }
-            }))
-            .on_pointer_up(cx.listener(Self::finish_orbit_touch))
-            .on_pointer_cancel(cx.listener(Self::finish_orbit_touch))
+        root.on_pointer_down(cx.listener(|app, event: &PointerEvent, window, cx| {
+            if app
+                .orbit_touches
+                .join_active(event.pointer_id, event.position)
+            {
+                window.capture_direct_pointer(event.pointer_id);
+                cx.stop_propagation();
+            }
+        }))
+        .on_pointer_move(cx.listener(|app, event: &PointerEvent, _, cx| {
+            if app
+                .orbit_touches
+                .move_active(event.pointer_id, event.position)
+            {
+                cx.stop_propagation();
+                cx.notify();
+            }
+        }))
+        .on_pointer_up(cx.listener(Self::finish_orbit_touch))
+        .on_pointer_cancel(cx.listener(Self::finish_orbit_touch))
     }
 
     fn finish_orbit_touch(&mut self, event: &PointerEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if let Some(slot) = self.orbit_touches.position_mut(event.pointer_id) {
-            *slot = None;
+        if self.orbit_touches.end(event.pointer_id) {
             cx.stop_propagation();
         }
     }
@@ -259,7 +601,7 @@ impl SpinoramaApp {
             .tab_index(0)
             .role(Role::Group)
             .aria_label(label)
-            .aria_description("Drag or use arrow keys to rotate. Use Page Up and Page Down to zoom, or Home to reset the view.")
+            .aria_description("Drag with one finger or left mouse button to rotate, drag with two fingers or right mouse button to pan, pinch or use Page Up and Page Down to zoom, or press Home to reset the view.")
             .border_1()
             .border_color(gpui::transparent_black())
             .focus_visible(move |style| style.border_color(focus_color))
@@ -368,13 +710,12 @@ impl SpinoramaApp {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::point;
 
     #[test]
     fn a_pinch_zooms_without_rotating_and_leaves_the_remaining_finger_ready_to_drag() {
         let at = |x| point(px(x), px(100.0));
         let mut state = Surface3DState::new(5.0, 45.0, 30.0);
-        let mut touches = OrbitTouches([Some((1, at(20.0))), Some((2, at(60.0)))]);
+        let mut touches = OrbitTouches::with_contacts([Some((1, at(20.0))), Some((2, at(60.0)))]);
         let initial_angle = state.controls.azimuth;
         let initial_distance = state.controls.distance;
 
@@ -382,10 +723,37 @@ mod tests {
         assert_eq!(state.controls.azimuth, initial_angle);
         assert_eq!(state.controls.distance, initial_distance / 1.25);
 
-        *touches.position_mut(2).unwrap() = None;
+        assert!(touches.end(2));
         assert!(!touches.move_camera(2, at(80.0), &mut state));
         assert!(touches.move_camera(1, at(30.0), &mut state));
         assert_ne!(state.controls.azimuth, initial_angle);
         assert_eq!(state.controls.distance, initial_distance / 1.25);
+    }
+
+    #[test]
+    fn two_finger_parallel_drag_pans_camera_target_without_rotating_or_zooming() {
+        let mut state = Surface3DState::new(5.0, 45.0, 30.0);
+        let mut touches = OrbitTouches::with_contacts([
+            Some((1, point(px(100.0), px(100.0)))),
+            Some((2, point(px(200.0), px(100.0)))),
+        ]);
+        let initial_azimuth = state.controls.azimuth;
+        let initial_elevation = state.controls.elevation;
+        let initial_distance = state.controls.distance;
+        let initial_target = state.controls.target;
+
+        // Move both fingers right by +40 px and down by +20 px (constant 100 px span).
+        assert!(touches.move_camera_with_height(1, point(px(140.0), px(120.0)), &mut state, 400.0));
+        assert!(touches.move_camera_with_height(2, point(px(240.0), px(120.0)), &mut state, 400.0));
+
+        assert_eq!(state.controls.azimuth, initial_azimuth);
+        assert_eq!(state.controls.elevation, initial_elevation);
+        assert!((state.controls.distance - initial_distance).abs() < 1e-5);
+        assert!((state.controls.target - initial_target).length() > 0.05);
+
+        // Reset restores target back to the origin.
+        let fit = OrbitFit::default();
+        fit.reset(&mut state);
+        assert!((state.controls.target - initial_target).length() < 1e-6);
     }
 }

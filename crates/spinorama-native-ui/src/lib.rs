@@ -55,6 +55,8 @@ mod visual_capture;
 mod visual_matrix;
 #[cfg(any(test, target_family = "wasm"))]
 pub mod web_fonts;
+#[cfg(any(test, target_family = "wasm"))]
+mod web_touch;
 
 #[cfg(any(target_os = "android", target_os = "ios"))]
 #[doc(inline)]

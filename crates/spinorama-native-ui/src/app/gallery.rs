@@ -1108,8 +1108,8 @@ fn preview_from_plot(
         }
         GraphRenderer::Sphere => {
             let grid = crate::api::contour_plot_data(payload)?;
-            let axes = super::contour_views::ContourAxes::from_grid(&grid)
-                .ok_or("No measured globe")?;
+            let axes =
+                super::contour_views::ContourAxes::from_grid(&grid).ok_or("No measured globe")?;
             let colors = super::contour_views::ContourColors {
                 palette: display.contour_palette,
                 bands: display.contour_bands,
@@ -1214,15 +1214,13 @@ fn graph_card(
             height,
             cx,
         )),
-        Some(Preview::Contour { grid, raster }) => {
-            picture.child(super::render_contour_2d_preview(
-                grid,
-                raster.clone(),
-                live_options,
-                (plot_w, height),
-                &theme,
-            ))
-        }
+        Some(Preview::Contour { grid, raster }) => picture.child(super::render_contour_2d_preview(
+            grid,
+            raster.clone(),
+            live_options,
+            (plot_w, height),
+            &theme,
+        )),
         Some(Preview::Globe { axes, raster }) => {
             picture.child(super::contour_views::globe::render_globe_preview(
                 *axes,

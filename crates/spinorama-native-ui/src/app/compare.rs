@@ -61,7 +61,8 @@ pub(super) struct Compare {
     pub(super) hidden: HashSet<String>,
     prepared: RefCell<Option<([GraphDisplayOptions; 2], ComparisonChart)>>,
     pub(super) surface_state: Rc<RefCell<Surface3DState>>,
-    pub(super) surface_elements: RefCell<[Option<Surface3DElement>; 2]>,
+    pub(super) surface_elements:
+        RefCell<[Option<(Surface3DElement, super::Surface3DConfigKey)>; 2]>,
     pub(super) presentation: Presentation,
     pub(super) difference_open: bool,
     pub(super) display: PlotOverrides,
@@ -3044,7 +3045,7 @@ pub(super) fn paired_data_views(
     options: GraphDisplayOptions,
     surface: SurfaceOptions,
     surface_state: Rc<RefCell<Surface3DState>>,
-    surface_elements: &RefCell<[Option<Surface3DElement>; 2]>,
+    surface_elements: &RefCell<[Option<(Surface3DElement, super::Surface3DConfigKey)>; 2]>,
     cx: &mut Context<SpinoramaApp>,
 ) -> Div {
     let (wide, pane_width) = comparison_columns(
@@ -3085,31 +3086,56 @@ pub(super) fn paired_data_views(
 
                 let content: AnyElement = match (plot, def.map(|d| d.renderer)) {
                     (Some(PairedPlot::Contour(grid)), Some(GraphRenderer::Surface3d)) => {
-                        let config = Surface3DConfig::new()
-                            .colormap(options.contour_palette.surface_colormap())
-                            .color_bands(if options.contour_bands {
-                                contour_views::CONTOUR_BAND_COUNT
-                            } else {
-                                0
-                            })
-                            .wireframe(surface.wireframe)
-                            .isolines(surface.isolines)
-                            .show_grid(surface.show_grid)
-                            .opacity(surface.opacity)
-                            .background_color(bg.r, bg.g, bg.b)
-                            .axis_text_scale(options.text_size.scale())
-                            .show_colorbar(options.colorbar)
-                            .plot_type(SurfacePlotType::Cartesian)
-                            .camera_position(5.0, 45.0, 30.0);
+                        let color_bands = if options.contour_bands {
+                            contour_views::CONTOUR_BAND_COUNT
+                        } else {
+                            0
+                        };
+                        let text_scale = options.text_size.scale();
+                        let config_key = super::Surface3DConfigKey {
+                            colormap: options.contour_palette,
+                            color_bands,
+                            wireframe: surface.wireframe,
+                            background_rgb_bits: [bg.r.to_bits(), bg.g.to_bits(), bg.b.to_bits()],
+                            opacity_bits: surface.opacity.to_bits(),
+                            isolines: surface.isolines,
+                            show_grid: surface.show_grid,
+                            axis_text_scale_bits: text_scale.to_bits(),
+                            show_colorbar: options.colorbar,
+                            billboard_labels: false,
+                            spherical: false,
+                            camera_bits: [
+                                5.0_f32.to_bits(),
+                                45.0_f32.to_bits(),
+                                30.0_f32.to_bits(),
+                            ],
+                        };
+                        let build_config = || {
+                            Surface3DConfig::new()
+                                .colormap(options.contour_palette.surface_colormap())
+                                .color_bands(color_bands)
+                                .wireframe(surface.wireframe)
+                                .isolines(surface.isolines)
+                                .show_grid(surface.show_grid)
+                                .opacity(surface.opacity)
+                                .background_color(bg.r, bg.g, bg.b)
+                                .axis_text_scale(text_scale)
+                                .show_colorbar(options.colorbar)
+                                .plot_type(SurfacePlotType::Cartesian)
+                                .camera_position(5.0, 45.0, 30.0)
+                        };
                         let mut elements = surface_elements.borrow_mut();
-                        let element = if let Some(existing) = elements[index].as_mut() {
-                            existing.set_config(config);
+                        let element = if let Some((existing, prev_key)) = elements[index].as_mut() {
+                            if *prev_key != config_key {
+                                existing.set_config(build_config());
+                                *prev_key = config_key;
+                            }
                             existing.clone()
                         } else {
                             let data = super::contour_surface_data(grid, None);
-                            let created = Surface3DElement::new(data, config)
+                            let created = Surface3DElement::new(data, build_config())
                                 .with_state(surface_state.clone());
-                            elements[index] = Some(created.clone());
+                            elements[index] = Some((created.clone(), config_key));
                             created
                         };
                         let (surface_w, surface_h) = spinorama_dsp::plot_style::fit_aspect_box(
@@ -3118,89 +3144,55 @@ pub(super) fn paired_data_views(
                             spinorama_dsp::plot_style::SURFACE_3D_ASPECT,
                             160.0,
                         );
-                        let down_state = surface_state.clone();
-                        let up_state = surface_state.clone();
-                        let move_state = surface_state.clone();
                         let scroll_state = surface_state.clone();
-                        let pinch_state = surface_state.clone();
+                        let pane = div()
+                            .id(("compare-surface-3d", index))
+                            .debug_selector(move || format!("compare-surface-3d-{index}"))
+                            .relative()
+                            .w(px(surface_w))
+                            .h(px(surface_h))
+                            .bg(bg)
+                            .overflow_hidden()
+                            .child(element);
+                        let (pane, viewport_height) = directivity_controls::bind_orbit_surface(
+                            pane,
+                            surface_state.clone(),
+                            None,
+                            cx,
+                        );
                         div()
                             .w_full()
                             .flex()
                             .justify_center()
-                            .child(
-                                div()
-                                    .id(("compare-surface-3d", index))
-                                    .debug_selector(move || format!("compare-surface-3d-{index}"))
-                                    .w(px(surface_w))
-                                    .h(px(surface_h))
-                                    .bg(bg)
-                                    .overflow_hidden()
-                                    .child(element)
-                                    .capture_pinch(cx.listener(
-                                        move |_app, event: &PinchEvent, _, cx| {
-                                            let factor = 1.0 + event.delta;
-                                            if event.phase == TouchPhase::Moved {
-                                                let mut state = pinch_state.borrow_mut();
-                                                state.dragging = false;
-                                                state.last_mouse = None;
-                                                directivity_controls::zoom_orbit(
-                                                    &mut state, factor,
-                                                );
-                                                cx.stop_propagation();
-                                                cx.notify();
+                            .child(pane.on_scroll_wheel(cx.listener(
+                                move |app, event: &ScrollWheelEvent, _, cx| {
+                                    if app.orbit_touches.is_active() {
+                                        cx.stop_propagation();
+                                        return;
+                                    }
+                                    let mut state = scroll_state.borrow_mut();
+                                    if event.modifiers.shift && !event.modifiers.control {
+                                        let (dx, dy) =
+                                            directivity_controls::wheel_pixel_delta(event.delta);
+                                        directivity_controls::pan_orbit(
+                                            &mut state,
+                                            gpui::Point::default(),
+                                            gpui::point(px(dx), px(dy)),
+                                            viewport_height.get(),
+                                        );
+                                    } else {
+                                        let delta = match event.delta {
+                                            ScrollDelta::Lines(lines) => lines.y * 0.5,
+                                            ScrollDelta::Pixels(pixels) => {
+                                                f32::from(pixels.y) * 0.01
                                             }
-                                        },
-                                    ))
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(move |_app, event: &MouseDownEvent, _, cx| {
-                                            let mut state = down_state.borrow_mut();
-                                            state.dragging = true;
-                                            state.last_mouse = Some(event.position);
-                                            cx.notify();
-                                        }),
-                                    )
-                                    .on_mouse_up(
-                                        MouseButton::Left,
-                                        cx.listener(move |_app, _: &MouseUpEvent, _, cx| {
-                                            let mut state = up_state.borrow_mut();
-                                            state.dragging = false;
-                                            state.last_mouse = None;
-                                            cx.notify();
-                                        }),
-                                    )
-                                    .on_mouse_move(cx.listener(
-                                        move |_app, event: &MouseMoveEvent, _, cx| {
-                                            let mut state = move_state.borrow_mut();
-                                            if state.dragging
-                                                && let Some(from) =
-                                                    state.last_mouse.replace(event.position)
-                                            {
-                                                directivity_controls::rotate_orbit(
-                                                    &mut state,
-                                                    from,
-                                                    event.position,
-                                                );
-                                                cx.notify();
-                                            }
-                                        },
-                                    ))
-                                    .on_scroll_wheel(cx.listener(
-                                        move |_app, event: &ScrollWheelEvent, _, cx| {
-                                            let mut state = scroll_state.borrow_mut();
-                                            let delta = match event.delta {
-                                                ScrollDelta::Lines(lines) => lines.y * 0.5,
-                                                ScrollDelta::Pixels(pixels) => {
-                                                    let py: f32 = pixels.y.into();
-                                                    py * 0.01
-                                                }
-                                            };
-                                            state.controls.zoom(delta);
-                                            state.update_camera();
-                                            cx.notify();
-                                        },
-                                    )),
-                            )
+                                        };
+                                        state.controls.zoom(delta);
+                                        state.update_camera();
+                                    }
+                                    cx.notify();
+                                },
+                            )))
                             .into_any_element()
                     }
                     (Some(PairedPlot::Contour(grid)), Some(GraphRenderer::Contour)) => {

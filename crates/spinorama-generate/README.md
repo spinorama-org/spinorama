@@ -1,8 +1,8 @@
 # spinorama-generate
 
 Native graph, metadata, and EQ generators for Spinorama. The binaries load
-measurement files directly and use the gpui-toolkit `spinorama-render-images`
-binary to rasterize plots. They do not require Python extensions.
+measurement files directly and use the workspace `spinorama-render-images`
+binary (`spinorama-native-ui`) to rasterize plots. They do not require Python extensions.
 
 ## Build and generate
 
@@ -15,7 +15,7 @@ just SPEAKER="KEF R3" images
 ```
 
 Omit `SPEAKER` to process the catalogue. Set `VERSION` to select one measurement
-version. `just images` also builds the renderer from `GPUI_TOOLKIT_DIR`.
+version. `just images` also builds the workspace `spinorama-render-images` binary.
 Graph payloads go into `dist-private/speakers/`; public images go into
 `dist/speakers/`.
 
@@ -66,8 +66,8 @@ algorithm, iteration, filter, and fitness options for direct invocation.
 
 ## Dependencies and checks
 
-AutoEQ and gpui-toolkit resolve from Git dependencies locked in `Cargo.lock`.
-The renderer is built separately from the sibling gpui-toolkit checkout.
+AutoEQ and gpui-toolkit UI/charting crates resolve from Git dependencies locked in `Cargo.lock`.
+The image renderer (`spinorama-render-images`) is built directly from `crates/spinorama-native-ui`.
 
 ```sh
 just workspace-check workspace-fmt workspace-clippy workspace-test

@@ -1059,6 +1059,11 @@ pub fn load_graph_options() -> GraphDisplayOptions {
     load_stored_graph_options().unwrap_or_default()
 }
 
+#[cfg(all(not(test), not(target_family = "wasm")))]
+const OPTIONS_SERVICE: &str = "spinorama";
+#[cfg(all(not(test), not(target_family = "wasm")))]
+const LEGACY_OPTIONS_SERVICE: &str = "gpui-spinorama";
+
 #[allow(
     clippy::needless_return,
     reason = "cfg-gated test/wasm stores return early"
@@ -1070,10 +1075,13 @@ pub(crate) fn load_stored_graph_options() -> Option<GraphDisplayOptions> {
     }
     #[cfg(all(not(test), not(target_family = "wasm")))]
     {
-        let stored = keyring::Entry::new("gpui-spinorama", OPTIONS_ACCOUNT)
-            .ok()
-            .and_then(|entry| entry.get_password().ok());
-        return stored.and_then(|text| serde_json::from_str(&text).ok());
+        let read_service = |service: &str| {
+            keyring::Entry::new(service, OPTIONS_ACCOUNT)
+                .ok()
+                .and_then(|entry| entry.get_password().ok())
+                .and_then(|text| serde_json::from_str(&text).ok())
+        };
+        return read_service(OPTIONS_SERVICE).or_else(|| read_service(LEGACY_OPTIONS_SERVICE));
     }
     #[cfg(target_family = "wasm")]
     {
@@ -1093,7 +1101,7 @@ pub fn save_graph_options(options: &GraphDisplayOptions) {
     #[cfg(all(not(test), not(target_family = "wasm")))]
     {
         if let (Ok(entry), Ok(text)) = (
-            keyring::Entry::new("gpui-spinorama", OPTIONS_ACCOUNT),
+            keyring::Entry::new(OPTIONS_SERVICE, OPTIONS_ACCOUNT),
             serde_json::to_string(options),
         ) {
             let _ = entry.set_password(&text);

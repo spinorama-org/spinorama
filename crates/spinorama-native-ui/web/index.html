@@ -61,38 +61,16 @@
         setTimeout(() => { if (splash?.isConnected && document.querySelector('canvas')) done(); }, 15000);
       }
 
-      // Single-finger touch drag -> wheel scroll for GPUI canvas.
-      let last = null;
-      window.addEventListener('touchstart', (e) => {
-        if (e.touches.length === 1) {
-          const t = e.touches[0];
-          last = { x: t.clientX, y: t.clientY, id: t.identifier };
-        } else {
-          last = null;
-        }
-      }, { passive: true });
+      // Prevent iOS/iPadOS Safari from hijacking 2-finger canvas pinches into
+      // browser viewport zoom; GPUI handles touch scrolling and multi-touch gestures.
+      for (const gesture of ['gesturestart', 'gesturechange', 'gestureend']) {
+        window.addEventListener(gesture, (e) => {
+          if (e.cancelable) e.preventDefault();
+        }, { passive: false });
+      }
       window.addEventListener('touchmove', (e) => {
-        if (!last) return;
-        const t = [...e.changedTouches].find((touch) => touch.identifier === last.id);
-        if (!t) return;
-        if (e.cancelable) e.preventDefault();
-        const dx = last.x - t.clientX;
-        const dy = last.y - t.clientY;
-        last = { x: t.clientX, y: t.clientY, id: t.identifier };
-        if (dx === 0 && dy === 0) return;
-        const canvas = document.querySelector('canvas');
-        if (canvas) {
-          canvas.dispatchEvent(new WheelEvent('wheel', {
-            deltaX: dx, deltaY: dy, clientX: t.clientX, clientY: t.clientY,
-            bubbles: true, cancelable: true,
-          }));
-        }
+        if (e.touches.length > 1 && e.cancelable) e.preventDefault();
       }, { passive: false });
-      const clearTouch = (e) => {
-        if (last && [...e.changedTouches].some((touch) => touch.identifier === last.id)) last = null;
-      };
-      window.addEventListener('touchend', clearTouch, { passive: true });
-      window.addEventListener('touchcancel', clearTouch, { passive: true });
 
       function staticFallbackUrl() {
         const open = new URLSearchParams(window.location.search).get('open');

@@ -8,7 +8,12 @@
 
 // Rust guideline compliant 2026-02-21
 
-use std::{cell::Cell, collections::HashSet, rc::Rc};
+use std::{
+    cell::Cell,
+    collections::{HashMap, HashSet},
+    rc::Rc,
+    sync::Arc,
+};
 
 use d3rs::axis::AxisConfig;
 use d3rs::grid::{GridConfig, render_grid};
@@ -25,10 +30,104 @@ use super::plot_text::{
 };
 use crate::types::trace::{GROUP_DELAY_TITLE, axis_domain};
 use crate::types::{
-    GenericTrace, GraphDef, GraphDisplayOptions, PlotData, PlotLayout, TraceFill, TraceKind,
-    TraceMode,
+    Annotation, AxisLayout, GenericTrace, GraphDef, GraphDisplayOptions, PlotData, SubplotCell,
+    TraceFill, TraceKind, TraceMode,
 };
 use crate::utils::ChartTheme;
+
+/// Borrowed view over a full [`PlotData`] or a single subplot cell, avoiding
+/// deep `GenericTrace` and `AxisLayout` clones across multi-panel sheets.
+pub(crate) struct PlotView<'a> {
+    traces: Vec<&'a GenericTrace>,
+    x_axis: &'a AxisLayout,
+    y_axis: &'a AxisLayout,
+    x_title_override: Option<&'static str>,
+    y_title_override: Option<&'static str>,
+    y_axis2: Option<&'a AxisLayout>,
+    annotations: &'a [Annotation],
+    fit_annotations: bool,
+    hide_zero_line: bool,
+}
+
+impl<'a> PlotView<'a> {
+    fn from_plot(plot: &'a PlotData) -> Self {
+        Self {
+            traces: plot.traces.iter().collect(),
+            x_axis: &plot.layout.x_axis,
+            y_axis: &plot.layout.y_axis,
+            x_title_override: None,
+            y_title_override: None,
+            y_axis2: plot.layout.y_axis2.as_ref(),
+            annotations: &plot.layout.annotations,
+            fit_annotations: plot.layout.fit_annotations,
+            hide_zero_line: plot.layout.hide_zero_line,
+        }
+    }
+
+    fn from_subplot(traces: Vec<&'a GenericTrace>, cell: &'a SubplotCell) -> Self {
+        let is_histogram = cell
+            .title
+            .as_ref()
+            .is_some_and(|title| title.starts_with("Histogram"));
+        Self {
+            traces,
+            x_axis: &cell.x_axis,
+            y_axis: &cell.y_axis,
+            x_title_override: is_histogram.then_some("Deviation (dB)"),
+            y_title_override: is_histogram.then_some("Count"),
+            y_axis2: None,
+            annotations: &[],
+            fit_annotations: false,
+            hide_zero_line: false,
+        }
+    }
+
+    fn x_title(&self) -> &'a str {
+        self.x_title_override.unwrap_or(&self.x_axis.title)
+    }
+
+    fn y_title(&self) -> &'a str {
+        self.y_title_override.unwrap_or(&self.y_axis.title)
+    }
+
+    fn logarithmic_x(&self) -> bool {
+        self.x_axis.log
+            || self
+                .traces
+                .iter()
+                .any(|trace| trace.kind == TraceKind::Scatter && trace.x.iter().any(|&x| x > 100.0))
+    }
+
+    fn extent(&self, secondary: bool, y_axis: bool) -> Option<(f64, f64)> {
+        let mut lo = f64::INFINITY;
+        let mut hi = f64::NEG_INFINITY;
+        for trace in &self.traces {
+            if !trace.visible
+                || trace.secondary_axis != secondary
+                || trace.group_delay_reference().is_some()
+            {
+                continue;
+            }
+            let values: &[f64] = if y_axis { &trace.y } else { &trace.x };
+            for &v in values {
+                if v.is_finite() {
+                    lo = lo.min(v);
+                    hi = hi.max(v);
+                }
+            }
+        }
+        (lo.is_finite() && hi.is_finite() && hi > lo).then_some((lo, hi))
+    }
+
+    fn frequency_x_domain(&self) -> (f64, f64) {
+        axis_domain(
+            self.x_axis.range,
+            self.logarithmic_x(),
+            self.extent(false, false),
+            (20.0, 20_000.0),
+        )
+    }
+}
 
 fn dash_for(name: Option<&str>) -> Option<StrokeDashArray> {
     match name {
@@ -101,11 +200,11 @@ fn level_formatter(step: f64) -> fn(f64) -> String {
     }
 }
 
-fn grid_config(plot: &PlotData, log_x: bool, x_domain: (f64, f64)) -> GridConfig {
+fn grid_config(plot: &PlotView<'_>, log_x: bool, x_domain: (f64, f64)) -> GridConfig {
     // Thin grid lines, no dots at intersections (Python layout style).
     let mut config = GridConfig::with_lines().with_dots(false);
-    if !plot.layout.x_axis.tick_values.is_empty() {
-        config = config.with_vertical_values(plot.layout.x_axis.tick_values.clone());
+    if !plot.x_axis.tick_values.is_empty() {
+        config = config.with_vertical_values(plot.x_axis.tick_values.clone());
     } else if log_x {
         // Grid at every log tick, 2..9 per decade (Plotly dtick="D1").
         let log_grid: Vec<f64> = (0..=3)
@@ -117,8 +216,8 @@ fn grid_config(plot: &PlotData, log_x: bool, x_domain: (f64, f64)) -> GridConfig
             .collect();
         config = config.with_vertical_values(log_grid);
     }
-    if !plot.layout.y_axis.tick_values.is_empty() {
-        config = config.with_horizontal_values(plot.layout.y_axis.tick_values.clone());
+    if !plot.y_axis.tick_values.is_empty() {
+        config = config.with_horizontal_values(plot.y_axis.tick_values.clone());
     }
     config
 }
@@ -168,8 +267,9 @@ pub(crate) fn render_ui_freq_chart(
     ui_theme: &Theme,
     options: &GraphDisplayOptions,
 ) -> Div {
+    let view = PlotView::from_plot(plot);
     frequency_chart_impl(
-        plot,
+        &view,
         def,
         hidden,
         (chart_width, chart_height),
@@ -193,8 +293,9 @@ pub(crate) fn render_settings_example_freq_chart(
     ui_theme: &Theme,
     options: &GraphDisplayOptions,
 ) -> Div {
+    let view = PlotView::from_plot(plot);
     frequency_chart_impl(
-        plot,
+        &view,
         def,
         hidden,
         (chart_width, chart_height),
@@ -252,10 +353,19 @@ pub(crate) fn frequency_domains(
     def: &GraphDef,
     options: &GraphDisplayOptions,
 ) -> FrequencyDomains {
+    let view = PlotView::from_plot(plot);
+    frequency_domains_view(&view, def, options)
+}
+
+fn frequency_domains_view(
+    plot: &PlotView<'_>,
+    def: &GraphDef,
+    options: &GraphDisplayOptions,
+) -> FrequencyDomains {
     let log_x = plot.logarithmic_x();
     let x = plot.frequency_x_domain();
     let mut y = axis_domain(
-        plot.layout.y_axis.range,
+        plot.y_axis.range,
         false,
         plot.extent(false, true),
         (-40.0, 10.0),
@@ -263,7 +373,7 @@ pub(crate) fn frequency_domains(
     // Website `splrange`: force the span, anchored at the top,
     // except for angle and group-delay axes (server rule).
     if let Some(span) = options.spl_range.span_db()
-        && primary_frequency_title(plot, def) != GROUP_DELAY_TITLE
+        && primary_frequency_title_view(plot, def) != GROUP_DELAY_TITLE
         && !matches!(
             def.measurement,
             "Group Delay" | "Horizontal Directivity" | "Vertical Directivity"
@@ -272,12 +382,10 @@ pub(crate) fn frequency_domains(
         y = (y.1 - span, y.1);
     }
     let secondary = plot
-        .layout
         .y_axis2
-        .as_ref()
         .filter(|_| plot.traces.iter().any(|t| t.secondary_axis && t.visible))
         .map(|axis| {
-            let fallback = if secondary_frequency_title(plot) == "Phase (deg)" {
+            let fallback = if secondary_frequency_title_view(plot) == "Phase (deg)" {
                 let center = plot
                     .traces
                     .iter()
@@ -310,8 +418,26 @@ pub(crate) fn primary_frequency_title<'a>(plot: &'a PlotData, def: &GraphDef) ->
     }
 }
 
+fn primary_frequency_title_view<'a>(plot: &PlotView<'a>, def: &GraphDef) -> &'a str {
+    if !def.y_title.is_empty() {
+        def.y_title
+    } else if plot.y_title().is_empty() {
+        "SPL (dB)"
+    } else {
+        plot.y_title()
+    }
+}
+
 pub(crate) fn secondary_frequency_title(plot: &PlotData) -> &str {
-    match plot.layout.y_axis2.as_ref().map(|axis| axis.title.as_str()) {
+    secondary_frequency_title_axis(plot.layout.y_axis2.as_ref())
+}
+
+fn secondary_frequency_title_view<'a>(plot: &PlotView<'a>) -> &'a str {
+    secondary_frequency_title_axis(plot.y_axis2)
+}
+
+fn secondary_frequency_title_axis(y_axis2: Option<&AxisLayout>) -> &str {
+    match y_axis2.map(|axis| axis.title.as_str()) {
         None | Some("") => "DI (dB)",
         Some(title) if title.starts_with("Phase") => "Phase (deg)",
         Some(title) if title.contains("DI") || title.contains("Directivity Index") => "DI (dB)",
@@ -411,8 +537,9 @@ pub(crate) fn frequency_chart_full(
     cursor_and_overlay: (Option<FrequencyCursor>, Option<gpui::AnyElement>),
     compact_band_key: bool,
 ) -> Div {
+    let view = PlotView::from_plot(plot);
     frequency_chart_impl(
-        plot,
+        &view,
         def,
         hidden,
         dimensions,
@@ -430,7 +557,7 @@ pub(crate) fn frequency_chart_full(
     reason = "internal unified 2D frequency chart implementation"
 )]
 fn frequency_chart_impl(
-    plot: &PlotData,
+    plot: &PlotView<'_>,
     def: &GraphDef,
     hidden: &HashSet<String>,
     (chart_width, chart_height): (f32, f32),
@@ -457,15 +584,15 @@ fn frequency_chart_impl(
     let domains = cursor
         .as_ref()
         .and_then(|c| c.domains)
-        .unwrap_or_else(|| frequency_domains(plot, def, options));
+        .unwrap_or_else(|| frequency_domains_view(plot, def, options));
     let log_x = domains.log_x;
     let x_domain = cursor.as_ref().and_then(|c| c.range).unwrap_or(domains.x);
     let y_domain = domains.y;
     let has_secondary = domains.secondary.is_some();
     let y2_domain = domains.secondary.unwrap_or(y_domain);
-    let secondary_title = secondary_frequency_title(plot);
+    let secondary_title = secondary_frequency_title_view(plot);
     let phase_axis = has_secondary && secondary_title == "Phase (deg)";
-    let y_title = primary_frequency_title(plot, def);
+    let y_title = primary_frequency_title_view(plot, def);
     let y_step = frequency_y_step(y_domain.1 - y_domain.0, def.y_step);
     let fmt = formatter_for(y_domain);
     let vertical_axis = |axis: AxisConfig, domain: (f64, f64), step: f64| {
@@ -513,9 +640,7 @@ fn frequency_chart_impl(
         };
         let mut axis = vertical_axis(AxisConfig::right(), y2_domain, step).with_title(title);
         if let Some(explicit_ticks) = plot
-            .layout
             .y_axis2
-            .as_ref()
             .map(|a| &a.tick_values)
             .filter(|t| !t.is_empty())
         {
@@ -579,7 +704,7 @@ fn frequency_chart_impl(
     let plot_width = (chart_width - left_axis_width - right_axis_width).max(1.0);
     let spl = y_title == "SPL (dB)";
     let mut grid = grid_config(plot, log_x, x_domain);
-    if spl && plot.layout.y_axis.tick_values.is_empty() {
+    if spl && plot.y_axis.tick_values.is_empty() {
         grid = grid.with_horizontal_values(ticks(y_domain, 5.0));
     }
     let minor_grid = (options.grid
@@ -615,6 +740,7 @@ fn frequency_chart_impl(
     let visible_scatter: Vec<&GenericTrace> = plot
         .traces
         .iter()
+        .copied()
         .filter(|t| t.visible && t.kind == TraceKind::Scatter && !hidden.contains(&t.name))
         .collect();
     for (idx, trace) in visible_scatter.iter().enumerate() {
@@ -695,7 +821,7 @@ fn frequency_chart_impl(
     // 0 dB reference line, slightly thicker than the grid,
     // painted above the grid but below the curves.
     let make_zero_line = || {
-        (!plot.layout.hide_zero_line && y_domain.0 <= 0.0 && 0.0 <= y_domain.1).then(|| {
+        (!plot.hide_zero_line && y_domain.0 <= 0.0 && 0.0 <= y_domain.1).then(|| {
             let zero_y = ((y_domain.1 / (y_domain.1 - y_domain.0)) as f32) * chart_height;
             div()
                 .absolute()
@@ -842,7 +968,6 @@ fn frequency_chart_impl(
         add_lines(area, &visible_scatter, &xs, &ys, &ys2, has_secondary)
     };
     let mut fitted = plot
-        .layout
         .fit_annotations
         .then(|| super::callouts::Callouts::new(plot_width, chart_height, 3.0 * scale));
     let clear_of_curves = |(center_x, center_y): (f32, f32), (width, height): (f32, f32)| {
@@ -887,8 +1012,7 @@ fn frequency_chart_impl(
             && plot_width >= SMALL_GRAPH_WIDTH
             && chart_height >= SMALL_GRAPH_HEIGHT);
     let annotation_layer = div().absolute().inset_0().children(
-        plot.layout
-            .annotations
+        plot.annotations
             .iter()
             .filter(|_| show_annotations)
             .filter_map(|a| {
@@ -920,8 +1044,7 @@ fn frequency_chart_impl(
                 let cfg = GlyphTextConfig::horizontal(font_size, text_color);
                 let anchor = (x_to_px(a.x), y_px(a.y));
                 let preferred = a.label.map(|(x, y)| (x_to_px(x), y_px(y))).or_else(|| {
-                    plot.layout
-                        .fit_annotations
+                    plot.fit_annotations
                         .then_some((anchor.0 + 30.0, anchor.1 - 30.0))
                 });
                 let Some((lx, ly)) = preferred else {
@@ -1042,8 +1165,8 @@ fn frequency_chart_impl(
         .copied()
         .filter(|&f| f >= x_domain.0 && f <= x_domain.1)
         .collect()
-    } else if !plot.layout.x_axis.tick_values.is_empty() {
-        plot.layout.x_axis.tick_values.clone()
+    } else if !plot.x_axis.tick_values.is_empty() {
+        plot.x_axis.tick_values.clone()
     } else {
         ticks(x_domain, nice_step(x_domain.1 - x_domain.0))
     };
@@ -1091,17 +1214,15 @@ fn frequency_chart_impl(
         });
     }
 
+    let x_axis_title = plot.x_title();
     let mut x_title = if compact_small {
         String::new()
     } else if compact_spl {
         format!("Hz · {:.0} to {:.0} dB", y_domain.0, y_domain.1)
-    } else if log_x
-        || plot.layout.x_axis.title.contains("Hz")
-        || plot.layout.x_axis.title.is_empty()
-    {
+    } else if log_x || x_axis_title.contains("Hz") || x_axis_title.is_empty() {
         "Frequency (Hz)".to_owned()
     } else {
-        plot.layout.x_axis.title.clone()
+        x_axis_title.to_owned()
     };
     if compact_band_key && has_bands && !compact_spl && !compact_small {
         x_title = "Frequency (Hz) · Shading outside the valid range".to_owned();
@@ -1123,7 +1244,7 @@ fn frequency_chart_impl(
         let (left_label, center_label, right_label) = compact_x_axis_labels(
             y_title,
             y_domain,
-            &plot.layout.x_axis.title,
+            x_axis_title,
             log_x,
             plot_width,
             secondary,
@@ -1579,6 +1700,101 @@ pub fn render_generic_polar(
         .child(labels)
 }
 
+type BatchedBarSeries = (gpui::Rgba, Vec<[f32; 4]>);
+
+struct BarLayout<'a> {
+    categories: Vec<&'a str>,
+    cat_index: HashMap<&'a str, usize>,
+    slot: f32,
+    batches: Arc<[BatchedBarSeries]>,
+}
+
+fn bar_y_domain(bar_traces: &[&GenericTrace], y_range: Option<(f64, f64)>) -> (f64, f64) {
+    let (mut y_min, mut y_max) = (0.0f64, 1.0f64);
+    for trace in bar_traces {
+        for &v in &trace.y {
+            if v.is_finite() {
+                y_min = y_min.min(v);
+                y_max = y_max.max(v);
+            }
+        }
+    }
+    if let Some((a, b)) = y_range {
+        y_min = a;
+        y_max = b;
+    }
+    if y_max <= y_min {
+        y_max = y_min + 1.0;
+    }
+    (y_min, y_max)
+}
+
+/// Build deduplicated categories, an O(1) category index map, and per-series
+/// batched bar rectangles in O(S * C) time instead of O(S * C^2).
+fn build_bar_layout<'a>(
+    bar_traces: &[&'a GenericTrace],
+    (y_min, y_max): (f64, f64),
+    chart_width: f32,
+    chart_height: f32,
+) -> BarLayout<'a> {
+    let mut categories: Vec<&'a str> = Vec::new();
+    let mut cat_index: HashMap<&'a str, usize> = HashMap::new();
+    for trace in bar_traces {
+        for cat in &trace.categories {
+            let key = cat.as_str();
+            if !cat_index.contains_key(key) {
+                let idx = categories.len();
+                cat_index.insert(key, idx);
+                categories.push(key);
+            }
+        }
+    }
+    if categories.is_empty() {
+        categories.push("");
+        cat_index.insert("", 0);
+    }
+
+    let slot = chart_width / categories.len() as f32;
+    let series_n = bar_traces.len().max(1) as f32;
+    let bar_w = (slot * 0.8 / series_n).max(1.0);
+    let draw_w = bar_w * 0.9;
+    let y0 = ((y_max - 0.0) / (y_max - y_min)) as f32 * chart_height;
+
+    let mut seen_in_trace = vec![false; categories.len()];
+    let mut batches: Vec<BatchedBarSeries> = Vec::with_capacity(bar_traces.len());
+    for (si, trace) in bar_traces.iter().enumerate() {
+        seen_in_trace.fill(false);
+        let mut rects: Vec<[f32; 4]> =
+            Vec::with_capacity(trace.categories.len().min(categories.len()));
+        for (cat, &v) in trace.categories.iter().zip(&trace.y) {
+            let Some(&ci) = cat_index.get(cat.as_str()) else {
+                continue;
+            };
+            // Match `position()` first-occurrence semantics if a trace repeats a category.
+            if seen_in_trace[ci] {
+                continue;
+            }
+            seen_in_trace[ci] = true;
+            if !v.is_finite() {
+                continue;
+            }
+            let x = ci as f32 * slot + slot * 0.1 + si as f32 * bar_w;
+            let y1 = ((y_max - v) / (y_max - y_min)) as f32 * chart_height;
+            rects.push([x, y0.min(y1), draw_w, (y0 - y1).abs().max(1.0)]);
+        }
+        if !rects.is_empty() {
+            batches.push((trace.color.to_rgba(), rects));
+        }
+    }
+
+    BarLayout {
+        categories,
+        cat_index,
+        slot,
+        batches: Arc::from(batches),
+    }
+}
+
 /// Renders grouped categorical bars with optional scatter overlays.
 ///
 /// Categories are the union of bar-trace categories in payload order;
@@ -1592,49 +1808,42 @@ pub fn render_generic_bars(
     ui_theme: &Theme,
     show_grid: bool,
 ) -> Div {
+    let view = PlotView::from_plot(plot);
+    render_generic_bars_view(
+        &view,
+        hidden,
+        chart_width,
+        chart_height,
+        ui_theme,
+        show_grid,
+    )
+}
+
+fn render_generic_bars_view(
+    plot: &PlotView<'_>,
+    hidden: &HashSet<String>,
+    chart_width: f32,
+    chart_height: f32,
+    ui_theme: &Theme,
+    show_grid: bool,
+) -> Div {
     let theme = ChartTheme::from_theme(ui_theme);
     let scale = (chart_width / 800.0).clamp(0.7, 1.2);
     let label_size = (10.0 * scale).round();
     let title_size = (12.0 * scale).round();
     let tick_size = (6.0 * scale).round().max(4.0);
-
     let bar_traces: Vec<&GenericTrace> = plot
         .traces
         .iter()
+        .copied()
         .filter(|t| t.visible && t.kind == TraceKind::Bar && !hidden.contains(&t.name))
         .collect();
-    let mut categories: Vec<String> = Vec::new();
-    for trace in &bar_traces {
-        for cat in &trace.categories {
-            if !categories.contains(cat) {
-                categories.push(cat.clone());
-            }
-        }
-    }
-    if categories.is_empty() {
-        categories = vec![String::new()];
-    }
-    let (mut y_min, mut y_max) = (0.0f64, 1.0f64);
-    for trace in &bar_traces {
-        for &v in &trace.y {
-            if v.is_finite() {
-                y_min = y_min.min(v);
-                y_max = y_max.max(v);
-            }
-        }
-    }
-    if let Some((a, b)) = plot.layout.y_axis.range {
-        y_min = a;
-        y_max = b;
-    }
-    if y_max <= y_min {
-        y_max = y_min + 1.0;
-    }
+    let (y_min, y_max) = bar_y_domain(&bar_traces, plot.y_axis.range);
     let y_step = nice_step(y_max - y_min);
-    let y_title = if plot.layout.y_axis.title.is_empty() {
+    let y_title = if plot.y_title().is_empty() {
         "Value"
     } else {
-        &plot.layout.y_axis.title
+        plot.y_title()
     };
     let y_axis_config = AxisConfig::left()
         .with_tick_values(ticks((y_min, y_max), y_step))
@@ -1645,44 +1854,28 @@ pub fn render_generic_bars(
         .with_tick_size(tick_size);
     let axis_w = y_axis_config.total_size();
     let chart_width = (chart_width - axis_w).max(1.0);
-    let slot = chart_width / categories.len() as f32;
-    let series_n = bar_traces.len().max(1) as f32;
-    let bar_w = (slot * 0.8 / series_n).max(1.0);
-    type BarRect = (f32, f32, f32, f32, gpui::Rgba);
-    let mut rects: Vec<BarRect> = Vec::new();
-    for (si, trace) in bar_traces.iter().enumerate() {
-        for (ci, cat) in categories.iter().enumerate() {
-            let Some(pos) = trace.categories.iter().position(|c| c == cat) else {
-                continue;
-            };
-            let Some(&v) = trace.y.get(pos) else { continue };
-            if !v.is_finite() {
-                continue;
-            }
-            let x = ci as f32 * slot + slot * 0.1 + si as f32 * bar_w;
-            let y0 = ((y_max - 0.0) / (y_max - y_min)) as f32 * chart_height;
-            let y1 = ((y_max - v) / (y_max - y_min)) as f32 * chart_height;
-            rects.push((
-                x,
-                y0.min(y1),
-                bar_w * 0.9,
-                (y0 - y1).abs().max(1.0),
-                trace.color.to_rgba(),
-            ));
-        }
-    }
+    let BarLayout {
+        categories,
+        cat_index,
+        slot,
+        batches,
+    } = build_bar_layout(&bar_traces, (y_min, y_max), chart_width, chart_height);
+
     let bar_canvas = canvas(
-        move |_b, _w, _c| rects.clone(),
-        move |bounds, rects, window, _cx| {
+        move |_b, _w, _c| Arc::clone(&batches),
+        move |bounds, batches, window, _cx| {
             let ox: f32 = bounds.origin.x.into();
             let oy: f32 = bounds.origin.y.into();
-            for (x, y, w, h, color) in &rects {
+            // One filled PathBuilder per bar series instead of one per bar.
+            for (color, rects) in batches.iter() {
                 let mut b = PathBuilder::fill();
-                b.move_to(point(px(ox + x), px(oy + y)));
-                b.line_to(point(px(ox + x + w), px(oy + y)));
-                b.line_to(point(px(ox + x + w), px(oy + y + h)));
-                b.line_to(point(px(ox + x), px(oy + y + h)));
-                b.close();
+                for &[x, y, w, h] in rects {
+                    b.move_to(point(px(ox + x), px(oy + y)));
+                    b.line_to(point(px(ox + x + w), px(oy + y)));
+                    b.line_to(point(px(ox + x + w), px(oy + y + h)));
+                    b.line_to(point(px(ox + x), px(oy + y + h)));
+                    b.close();
+                }
                 if let Ok(p) = b.build() {
                     window.paint_path(p, *color);
                 }
@@ -1718,6 +1911,7 @@ pub fn render_generic_bars(
     for trace in plot
         .traces
         .iter()
+        .copied()
         .filter(|t| t.visible && t.kind == TraceKind::Scatter && !hidden.contains(&t.name))
     {
         let points: Vec<LinePoint> = if trace.categories.is_empty() {
@@ -1732,10 +1926,9 @@ pub fn render_generic_bars(
                 .iter()
                 .zip(&trace.y)
                 .filter_map(|(cat, &y)| {
-                    categories
-                        .iter()
-                        .position(|c| c == cat)
-                        .map(|i| LinePoint::new(i as f64 + 0.5, y))
+                    cat_index
+                        .get(cat.as_str())
+                        .map(|&i| LinePoint::new(i as f64 + 0.5, y))
                 })
                 .collect()
         };
@@ -1753,6 +1946,7 @@ pub fn render_generic_bars(
     }
 
     let label_stride = ((label_size * 3.0 / slot).ceil() as usize).max(1);
+    let x_title = plot.x_title();
     div()
         .flex()
         .flex_col()
@@ -1770,62 +1964,42 @@ pub fn render_generic_bars(
             div()
                 .flex()
                 .child(div().w(px(axis_w)).flex_none())
-                .child(
-                    div()
-                        .flex()
-                        .children(categories.iter().enumerate().map(|(index, cat)| {
-                            div()
-                                .w(px(slot))
-                                .flex_none()
-                                .text_center()
-                                .text_size(px(label_size))
-                                .text_color(ui_theme.text_secondary)
-                                .children(index.is_multiple_of(label_stride).then(|| cat.clone()))
-                        })),
-                ),
+                .child(div().flex().children(categories.iter().enumerate().map(
+                    |(index, &cat)| {
+                        div()
+                            .w(px(slot))
+                            .flex_none()
+                            .text_center()
+                            .text_size(px(label_size))
+                            .text_color(ui_theme.text_secondary)
+                            .children(index.is_multiple_of(label_stride).then(|| cat.to_owned()))
+                    },
+                ))),
         )
-        .when(!plot.layout.x_axis.title.is_empty(), |el| {
+        .when(!x_title.is_empty(), |el| {
             el.child(
                 div()
                     .w(px(chart_width + axis_w))
                     .text_center()
                     .text_size(px(title_size))
                     .text_color(ui_theme.text_secondary)
-                    .child(plot.layout.x_axis.title.clone()),
+                    .child(x_title.to_owned()),
             )
         })
 }
 
-fn subplot_plot(plot: &PlotData, index: usize) -> Option<PlotData> {
+fn subplot_view(plot: &PlotData, index: usize) -> Option<PlotView<'_>> {
     let cell = plot.layout.subplots.get(index)?;
-    let traces: Vec<_> = plot
+    let traces: Vec<&GenericTrace> = plot
         .traces
         .iter()
         .filter(|trace| trace.subplot == index)
-        .cloned()
         .collect();
-    let mut x_axis = cell.x_axis.clone();
-    let mut y_axis = cell.y_axis.clone();
-    if cell
-        .title
-        .as_ref()
-        .is_some_and(|title| title.starts_with("Histogram"))
-    {
-        x_axis.title = "Deviation (dB)".into();
-        y_axis.title = "Count".into();
-    }
-    (!traces.is_empty()).then(|| PlotData {
-        traces,
-        layout: PlotLayout {
-            x_axis,
-            y_axis,
-            ..Default::default()
-        },
-    })
+    (!traces.is_empty()).then(|| PlotView::from_subplot(traces, cell))
 }
 
-fn render_subplot_plot(
-    plot: &PlotData,
+fn render_subplot_view(
+    plot: &PlotView<'_>,
     def: &GraphDef,
     hidden: &HashSet<String>,
     (width, height): (f32, f32),
@@ -1837,9 +2011,20 @@ fn render_subplot_plot(
         .iter()
         .any(|trace| trace.visible && trace.kind == TraceKind::Bar)
     {
-        render_generic_bars(plot, hidden, width, height, theme, options.grid)
+        render_generic_bars_view(plot, hidden, width, height, theme, options.grid)
     } else {
-        render_generic_freq_chart(plot, def, hidden, width, height, theme, options)
+        frequency_chart_impl(
+            plot,
+            def,
+            hidden,
+            (width, height),
+            theme,
+            options,
+            (None, None),
+            false,
+            false,
+            false,
+        )
     }
 }
 
@@ -1852,9 +2037,9 @@ pub(crate) fn render_generic_subplot(
     theme: &Theme,
     options: &GraphDisplayOptions,
 ) -> Div {
-    subplot_plot(plot, index).map_or_else(
+    subplot_view(plot, index).map_or_else(
         || div().child("No data is available for this panel."),
-        |cell| render_subplot_plot(&cell, def, hidden, dimensions, theme, options),
+        |cell| render_subplot_view(&cell, def, hidden, dimensions, theme, options),
     )
 }
 
@@ -1876,17 +2061,27 @@ pub fn render_generic_subplots(
     let theme = ChartTheme::from_theme(ui_theme);
     let title_size = (chart_width / 800.0).clamp(0.7, 1.2) * 10.0;
     let mut container = div().relative().w(px(chart_width)).h(px(chart_height));
-    for (index, cell) in plot.layout.subplots.iter().enumerate() {
-        let Some(cell_plot) = subplot_plot(plot, index) else {
+
+    // Bucket borrowed trace refs by subplot index in one O(T) pass (zero PlotData clones).
+    let mut buckets: Vec<Vec<&GenericTrace>> = vec![Vec::new(); plot.layout.subplots.len()];
+    for trace in &plot.traces {
+        if let Some(bucket) = buckets.get_mut(trace.subplot) {
+            bucket.push(trace);
+        }
+    }
+
+    for (cell, cell_traces) in plot.layout.subplots.iter().zip(buckets) {
+        if cell_traces.is_empty() {
             continue;
-        };
+        }
+        let cell_view = PlotView::from_subplot(cell_traces, cell);
         let left = cell.x_domain.0 as f32 * chart_width;
         let top = (1.0 - cell.y_domain.1) as f32 * chart_height;
         let width = ((cell.x_domain.1 - cell.x_domain.0) as f32 * chart_width).max(40.0);
         let height = ((cell.y_domain.1 - cell.y_domain.0) as f32 * chart_height).max(40.0);
         let title_h = if cell.title.is_some() { 15.0 } else { 0.0 };
-        let chart = render_subplot_plot(
-            &cell_plot,
+        let chart = render_subplot_view(
+            &cell_view,
             def,
             hidden,
             (width, (height - title_h).max(30.0)),
@@ -2061,5 +2256,28 @@ mod tests {
             ),
             ("SPL -45,5dB".to_owned(), "Hz".to_owned(), None)
         );
+    }
+
+    #[test]
+    fn bar_layout_indexes_categories_and_batches_by_series() {
+        let mut s1 = GenericTrace::new(TraceKind::Bar, "A");
+        s1.categories = vec!["C1".into(), "C2".into(), "C1".into()];
+        s1.y = vec![2.0, 4.0, 99.0];
+
+        let mut s2 = GenericTrace::new(TraceKind::Bar, "B");
+        s2.categories = vec!["C2".into(), "C3".into()];
+        s2.y = vec![1.0, 3.0];
+
+        let traces = [&s1, &s2];
+        let domain = bar_y_domain(&traces, None);
+        let layout = build_bar_layout(&traces, domain, 300.0, 100.0);
+        assert_eq!(layout.categories, vec!["C1", "C2", "C3"]);
+        assert_eq!(layout.cat_index.get("C1"), Some(&0));
+        assert_eq!(layout.cat_index.get("C2"), Some(&1));
+        assert_eq!(layout.cat_index.get("C3"), Some(&2));
+        // Batched into one entry per series; duplicate C1 in s1 keeps only first occurrence.
+        assert_eq!(layout.batches.len(), 2);
+        assert_eq!(layout.batches[0].1.len(), 2);
+        assert_eq!(layout.batches[1].1.len(), 2);
     }
 }

@@ -1,9 +1,9 @@
 # Spinorama native app
 
-One GPUI codebase (copied from `gpui-toolkit/crates/gpui-spinorama`)
-shipping to macOS, Linux, Windows, iOS, and Android. The app code is
-the library in `src/`; `spinorama` is the desktop binary and `ios/`
-/ `android/` are the mobile host crates.
+One GPUI codebase (`crates/spinorama-native-ui`)
+shipping to macOS, Linux, Windows, iOS, Android, and WebAssembly. The app code is
+the library in `src/`; `spinorama` is the desktop/web binary, `spinorama-render-images`
+is the headless batch image renderer, and `ios/` / `android/` are the mobile host crates.
 
 ## Open interactive measurements
 

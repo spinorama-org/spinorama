@@ -47,13 +47,11 @@ python3 ./scripts/check_public_dist.py ./dist || exit 1
 echo "Sync starts:"
 # Speaker graphs are rendered dynamically via /graph-render/graph.webp on the API;
 # excluding pre-rendered /speakers/**.webp keeps the VPS well within disk limits.
-for target in "$TARGET"; do
-    rsync -avrz --delete-before --exclude=/app/ --exclude='/speakers/**.webp' ./dist/ "$target/" || exit 1
-    changes=$(rsync -rcln --delete --exclude=/app/ --exclude='/speakers/**.webp' --itemize-changes ./dist/ "$target/") || exit 1
-    if [ -n "$changes" ]; then
-        echo "KO: destination differs from the checked public tree" >&2
-        printf '%s\n' "$changes" >&2
-        exit 1
-    fi
-    echo "OK: destination contents verified"
-done
+rsync -avrz --delete-before --exclude=/app/ --exclude='/speakers/**.webp' ./dist/ "$TARGET/" || exit 1
+changes=$(rsync -rcln --delete --exclude=/app/ --exclude='/speakers/**.webp' --itemize-changes ./dist/ "$TARGET/") || exit 1
+if [ -n "$changes" ]; then
+    echo "KO: destination differs from the checked public tree" >&2
+    printf '%s\n' "$changes" >&2
+    exit 1
+fi
+echo "OK: destination contents verified"

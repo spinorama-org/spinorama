@@ -38,7 +38,5 @@ python3 ./scripts/check_public_dist.py ./dist || exit 1
 
 # copy
 echo "Sync starts:"
-for target in "$TARGET2"; do
-    rsync -avrz --include '/docs/images/***' --exclude '*.png' --delete ./dist/* "$target"
-    rsync -arvz --include '*.png' --delete ./dist/pictures/* "$target/pictures"
-done
+rsync -avrz --include '/docs/images/***' --exclude '*.png' --delete ./dist/* "$TARGET2"
+rsync -arvz --include '*.png' --delete ./dist/pictures/* "$TARGET2/pictures"
