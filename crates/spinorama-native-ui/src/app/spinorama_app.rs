@@ -2668,6 +2668,7 @@ impl SpinoramaApp {
         let highlight = app.clone();
         let picker = gpui_ui_kit::Select::new("speaker-graph-picker")
             .aria_label("Graph")
+            .size(gpui_ui_kit::SelectSize::Sm)
             .options(options)
             .selected(current.map(|index| index.to_string()).unwrap_or_default())
             .is_open(self.graph_dropdown_open)
@@ -3120,6 +3121,8 @@ impl Render for SpinoramaApp {
         }
         #[cfg(target_family = "wasm")]
         crate::web_touch::ensure_installed(window.window_handle(), cx);
+        #[cfg(target_family = "wasm")]
+        self.ensure_browser_history_installed(cx);
         #[cfg(target_family = "wasm")]
         if let Some(root) = web_sys::window()
             .and_then(|w| w.document())

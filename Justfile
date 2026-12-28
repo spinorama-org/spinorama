@@ -222,6 +222,12 @@ native-ui-linux-deb:
 native-ui-android-release:
     bash scripts/build_android_release.sh
 
+# Rebuild all locally buildable native app targets (macOS, iOS archive, Android, WASM).
+[group('native')]
+native-ui-all: native-ui-macos ios-archive native-ui-android-release build-wasm
+    @echo "Built macOS DMG, unsigned iOS archive, Android APK/AAB, and WASM bundle under build/."
+    @echo "Windows and Linux installers require their platform binaries (just native-ui-windows / just native-ui-linux-deb)."
+
 # Type-check the iOS and Android host crates (needs NDK for Android).
 [group('mobile')]
 native-ui-check-mobile:
@@ -402,6 +408,12 @@ deploy-wasm-dev: build-wasm
 [group('deploy')]
 deploy-binaries-dev:
     sh scripts/deploy_binaries.sh dev
+
+# Rebuild the dev site, WASM app, and Linux server binaries, then push everything to dev.
+[group('deploy')]
+deploy-all-dev: deploy-dev deploy-wasm-dev deploy-binaries-dev
+    @echo "Dev deployment complete. To activate an updated API binary on web01.spin, run:"
+    @echo "  ssh web01.spin 'sudo supervisorctl restart spinorama-api'"
 
 # Build the Linux API on spin.local, fetch it locally, and install it on prod (ovhspin).
 [group('deploy')]

@@ -622,12 +622,33 @@ fn load_state() -> Result<State> {
         headphone_files: api_files.join("assets/headphones"),
         pictures_dir,
         origins,
-        compare: compare::CompareState::new(env_path("SPINORAMA_COMPARE_CACHE", || {
-            PathBuf::from("dist/compare-cache")
-        })),
+        compare: compare::CompareState::with_optional_cache(compare_cache_dir_from_env()),
         detector,
         app_token_sha256: app_token_from_env()?,
     })
+}
+
+/// Reads `SPINORAMA_COMPARE_CACHE`. Setting it to an empty string or
+/// `none`/`off`/`disabled` disables the unbounded on-disk cache so
+/// nginx's bounded `proxy_cache` handles caching instead.
+fn compare_cache_dir_from_env() -> Option<PathBuf> {
+    match std::env::var_os("SPINORAMA_COMPARE_CACHE") {
+        None => Some(PathBuf::from("dist/compare-cache")),
+        Some(value) => {
+            let text = value.to_string_lossy();
+            let trimmed = text.trim();
+            if trimmed.is_empty()
+                || matches!(
+                    trimmed.to_ascii_lowercase().as_str(),
+                    "none" | "off" | "disabled"
+                )
+            {
+                None
+            } else {
+                Some(PathBuf::from(value))
+            }
+        }
+    }
 }
 
 /// Parses `SPINORAMA_APP_TOKEN_SHA256` (64 hex chars). Unset disables
@@ -717,6 +738,25 @@ fn safe_segment(value: &str) -> bool {
 
 fn graph_directory_name(name: &str) -> String {
     name.replace(['|', ':', '<', '>', '"', '\\', '/', '?', '*'], "_")
+}
+
+/// Reads a JSON file from disk, transparently decompressing `<path>.gz`
+/// when the plain `.json` file is absent.
+pub(crate) fn read_json_or_gz(path: &Path) -> Option<Vec<u8>> {
+    if path.is_file() {
+        return std::fs::read(path).ok();
+    }
+    let mut gz_name = path.as_os_str().to_owned();
+    gz_name.push(".gz");
+    let gz_path = PathBuf::from(gz_name);
+    if !gz_path.is_file() {
+        return None;
+    }
+    let file = std::fs::File::open(gz_path).ok()?;
+    let mut decoder = flate2::read::GzDecoder::new(file);
+    let mut out = Vec::new();
+    std::io::Read::read_to_end(&mut decoder, &mut out).ok()?;
+    Some(out)
 }
 
 fn safe_path(base: &Path, parts: &[&str]) -> Option<PathBuf> {
@@ -950,13 +990,10 @@ fn speaker_measurement_data(
             "Speaker {speaker_name} does not have precomputed {measurement_name} in format {measurement_format} for origin {origin} and version {speaker_version}!"
         ));
     };
-    if !measurement_file.exists() {
+    let Some(bytes) = read_json_or_gz(&measurement_file) else {
         return Response::error(&format!(
             "Speaker {speaker_name} does not have precomputed {measurement_name} in format {measurement_format} for origin {origin} and version {speaker_version}!"
         ));
-    }
-    let Ok(bytes) = std::fs::read(&measurement_file) else {
-        return Response::error("fetching measurements failed");
     };
     let Ok(figure) = serde_json::from_slice(&bytes) else {
         return Response::error("Invalid measurement JSON");

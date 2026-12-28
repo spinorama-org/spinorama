@@ -609,13 +609,18 @@ fn smooth_octaves(frequency: &[f64], values: &[f64], octaves: f64) -> Vec<f64> {
 /// Shared compare-render state: cache directory, render budget, and the
 /// one-render-at-a-time lock.
 pub(crate) struct CompareState {
-    cache_dir: PathBuf,
+    cache_dir: Option<PathBuf>,
     renders: Mutex<VecDeque<Instant>>,
     render_lock: Mutex<()>,
 }
 
 impl CompareState {
+    #[cfg(test)]
     pub(crate) fn new(cache_dir: PathBuf) -> Self {
+        Self::with_optional_cache(Some(cache_dir))
+    }
+
+    pub(crate) fn with_optional_cache(cache_dir: Option<PathBuf>) -> Self {
         Self {
             cache_dir,
             renders: Mutex::new(VecDeque::new()),
@@ -1490,8 +1495,9 @@ pub(crate) fn serve(
     };
     let cache_file = state
         .cache_dir
-        .join(format!("{:x}.{extension}", digest.finalize()));
-    cached_render(state, &cache_file, cost, || {
+        .as_ref()
+        .map(|dir| dir.join(format!("{:x}.{extension}", digest.finalize())));
+    cached_render(state, cache_file.as_deref(), cost, || {
         let name_a = format!("{} ({})", sides[0].0, sides[0].1);
         let name_b = format!("{} ({})", sides[1].0, sides[1].1);
         let source_a = source_label(&sides[0].1, &sides[0].2);
@@ -1596,11 +1602,13 @@ fn read_fresh_cache(cache_file: &Path) -> Option<Vec<u8>> {
 /// shared by the compare and single-graph endpoints.
 fn cached_render(
     state: &CompareState,
-    cache_file: &Path,
+    cache_file: Option<&Path>,
     cost: usize,
     render: impl FnOnce() -> Result<Vec<u8>>,
 ) -> CompareResult<ComparePicture> {
-    if let Some(body) = read_fresh_cache(cache_file) {
+    if let Some(path) = cache_file
+        && let Some(body) = read_fresh_cache(path)
+    {
         return Ok(ComparePicture {
             body,
             cache_hit: true,
@@ -1628,7 +1636,9 @@ fn cached_render(
         }
     };
     // Re-check under the lock: another request may have rendered it.
-    if let Some(body) = read_fresh_cache(cache_file) {
+    if let Some(path) = cache_file
+        && let Some(body) = read_fresh_cache(path)
+    {
         return Ok(ComparePicture {
             body,
             cache_hit: true,
@@ -1644,13 +1654,15 @@ fn cached_render(
         Ok(body) => body,
         Err(error) => return fail(500, format!("render failed: {error:#}")),
     };
-    if let Some(parent) = cache_file.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    let mut tmp = cache_file.as_os_str().to_owned();
-    tmp.push(".tmp");
-    if std::fs::write(&tmp, &body).is_ok() {
-        let _ = std::fs::rename(&tmp, cache_file);
+    if let Some(path) = cache_file {
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let mut tmp = path.as_os_str().to_owned();
+        tmp.push(".tmp");
+        if std::fs::write(&tmp, &body).is_ok() {
+            let _ = std::fs::rename(&tmp, path);
+        }
     }
     Ok(ComparePicture {
         body,
@@ -2023,12 +2035,12 @@ pub(crate) fn serve_graph(
     }
     let cache_file = state
         .cache_dir
-        .join("graph")
-        .join(format!("{:x}.webp", digest.finalize()));
+        .as_ref()
+        .map(|dir| dir.join("graph").join(format!("{:x}.webp", digest.finalize())));
     let speaker = speaker.to_owned();
     let origin = origin.to_owned();
     let version = version.to_owned();
-    cached_render(state, &cache_file, 1, || {
+    cached_render(state, cache_file.as_deref(), 1, || {
         let name = if is_overview {
             speaker.clone()
         } else {
@@ -4166,7 +4178,8 @@ mod tests {
         std::fs::write(&cache_file, b"stale").unwrap();
         let state = CompareState::new(root.join("cache"));
         // Fresh file: served from cache, the render closure is unused.
-        let hit = cached_render(&state, &cache_file, 1, || Ok(b"new".to_vec())).expect("cache hit");
+        let hit =
+            cached_render(&state, Some(&cache_file), 1, || Ok(b"new".to_vec())).expect("cache hit");
         assert!(hit.cache_hit);
         assert_eq!(hit.body, b"stale");
         // Two-day-old file: re-rendered and overwritten.
@@ -4177,7 +4190,7 @@ mod tests {
         file.set_modified(std::time::SystemTime::now() - Duration::from_secs(2 * 24 * 60 * 60))
             .unwrap();
         let miss =
-            cached_render(&state, &cache_file, 1, || Ok(b"new".to_vec())).expect("re-render");
+            cached_render(&state, Some(&cache_file), 1, || Ok(b"new".to_vec())).expect("re-render");
         assert!(!miss.cache_hit);
         assert_eq!(miss.body, b"new");
         let _ = std::fs::remove_dir_all(&root);

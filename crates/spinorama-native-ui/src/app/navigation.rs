@@ -2155,6 +2155,20 @@ impl SpinoramaApp {
             .pl(insets.left)
             .pr(insets.right);
         self.bind_root_orbit_second_touch(frame, cx)
+            .on_mouse_down(
+                gpui::MouseButton::Navigate(gpui::NavigationDirection::Back),
+                cx.listener(|app, _, window, cx| {
+                    app.history_back(window, cx);
+                    cx.stop_propagation();
+                }),
+            )
+            .on_mouse_down(
+                gpui::MouseButton::Navigate(gpui::NavigationDirection::Forward),
+                cx.listener(|app, _, window, cx| {
+                    app.history_forward(window, cx);
+                    cx.stop_propagation();
+                }),
+            )
             .on_key_down(cx.listener(|app, event: &gpui::KeyDownEvent, window, cx| {
                 let keystroke = &event.keystroke;
                 let chord = keystroke.modifiers.platform || keystroke.modifiers.control;

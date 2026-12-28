@@ -18,10 +18,10 @@ export SPINORAMA_SPINFILES="${SPINORAMA_SPINFILES:-$SPINORAMA_API_FILES/speakers
 export SPINORAMA_ORIGINS_TOML="${SPINORAMA_ORIGINS_TOML:-$DIR/datas/origins.toml}"
 # The setgid proxy directory gives the socket its nginx-accessible group.
 export SPINORAMA_API_BIND="${SPINORAMA_API_BIND:-unix:/home/spin/run/api-proxy/api.sock}"
-# On-the-fly /compare.webp pictures are cached here (content-hashed);
-# the API renders at most SPINORAMA_COMPARE_MAX_RENDERS_PER_MIN per
-# minute (default 60) and answers 503 + Retry-After beyond that.
-export SPINORAMA_COMPARE_CACHE="${SPINORAMA_COMPARE_CACHE:-$DIR/cache/compare}"
+# On-the-fly /compare.webp and /graph-render/graph.webp caching is
+# handled by nginx's bounded proxy_cache (`spin_compare_cache`, 2 GB).
+# Leave SPINORAMA_COMPARE_CACHE=none to avoid unbounded disk growth.
+export SPINORAMA_COMPARE_CACHE="${SPINORAMA_COMPARE_CACHE:-none}"
 # Native-app API (/v1/app/*: the only access to licence-restricted
 # `public_api = false` measurements): set to the hex SHA-256 of the
 # app bearer token to enable; unset disables the routes (404).

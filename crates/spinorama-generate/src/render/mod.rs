@@ -106,6 +106,89 @@ pub fn write_figure(dir: &Path, figure: &Figure) -> Result<(PathBuf, bool)> {
     write_figure_with_bundle(dir, figure, figure)
 }
 
+/// Rounds one float with domain-aware precision (`var-db`):
+/// - frequency arrays (`x`, `x_values`): 0 decimals for `>= 1000`,
+///   1 decimal for `>= 100`, 2 decimals below `100`
+/// - level/surface arrays (`y`, `y_values`, `z`, `measured`, `corrected`): 2 decimals
+/// - `delay_seconds` is kept at full precision (small seconds values)
+/// - other floats: 2 decimals for `|v| >= 1`, 3 decimals below `1`
+fn round_var_db_f64(value: f64, key: Option<&str>) -> serde_json::Number {
+    if !value.is_finite() || value == 0.0 {
+        return serde_json::Number::from(0);
+    }
+    if key == Some("delay_seconds") {
+        return serde_json::Number::from_f64(value).unwrap_or_else(|| serde_json::Number::from(0));
+    }
+    let abs = value.abs();
+    let decimals = match key {
+        Some("x" | "x_values") => {
+            if abs >= 1000.0 {
+                0
+            } else if abs >= 100.0 {
+                1
+            } else {
+                2
+            }
+        }
+        Some("y" | "y_values" | "z" | "measured" | "corrected") => 2,
+        _ => {
+            if abs >= 1.0 {
+                2
+            } else {
+                3
+            }
+        }
+    };
+    let factor = 10_f64.powi(decimals);
+    let rounded = (value * factor).round() / factor;
+    if rounded == 0.0 {
+        return serde_json::Number::from(0);
+    }
+    if rounded.fract() == 0.0 && rounded.abs() < (i64::MAX as f64) {
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "checked fract() == 0 and within i64 range"
+        )]
+        return serde_json::Number::from(rounded as i64);
+    }
+    serde_json::Number::from_f64(rounded).unwrap_or_else(|| serde_json::Number::from(0))
+}
+
+fn round_var_db_value(value: serde_json::Value, key: Option<&str>) -> serde_json::Value {
+    match value {
+        serde_json::Value::Number(num) => {
+            if num.is_i64() || num.is_u64() {
+                serde_json::Value::Number(num)
+            } else if let Some(f) = num.as_f64() {
+                serde_json::Value::Number(round_var_db_f64(f, key))
+            } else {
+                serde_json::Value::Number(num)
+            }
+        }
+        serde_json::Value::Array(items) => serde_json::Value::Array(
+            items
+                .into_iter()
+                .map(|item| round_var_db_value(item, key))
+                .collect(),
+        ),
+        serde_json::Value::Object(map) => serde_json::Value::Object(
+            map.into_iter()
+                .map(|(k, v)| {
+                    let rounded = round_var_db_value(v, Some(&k));
+                    (k, rounded)
+                })
+                .collect(),
+        ),
+        other => other,
+    }
+}
+
+/// Applies domain-aware `var-db` float rounding to a serialized JSON payload.
+pub(crate) fn compact_json(raw: &str) -> Result<String> {
+    let parsed: serde_json::Value = serde_json::from_str(raw)?;
+    Ok(serde_json::to_string(&round_var_db_value(parsed, None))?)
+}
+
 /// Writes the Plotly JSON from `figure` and the trace bundle from
 /// `bundle_figure`.
 ///
@@ -125,14 +208,20 @@ pub fn write_figure_with_bundle(
 ) -> Result<(PathBuf, bool)> {
     std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
     let json_path = dir.join(format!("{}.json", figure.name));
-    let mut changed = write_if_changed(&json_path, &plotly_json::to_json_string(figure)?)?;
+    let mut changed = write_if_changed(
+        &json_path,
+        &compact_json(&plotly_json::to_json_string(figure)?)?,
+    )?;
     if bundle_figure.kind == FigureKind::Scatter {
         std::fs::create_dir_all(dir.join("traces"))
             .with_context(|| format!("creating {}", dir.display()))?;
         let bundle_path = dir
             .join("traces")
             .join(format!("{}.json", bundle_figure.name));
-        changed |= write_if_changed(&bundle_path, &trace_bundle::to_json_string(bundle_figure)?)?;
+        changed |= write_if_changed(
+            &bundle_path,
+            &compact_json(&trace_bundle::to_json_string(bundle_figure)?)?,
+        )?;
     }
     Ok((json_path, changed))
 }
@@ -189,5 +278,15 @@ mod tests {
         let (_, third) = write_figure(&dir, &figure("Listening Window")).expect("changed write");
         assert!(third, "different content must count as changed");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn compact_json_applies_var_db_rounding() {
+        let raw = r#"{"x":[20.5078125,250.1234,1234.5678],"y":[82.34567,-0.0001],"delay_seconds":0.0004219}"#;
+        let out = compact_json(raw).expect("compact json");
+        assert_eq!(
+            out,
+            r#"{"delay_seconds":0.0004219,"x":[20.51,250.1,1235],"y":[82.35,0]}"#
+        );
     }
 }

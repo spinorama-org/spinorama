@@ -164,11 +164,11 @@ impl SpinoramaApp {
             gpui_ui_kit::IconButton::with_child(
                 "open-graph-search-button",
                 super::icons::WebsiteIcon::Search
-                    .element(px(16.0))
+                    .element(px(14.0))
                     .text_color(cx.theme().text_secondary),
             )
             .variant(gpui_ui_kit::IconButtonVariant::Outline)
-            .size(gpui_ui_kit::IconButtonSize::Md),
+            .size(gpui_ui_kit::IconButtonSize::Sm),
             "Search graphs",
             cx,
             |app, window, cx| {

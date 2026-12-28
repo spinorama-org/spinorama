@@ -585,7 +585,7 @@ impl SpinoramaApp {
     fn reset_display_button(&self, size: ButtonSize, cx: &mut Context<Self>) -> Stateful<Div> {
         Self::plot_control_action(
             "opt-reset",
-            Button::new("reset-display", "Reset display")
+            Button::new("reset-display", "Reset")
                 .size(size)
                 .variant(ButtonVariant::Secondary)
                 .disabled(!self.display_options_modified()),
@@ -599,6 +599,39 @@ impl SpinoramaApp {
             },
         )
         .flex_none()
+    }
+
+    fn display_gear_button(
+        &self,
+        open: bool,
+        aria_label: &'static str,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let icon_color = if open {
+            gpui::white().into()
+        } else {
+            cx.theme().text_secondary
+        };
+        Self::icon_control_action(
+            "phone-display",
+            gpui_ui_kit::IconButton::with_child(
+                "phone-display-button",
+                crate::app::icons::WebsiteIcon::Settings
+                    .element(px(14.0))
+                    .text_color(icon_color),
+            )
+            .variant(if open {
+                gpui_ui_kit::IconButtonVariant::Filled
+            } else {
+                gpui_ui_kit::IconButtonVariant::Outline
+            })
+            .size(gpui_ui_kit::IconButtonSize::Sm),
+            aria_label,
+            cx,
+            |app, _, _| app.toggle_display_panel(),
+        )
+        .flex_none()
+        .aria_expanded(open)
     }
 
     fn render_option_toggle(&self, menu: OptionMenu, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -1348,34 +1381,58 @@ impl SpinoramaApp {
                 self.render_option_dropdown(menu, cx)
             }
         };
+        let directivity_controls = self
+            .has_full_plot_picker()
+            .then(|| self.render_directivity_toolbar_controls(cx))
+            .flatten();
+        let has_directivity_controls = directivity_controls.is_some();
+        let inline_threshold = if has_directivity_controls {
+            1160.0
+        } else {
+            920.0
+        };
+        let fits_inline = !display_panel && self.content_width >= inline_threshold;
+        let globe = self.current_graph().renderer == GraphRenderer::Sphere;
+        let values_button = (self.has_full_plot_picker() && has_directivity_controls).then(|| {
+            Self::plot_control(
+                "contour-values-toggle",
+                Button::new(
+                    "contour-values-toggle",
+                    if globe { "Measured values" } else { "Values" },
+                )
+                .size(ButtonSize::Sm)
+                .variant(ButtonVariant::Secondary),
+                if globe {
+                    "Show measured values"
+                } else {
+                    "Show values"
+                },
+                cx,
+                |app| {
+                    app.close_display_panel();
+                    app.open_contour_values_angle();
+                },
+            )
+            .flex_none()
+            .aria_expanded(false)
+        });
         let save = self.save_display_button(cx);
         let reset = self.reset_display_button(ButtonSize::Sm, cx);
-        if display_panel {
+        if display_panel || !fits_inline {
             let controls = menus
                 .into_iter()
                 .map(|menu| render_menu(menu, cx))
                 .collect::<Vec<_>>();
-            let (toolbar_reset, panel_reset) = if picker.is_some() {
+            let (toolbar_reset, panel_reset) = if display_panel && picker.is_some() {
                 (None, Some(reset))
             } else {
                 (Some(reset), None)
             };
             return bar
                 .children(picker)
-                .child(
-                    Self::plot_control(
-                        "phone-display",
-                        Button::new("phone-display", "Display")
-                            .size(ButtonSize::Sm)
-                            .variant(ButtonVariant::Secondary)
-                            .selected(self.display_open),
-                        "Display",
-                        cx,
-                        Self::toggle_display_panel,
-                    )
-                    .flex_none()
-                    .aria_expanded(self.display_open),
-                )
+                .children(directivity_controls)
+                .child(div().flex_1().min_w_0())
+                .child(self.display_gear_button(self.display_open, "Display options", cx))
                 .children(toolbar_reset)
                 .when(self.display_open, |el| {
                     let content = div()
@@ -1395,11 +1452,12 @@ impl SpinoramaApp {
                                     .flex_wrap()
                                     .gap_2()
                                     .children(controls)
+                                    .children(values_button)
                                     .children(panel_reset)
                                     .children(save),
                             )
                         });
-                    el.child(self.speaker_display_popup(content, true, cx))
+                    el.child(self.speaker_display_popup(content, display_panel, cx))
                 });
         }
         let (inline_menus, popover_menus): (Vec<_>, Vec<_>) =
@@ -1412,9 +1470,11 @@ impl SpinoramaApp {
             .into_iter()
             .map(|menu| render_menu(menu, cx))
             .collect::<Vec<_>>();
-        let has_popover_options = !popover_controls.is_empty() || save.is_some();
+        let has_popover_options =
+            !popover_controls.is_empty() || save.is_some() || values_button.is_some();
         let display_popup_open = self.display_open && !curves_open && has_popover_options;
         bar.children(picker)
+            .children(directivity_controls)
             .child(
                 div()
                     .id("graph-display-controls")
@@ -1427,20 +1487,11 @@ impl SpinoramaApp {
                     .children(inline_controls),
             )
             .when(has_popover_options, |el| {
-                el.child(
-                    Self::plot_control(
-                        "phone-display",
-                        Button::new("phone-display", "Display")
-                            .size(ButtonSize::Sm)
-                            .variant(ButtonVariant::Secondary)
-                            .selected(display_popup_open),
-                        "More display options",
-                        cx,
-                        Self::toggle_display_panel,
-                    )
-                    .flex_none()
-                    .aria_expanded(display_popup_open),
-                )
+                el.child(self.display_gear_button(
+                    display_popup_open,
+                    "More display options",
+                    cx,
+                ))
             })
             .when(has_curves, |el| el.child(self.speaker_curves_button(cx)))
             .child(reset)
@@ -1462,6 +1513,7 @@ impl SpinoramaApp {
                         .flex_wrap()
                         .gap_2()
                         .children(popover_controls)
+                        .children(values_button)
                         .children(save),
                 );
                 el.child(self.speaker_display_popup(content, false, cx))

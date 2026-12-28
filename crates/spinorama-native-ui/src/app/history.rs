@@ -82,22 +82,28 @@ pub(super) enum HistoryDetail {
 pub(super) struct NavigationHistory {
     back: Vec<HistoryEntry>,
     forward: Vec<HistoryEntry>,
+    cursor: usize,
     restoring: bool,
+    #[cfg(target_family = "wasm")]
+    browser_listener_installed: bool,
 }
 
 impl NavigationHistory {
-    pub(super) fn push(&mut self, entry: HistoryEntry) {
+    pub(super) fn push(&mut self, entry: HistoryEntry) -> bool {
         if self.restoring {
-            return;
+            return false;
         }
         if self.back.last() == Some(&entry) {
-            return;
+            return false;
         }
         self.forward.clear();
         if self.back.len() >= MAX_HISTORY {
             self.back.remove(0);
+        } else {
+            self.cursor += 1;
         }
         self.back.push(entry);
+        true
     }
 
     pub(super) fn can_go_back(&self) -> bool {
@@ -110,6 +116,7 @@ impl NavigationHistory {
 
     pub(super) fn pop_back(&mut self, current: HistoryEntry) -> Option<HistoryEntry> {
         let target = self.back.pop()?;
+        self.cursor = self.cursor.saturating_sub(1);
         if self.forward.last() != Some(&current) {
             if self.forward.len() >= MAX_HISTORY {
                 self.forward.remove(0);
@@ -121,6 +128,7 @@ impl NavigationHistory {
 
     pub(super) fn pop_forward(&mut self, current: HistoryEntry) -> Option<HistoryEntry> {
         let target = self.forward.pop()?;
+        self.cursor = self.cursor.saturating_add(1);
         if self.back.last() != Some(&current) {
             if self.back.len() >= MAX_HISTORY {
                 self.back.remove(0);
@@ -128,6 +136,34 @@ impl NavigationHistory {
             self.back.push(current);
         }
         Some(target)
+    }
+}
+
+#[cfg(target_family = "wasm")]
+fn browser_history() -> Option<web_sys::History> {
+    web_sys::window()?.history().ok()
+}
+
+#[cfg(target_family = "wasm")]
+fn push_browser_history_cursor(cursor: usize) {
+    if let Some(history) = browser_history() {
+        let state = wasm_bindgen::JsValue::from_f64(cursor as f64);
+        let _ = history.push_state_with_url(&state, "", None);
+    }
+}
+
+#[cfg(target_family = "wasm")]
+fn replace_browser_history_cursor(cursor: usize) {
+    if let Some(history) = browser_history() {
+        let state = wasm_bindgen::JsValue::from_f64(cursor as f64);
+        let _ = history.replace_state_with_url(&state, "", None);
+    }
+}
+
+#[cfg(target_family = "wasm")]
+fn step_browser_history(delta: i32) {
+    if let Some(history) = browser_history() {
+        let _ = history.go_with_delta(delta);
     }
 }
 
@@ -177,9 +213,78 @@ impl SpinoramaApp {
         }
     }
 
+    #[cfg(target_family = "wasm")]
+    pub(super) fn ensure_browser_history_installed(&mut self, cx: &mut Context<Self>) {
+        use wasm_bindgen::JsCast as _;
+        use wasm_bindgen::closure::Closure;
+
+        if self.history.browser_listener_installed {
+            return;
+        }
+        let Some(window) = web_sys::window() else {
+            return;
+        };
+        replace_browser_history_cursor(self.history.cursor);
+        let entity = cx.entity().downgrade();
+        let async_cx = cx.to_async();
+        let listener = Closure::<dyn FnMut(web_sys::Event)>::new(move |event: web_sys::Event| {
+            let Ok(pop) = event.dyn_into::<web_sys::PopStateEvent>() else {
+                return;
+            };
+            let Some(target) = pop.state().as_f64().filter(|v| v.is_finite() && *v >= 0.0) else {
+                return;
+            };
+            let target = target.round() as usize;
+            let entity = entity.clone();
+            let async_cx = async_cx.clone();
+            let _ = async_cx.update(|cx| {
+                let _ = entity.update(cx, |app, cx| {
+                    app.apply_browser_history_cursor(target, cx);
+                });
+            });
+        });
+        let target: &web_sys::EventTarget = window.as_ref();
+        if target
+            .add_event_listener_with_callback("popstate", listener.as_ref().unchecked_ref())
+            .is_ok()
+        {
+            listener.forget();
+            self.history.browser_listener_installed = true;
+        }
+    }
+
+    #[cfg(target_family = "wasm")]
+    fn apply_browser_history_cursor(&mut self, target: usize, cx: &mut Context<Self>) {
+        let mut current = self.capture_history_entry();
+        let mut next = None;
+        if target < self.history.cursor {
+            while target < self.history.cursor {
+                let Some(entry) = self.history.pop_back(current.clone()) else {
+                    break;
+                };
+                current = entry.clone();
+                next = Some(entry);
+            }
+        } else {
+            while target > self.history.cursor {
+                let Some(entry) = self.history.pop_forward(current.clone()) else {
+                    break;
+                };
+                current = entry.clone();
+                next = Some(entry);
+            }
+        }
+        if let Some(entry) = next {
+            self.restore_history_entry(entry, cx);
+        }
+    }
+
     pub(super) fn record_history(&mut self) {
         let entry = self.capture_history_entry();
-        self.history.push(entry);
+        if self.history.push(entry) {
+            #[cfg(target_family = "wasm")]
+            push_browser_history_cursor(self.history.cursor);
+        }
     }
 
     pub(super) fn history_back(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
@@ -187,6 +292,8 @@ impl SpinoramaApp {
         let Some(target) = self.history.pop_back(current) else {
             return;
         };
+        #[cfg(target_family = "wasm")]
+        step_browser_history(-1);
         self.restore_history_entry(target, cx);
     }
 
@@ -195,6 +302,8 @@ impl SpinoramaApp {
         let Some(target) = self.history.pop_forward(current) else {
             return;
         };
+        #[cfg(target_family = "wasm")]
+        step_browser_history(1);
         self.restore_history_entry(target, cx);
     }
 

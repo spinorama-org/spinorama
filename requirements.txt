@@ -8,7 +8,6 @@ more-itertools
 numpy>1.26.4
 pandas>=2.1.0
 Pillow>=10.0
-plotly>=6.3.0
 requests>=2.32.0
 scipy>=1.14.1
 # generate_common imports PyTables directly for HDF5 caches.

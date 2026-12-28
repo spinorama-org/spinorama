@@ -838,6 +838,149 @@ impl SpinoramaApp {
             )
     }
 
+    /// Opens the contour/globe values inspection table on the angle axis.
+    pub(super) fn open_contour_values_angle(&mut self) {
+        self.open_contour_values(ContourValuesAxis::Angle);
+    }
+
+    /// Renders the single-row `[Horizontal|Vertical]` and `[2D|Polar|3D]`
+    /// directivity controls for the top graph options bar.
+    pub(super) fn render_directivity_toolbar_controls(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let view = self.contour_view()?;
+        let globe = self.current_graph().renderer == GraphRenderer::Sphere;
+        let modes: &[_] = if globe {
+            &[
+                (ContourView::Globe, "globe-show-measured", "Measured"),
+                (ContourView::Radiation, "globe-show-estimate", "3D"),
+            ]
+        } else {
+            &[
+                (ContourView::Map, "contour-show-map", "2D"),
+                (ContourView::Polar, "contour-show-polar", "Polar"),
+                (ContourView::Surface, "contour-show-surface", "3D"),
+            ]
+        };
+        let mode_entity = cx.entity().clone();
+        let mode_list: Vec<(ContourView, &'static str, &'static str)> = modes.to_vec();
+        let wrapper_modes = mode_list.clone();
+        let selected_label = modes
+            .iter()
+            .find(|&&(mode, _, _)| view == mode)
+            .map_or("", |&(_, _, label)| label);
+        let view_control = if super::use_phone_display(self.content_width) {
+            Self::choose(
+                self,
+                "directivity-view",
+                None,
+                view,
+                modes
+                    .iter()
+                    .map(|&(mode, _, label)| (mode, label.into()))
+                    .collect(),
+                cx,
+                Self::select_directivity_view,
+            )
+            .size(gpui_ui_kit::SelectSize::Sm)
+            .aria_label("Directivity view")
+            .into_any_element()
+        } else {
+            gpui_ui_kit::ButtonSet::new(if globe { "globe-mode" } else { "contour-mode" })
+                .options(
+                    modes
+                        .iter()
+                        .map(|&(_, _, label)| gpui_ui_kit::ButtonSetOption::new(label, label))
+                        .collect(),
+                )
+                .selected(selected_label)
+                .size(gpui_ui_kit::ButtonSetSize::Sm)
+                .option_wrapper(move |index, segment| {
+                    let (_, id, _) = wrapper_modes[index];
+                    div()
+                        .id(id)
+                        .debug_selector(move || id.to_string())
+                        .flex_none()
+                        .child(segment)
+                        .into_any_element()
+                })
+                .on_change(move |value, _, cx| {
+                    let Some(&(mode, _, _)) = mode_list
+                        .iter()
+                        .find(|(_, _, label)| label == &value.as_ref())
+                    else {
+                        return;
+                    };
+                    mode_entity.update(cx, |app, cx| {
+                        app.select_directivity_view(mode, cx);
+                    });
+                })
+                .into_any_element()
+        };
+
+        let measurement = self.current_graph().measurement;
+        let renderer = self.current_graph().renderer;
+        let plane = |name: &str| {
+            if name.contains("Vertical") {
+                "Vertical"
+            } else {
+                "Horizontal"
+            }
+        };
+        let plane_control =
+            if measurement.contains("Horizontal") || measurement.contains("Vertical") {
+                let current = plane(measurement);
+                let other = if current == "Horizontal" {
+                    "Vertical"
+                } else {
+                    "Horizontal"
+                };
+                let alternate = measurement.replacen(current, other, 1);
+                let other_index = GRAPH_CATALOG
+                    .iter()
+                    .position(|graph| graph.measurement == alternate && graph.renderer == renderer);
+                other_index.map(|index| {
+                    self.choose(
+                        "directivity-plane",
+                        None,
+                        self.selected_graph_index,
+                        [
+                            (self.selected_graph_index, current.into()),
+                            (index, other.into()),
+                        ]
+                        .into(),
+                        cx,
+                        |app, index, cx| {
+                            if app.selected_graph_index != index {
+                                let probe = app.contour_inspection.point;
+                                let view = app.contour_view();
+                                app.show_speaker_graph(index, cx);
+                                app.contour_inspection.point = probe;
+                                if let Some(view) = view {
+                                    app.select_directivity_view(view, cx);
+                                }
+                            }
+                        },
+                    )
+                    .size(gpui_ui_kit::SelectSize::Sm)
+                    .aria_label("Measurement plane")
+                })
+            } else {
+                None
+            };
+
+        Some(
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap_1()
+                .children(plane_control)
+                .child(view_control),
+        )
+    }
+
     pub(super) fn render_contour_views(&mut self, cx: &mut Context<Self>) -> Div {
         let Some(view) = self.contour_view() else {
             return div();
@@ -1077,7 +1220,13 @@ impl SpinoramaApp {
             switch
         };
         let header = if self.has_full_plot_picker() {
-            switch
+            // Plane and mode controls now live inline on the single-row
+            // top graph options bar. Only surface camera controls remain here.
+            if camera_in_header {
+                self.render_camera_controls(super::directivity_controls::OrbitPlot::Surface, cx)
+            } else {
+                div()
+            }
         } else if compact {
             div()
                 .flex()
@@ -1566,6 +1715,7 @@ mod tests {
             cx.run_until_parked();
         };
 
+        click(&mut cx, "phone-display");
         click(&mut cx, "contour-values-toggle");
         assert!(cx.debug_bounds("contour-map-field").is_none());
         click(&mut cx, "contour-values-angle-2");
