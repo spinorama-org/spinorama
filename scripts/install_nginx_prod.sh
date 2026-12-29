@@ -5,7 +5,7 @@ case ${1:-} in --apply|--check) ;; *) exit 2;; esac
 stage=$PWD
 candidate=$stage/candidate
 nginx_files=(nginx.conf conf.d/bot-protection.conf conf.d/gzip.conf
-    snippets/bot-protection-server.conf
+    snippets/alderson-shadow.conf snippets/bot-protection-server.conf
     snippets/deny-repository-metadata.conf snippets/portal-redirects-prod.conf
     sites-available/spinorama-api sites-available/spinorama-prod sites-available/measurements-prod)
 enabled_sites=(measurements-prod)
