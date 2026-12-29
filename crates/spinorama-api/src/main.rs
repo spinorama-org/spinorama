@@ -1628,14 +1628,15 @@ fn openapi_spec() -> String {
         Measurement-specific terms take precedence. ASR measurements are marked CC BY-NC-SA 4.0; \
         other measurements may have different or unknown terms. Commercial use is not permitted \
         under CC BY-NC-SA 4.0. Speaker and headphone figure responses include the graph name in \
-        `measurement` and the measurement record in `metadata`, alongside the Plotly `data` and \
+        `measurement` and the measurement record in `metadata`, alongside the figure `data` and \
         `layout` fields. The headphone frequency-response export supports `?format=json` to return \
         the same metadata envelope with the CSV text in `data`. Responses include an HTTP Link \
         header with `rel=license` when the license URL is known. Metadata includes attribution, \
         source_url, license, and review publication dates when known. `data_version` is a SHA-256 \
         digest of the stored speaker figure. `/v1` identifies the API version.";
-    let operation = |summary: &str| {
+    let operation = |tag: &str, summary: &str| {
         serde_json::json!({
+            "tags": [tag],
             "summary": summary,
             "responses": { "200": { "description": "OK" } }
         })
@@ -1654,36 +1655,31 @@ fn openapi_spec() -> String {
         "tags": [
             { "name": "speaker", "description": "Speaker measurements and metadata" },
             { "name": "headphone", "description": "Headphone measurements and metadata" },
-            { "name": "validation", "description": "Data validation endpoints" }
+            { "name": "validation", "description": "Data validation endpoints" },
+            { "name": "rendering", "description": "On-the-fly graph and comparison image endpoints" }
         ],
         "paths": {
-            "/v1/brands": { "get": operation("List brands") },
-            "/v1/speakers": { "get": operation("List speakers") },
-            "/v1/catalog/speakers": { "get": operation("Public speaker metadata indexed by speaker name") },
-            "/v1/catalog/headphones": { "get": operation("Public headphone metadata indexed by headphone name") },
-            "/v1/speaker/{speaker_name}/metadata": { "get": operation("Speaker metadata") },
-            "/v1/speaker/{speaker_name}/versions": { "get": operation("Speaker versions") },
-            "/v1/speaker/{speaker_name}/version/{speaker_version}/measurements": { "get": operation("Measurement names") },
-            "/v1/speaker/{speaker_name}/version/{speaker_version}/measurements/{measurement_name}": { "get": operation("Measurement data") },
+            "/v1/brands": { "get": operation("speaker", "List brands") },
+            "/v1/speakers": { "get": operation("speaker", "List speakers") },
+            "/v1/catalog/speakers": { "get": operation("speaker", "Public speaker metadata indexed by speaker name") },
+            "/v1/speaker/{speaker_name}/metadata": { "get": operation("speaker", "Speaker metadata") },
+            "/v1/speaker/{speaker_name}/versions": { "get": operation("speaker", "Speaker versions") },
+            "/v1/speaker/{speaker_name}/version/{speaker_version}/measurements": { "get": operation("speaker", "Measurement names") },
+            "/v1/speaker/{speaker_name}/version/{speaker_version}/measurements/{measurement_name}": { "get": operation("speaker", "Measurement data") },
 
-            "/v1/headphones": { "get": operation("List headphones") },
-            "/v1/headphone/brands": { "get": operation("Headphone brands") },
-            "/v1/headphone/shapes": { "get": operation("Headphone shapes") },
-            "/v1/headphone/{headphone_name}/metadata": { "get": operation("Headphone metadata") },
-            "/v1/headphone/{headphone_name}/versions": { "get": operation("Headphone versions") },
-            "/v1/headphone/{headphone_name}/frequency_response": { "get": operation("Headphone frequency response with metadata and CSV text. Use format=csv for CSV.") },
-            "/v1/headphone/{headphone_name}/version/{version}/measurements/{graph}": { "get": operation("Headphone figure including target and EQ curves (JSON). Optional eq query parameter: autoeq_flat or autoeq_score.") },
+            "/v1/headphones": { "get": operation("headphone", "List headphones") },
+            "/v1/catalog/headphones": { "get": operation("headphone", "Public headphone metadata indexed by headphone name") },
+            "/v1/headphone/brands": { "get": operation("headphone", "Headphone brands") },
+            "/v1/headphone/shapes": { "get": operation("headphone", "Headphone shapes") },
+            "/v1/headphone/{headphone_name}/metadata": { "get": operation("headphone", "Headphone metadata") },
+            "/v1/headphone/{headphone_name}/versions": { "get": operation("headphone", "Headphone versions") },
+            "/v1/headphone/{headphone_name}/frequency_response": { "get": operation("headphone", "Headphone frequency response with metadata and CSV text. Use format=csv for CSV.") },
+            "/v1/headphone/{headphone_name}/version/{version}/measurements/{graph}": { "get": operation("headphone", "Headphone figure including target and EQ curves (JSON). Optional eq query parameter: autoeq_flat or autoeq_score.") },
 
-
-
-
-
-
-
-            "/v1/validate": { "post": operation("Validate speaker metadata") },
-            "/graph.webp": { "get": { "summary": "Single-speaker graph picture rendered on the fly with display options; query: measurement, speaker/origin/version, w (900|1400), trend, zones, annotations, grid, legend (0/1), smooth (octaves 0..1), splrange (dB). Cached by content hash.", "responses": { "200": { "description": "image/webp" }, "400": { "description": "Invalid parameters" }, "404": { "description": "Graph data not available" }, "503": { "description": "Render budget exhausted (Retry-After)" } } } },
-            "/compare.webp": { "get": { "summary": "Two-speaker overlay picture (one colour per speaker, A solid / B dashed, one marker shape per measurement), rendered from private bundles and cached by content hash; query: measurement, a_speaker/a_origin/a_version, b_speaker/b_origin/b_version, w (900|1400).", "responses": { "200": { "description": "image/webp" }, "400": { "description": "Invalid parameters" }, "404": { "description": "Comparison data not available" }, "503": { "description": "Render budget exhausted (Retry-After)" } } } },
-            "/compare-render/paired-v1.zip": { "get": { "summary": "Two lossless WebP images with source captions with shared axes and identical dimensions. Takes the overlay query parameters.", "responses": { "200": { "description": "ZIP containing a.webp and b.webp in comparison order" }, "400": { "description": "Invalid parameters" }, "404": { "description": "Comparison data not available" }, "503": { "description": "Render budget exhausted (Retry-After)" } } } }
+            "/v1/validate": { "post": operation("validation", "Validate speaker metadata") },
+            "/graph.webp": { "get": { "tags": ["rendering"], "summary": "Single-speaker graph picture rendered on the fly with display options; query: measurement, speaker/origin/version, w (900|1400), trend, zones, annotations, grid, legend (0/1), smooth (octaves 0..1), splrange (dB). Cached by content hash.", "responses": { "200": { "description": "image/webp" }, "400": { "description": "Invalid parameters" }, "404": { "description": "Graph data not available" }, "503": { "description": "Render budget exhausted (Retry-After)" } } } },
+            "/compare.webp": { "get": { "tags": ["rendering"], "summary": "Two-speaker overlay picture (one colour per speaker, A solid / B dashed, one marker shape per measurement), rendered from private bundles and cached by content hash; query: measurement, a_speaker/a_origin/a_version, b_speaker/b_origin/b_version, w (900|1400).", "responses": { "200": { "description": "image/webp" }, "400": { "description": "Invalid parameters" }, "404": { "description": "Comparison data not available" }, "503": { "description": "Render budget exhausted (Retry-After)" } } } },
+            "/compare-render/paired-v1.zip": { "get": { "tags": ["rendering"], "summary": "Two lossless WebP images with source captions with shared axes and identical dimensions. Takes the overlay query parameters.", "responses": { "200": { "description": "ZIP containing a.webp and b.webp in comparison order" }, "400": { "description": "Invalid parameters" }, "404": { "description": "Comparison data not available" }, "503": { "description": "Render budget exhausted (Retry-After)" } } } }
         }
     });
     serde_json::to_string(&spec).unwrap_or_default()
@@ -2241,5 +2237,33 @@ mod tests {
         assert!(PictureTarget::from_graph_query(&bad_overview).is_none());
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn openapi_operations_match_declared_tags() {
+        let spec: Value = serde_json::from_str(&openapi_spec()).expect("valid OpenAPI JSON");
+        let declared: std::collections::HashSet<&str> = spec["tags"]
+            .as_array()
+            .expect("tags array")
+            .iter()
+            .filter_map(|tag| tag["name"].as_str())
+            .collect();
+        let paths = spec["paths"].as_object().expect("paths object");
+        assert!(!paths.is_empty());
+        for (path, methods) in paths {
+            for (method, op) in methods.as_object().expect("methods object") {
+                let tags = op["tags"]
+                    .as_array()
+                    .unwrap_or_else(|| panic!("{method} {path} missing tags"));
+                assert!(!tags.is_empty(), "{method} {path} has empty tags");
+                for tag in tags {
+                    let name = tag.as_str().expect("tag string");
+                    assert!(
+                        declared.contains(name),
+                        "{method} {path} uses undeclared tag {name}"
+                    );
+                }
+            }
+        }
     }
 }
