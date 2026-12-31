@@ -368,57 +368,120 @@
     url_sonium = f"https://sonium{sub}.spinorama.org/"
     url_gpui = f"https://gpui-toolkit{sub}.spinorama.org/"
     testflight_url = "https://testflight.apple.com/join/prXxpx6B"
+    # News curation policy: keep only the latest release per product (newest
+    # first). Replace superseded releases in place (e.g. 0.2.5 supersedes
+    # 0.2.4); only retain an older series entry when it remains the last
+    # stable line alongside a newer preview/beta line.
     news_items = [
         {
             "date": "2026-12-31",
-            "tag": "Release",
+            "product": "Spinorama",
             "title": "Spinorama 0.2.5 released — Desktop, Mobile & WebGPU",
             "body": (
-                "Spinorama 0.2.5 brings a redesigned mobile and desktop GPUI interface, "
-                "edge-to-edge 3D directivity surfaces, 30° globe grids with 3 dB bands, "
-                "restored Details spider and EQ filter plots, clickable review and license "
-                "attribution, and Brotli-compressed WebGPU delivery. Now open on iOS via TestFlight."
+                "Redesigned mobile and desktop GPUI interface, edge-to-edge 3D "
+                "directivity surfaces, 30° globe grids with 3 dB bands, restored "
+                "Details spider and EQ filter plots, clickable review and license "
+                "attribution, and Brotli-compressed WebGPU delivery. Now open on "
+                "iOS via TestFlight."
             ),
             "links": [
                 ("Launch Web App →", f"{url_spinorama}app/", True),
                 ("iOS TestFlight ↗", testflight_url, False),
-                ("GitHub Release ↗", "https://github.com/spinorama-org/spinorama/releases/tag/v0.2.5", False),
+                ("GitHub Releases ↗", "https://github.com/spinorama-org/spinorama/releases", False),
+            ],
+        },
+        {
+            "date": "2026-12-28",
+            "product": "SystemWide",
+            "title": "SystemWide 0.8.3 — Low-buffer HAL, 24 kHz fallback & IPC hardening",
+            "body": (
+                "Enforces a 512-frame shared-memory ring-buffer floor for small "
+                "CoreAudio IO sizes, handles 24 kHz Bluetooth HFP fallback rates, "
+                "hardens daemon IPC with per-session capability tokens, and ships "
+                "a self-extracting Linux .run installer alongside notarized macOS "
+                ".pkg and Windows builds."
+            ),
+            "links": [
+                ("Explore SystemWide →", url_systemwide, False),
+                ("Release v0.8.3 ↗", "https://github.com/pierreaubert/sotf-systemwide/releases/tag/v0.8.3", False),
             ],
         },
         {
             "date": "2026-12-25",
-            "tag": "Release",
-            "title": "Spinorama 0.2.4",
+            "product": "SotF",
+            "title": "SotF 0.8.0 — Unified workspace, desktop UX & RoomEQ reporting",
             "body": (
-                "Upgraded GPUI and WebGPU rendering, interactive multi-speaker directivity "
-                "comparisons, and unified native packaging for macOS, Linux, Windows, iOS, and Android."
+                "Aligns all workspace crates to 0.8.0 on gpui-toolkit 0.12.2, "
+                "streamlines desktop Studio and Library toolbars, updates RoomEQ "
+                "for ECMA-418-2 reporting, and refines dark-mode contrast and "
+                "mobile/tablet layouts. Available on the macOS App Store, "
+                "Microsoft Store, and GitHub Releases."
             ),
             "links": [
-                ("Release v0.2.4 ↗", "https://github.com/spinorama-org/spinorama/releases/tag/v0.2.4", False),
+                ("Discover SotF →", url_sotf, False),
+                ("Release v0.8.0 ↗", "https://github.com/pierreaubert/sotf/releases/tag/v0.8.0", False),
             ],
         },
         {
-            "date": "2026-12-15",
-            "tag": "Release",
-            "title": "Spinorama 0.2.3",
+            "date": "2026-12-24",
+            "product": "Sonium",
+            "title": "Sonium 0.9.0 — Surrogate runtime, certified MOR & CAD-to-BEM",
             "body": (
-                "Launched the GPUI WebGPU web preview alongside native desktop and mobile builds, "
-                "with interactive 3D directivity contours and globes."
+                "Aligns all Sonium crates to 0.9.0 with the Tier S point-cloud "
+                "surrogate runtime for sculpted .stl and .step enclosures, Tier R "
+                "certified model-order reduction, direct CAD-to-BEM loudspeaker "
+                "workflows with AES69 .sofa export, and multi-tenant workbench "
+                "campaigns."
             ),
             "links": [
-                ("Release v0.2.3 ↗", "https://github.com/spinorama-org/spinorama/releases/tag/v0.2.3", False),
+                ("Explore Sonium →", url_sonium, False),
+                ("Changelog ↗", "https://github.com/pierreaubert/sonium/blob/main/CHANGELOG.md", False),
             ],
         },
         {
-            "date": "2026-12-10",
-            "tag": "Release",
-            "title": "Spinorama 0.2.2",
+            "date": "2026-12-24",
+            "product": "Audio Plugins",
+            "title": "Audio Plugins (sotf-daw) 0.8.4 — Updated DSP & SOFA stack",
             "body": (
-                "Public native Rust application release featuring offline speaker and headphone "
-                "catalog browsing, local AutoEQ optimization, and parametric EQ export."
+                "Updates the modular Audio Units, VST3, and CLAP plugin suite onto "
+                "math-dsp, math-iir-fir, and math-rir 0.7 with sofa-reader 0.3, "
+                "building on ring-buffer, timeline, and native f64 graph fixes "
+                "across the 0.8 beta series."
             ),
             "links": [
-                ("Release v0.2.2 ↗", "https://github.com/spinorama-org/spinorama/releases/tag/v0.2.2", False),
+                ("Explore Plugins →", url_audio_plugins, False),
+                ("Source ↗", "https://github.com/pierreaubert/sotf-daw", False),
+            ],
+        },
+        {
+            "date": "2026-12-23",
+            "product": "GPUI-Toolkit",
+            "title": "GPUI-Toolkit 0.12.1 — Unified control heights & rem sizing",
+            "body": (
+                "Standardizes parameterized ControlHeights across all 8 design "
+                "presets in gpui-design, aligns Button, IconButton, Select, Input, "
+                "and ButtonSet sizing in gpui-ui-kit, and migrates theme previews "
+                "and showcases to rem-based layouts."
+            ),
+            "links": [
+                ("Try live demos →", url_gpui, False),
+                ("Changelog ↗", "https://github.com/pierreaubert/gpui-toolkit/blob/main/CHANGELOG.md", False),
+                ("Releases ↗", "https://github.com/pierreaubert/gpui-toolkit/releases", False),
+            ],
+        },
+        {
+            "date": "2026-12-02",
+            "product": "R2factor",
+            "title": "R2factor 0.1.13 — Deslop lints & guided fixes",
+            "body": (
+                "Adds code-quality deslop lints with executable guided fixes "
+                "(--fix), an MCP deslop_check tool, per-lint severity levels, "
+                "duplicate-body detection, and semantic resolution for Rust "
+                "workspaces."
+            ),
+            "links": [
+                ("View on GitHub ↗", "https://github.com/pierreaubert/r2factor", False),
+                ("Changelog ↗", "https://github.com/pierreaubert/r2factor/blob/main/CHANGELOG.md", False),
             ],
         },
     ]
@@ -453,7 +516,7 @@
         <article class="news-item">
           <div class="news-meta">
             <time class="news-date" datetime="${item['date']}">${item['date']}</time>
-            <span class="pill">${item['tag']}</span>
+            <span class="pill">${item['product']}</span>
           </div>
           <h3 class="news-title">${item['title']}</h3>
           <p class="news-body">${item['body']}</p>
