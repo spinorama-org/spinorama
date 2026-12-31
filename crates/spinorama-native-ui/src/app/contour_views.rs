@@ -843,6 +843,27 @@ impl SpinoramaApp {
         self.open_contour_values(ContourValuesAxis::Angle);
     }
 
+    /// Whether the 3D surface camera toggle fits inline on the top toolbar row.
+    pub(super) fn surface_camera_in_header(&self) -> bool {
+        let Some(view) = self.contour_view() else {
+            return false;
+        };
+        let render_failed = view == ContourView::Surface
+            && self
+                .surface_element
+                .as_ref()
+                .is_some_and(|element| element.render_failed());
+        let surface_sidebar = view == ContourView::Surface
+            && self.compact_contour_views()
+            && self.content_width >= 2.0 * 224.0;
+        const CAMERA_HEADER_WIDTH: f32 = 660.0;
+        view == ContourView::Surface
+            && !render_failed
+            && surface_sidebar
+            && self.has_full_plot_picker()
+            && self.content_width >= CAMERA_HEADER_WIDTH
+    }
+
     /// Renders the single-row `[Horizontal|Vertical]` and `[2D|Polar|3D]`
     /// directivity controls for the top graph options bar.
     pub(super) fn render_directivity_toolbar_controls(
@@ -970,6 +991,9 @@ impl SpinoramaApp {
                 None
             };
 
+        let camera_controls = self.surface_camera_in_header().then(|| {
+            self.render_camera_controls(super::directivity_controls::OrbitPlot::Surface, cx)
+        });
         Some(
             div()
                 .flex_none()
@@ -977,7 +1001,8 @@ impl SpinoramaApp {
                 .items_center()
                 .gap_1()
                 .children(plane_control)
-                .child(view_control),
+                .child(view_control)
+                .children(camera_controls),
         )
     }
 
@@ -1011,14 +1036,7 @@ impl SpinoramaApp {
         let surface_sidebar = (view == ContourView::Surface && compact
             || view == ContourView::Globe)
             && self.content_width >= 2.0 * inspection_width;
-        // A short layout can share the view-selector row when it can also
-        // accommodate the expanded camera controls at their full width.
-        const CAMERA_HEADER_WIDTH: f32 = 660.0;
-        let camera_in_header = view == ContourView::Surface
-            && !render_failed
-            && surface_sidebar
-            && self.has_full_plot_picker()
-            && self.content_width >= CAMERA_HEADER_WIDTH;
+        let camera_in_header = self.surface_camera_in_header();
         let scale_font = 11.0 * display.text_size.scale();
         let scale_width = if surface_sidebar {
             inspection_width
@@ -1202,31 +1220,10 @@ impl SpinoramaApp {
                 )
                 .aria_expanded(false),
             );
-        let switch = if camera_in_header {
-            div()
-                .flex()
-                .items_start()
-                .gap(gap)
-                .child(switch.flex_none())
-                .child(
-                    self.render_camera_controls(
-                        super::directivity_controls::OrbitPlot::Surface,
-                        cx,
-                    )
-                    .flex_1()
-                    .min_w_0(),
-                )
-        } else {
-            switch
-        };
         let header = if self.has_full_plot_picker() {
-            // Plane and mode controls now live inline on the single-row
-            // top graph options bar. Only surface camera controls remain here.
-            if camera_in_header {
-                self.render_camera_controls(super::directivity_controls::OrbitPlot::Surface, cx)
-            } else {
-                div()
-            }
+            // Plane, mode, and inline 3D camera controls all live on the
+            // single-row top graph options bar.
+            div()
         } else if compact {
             div()
                 .flex()
