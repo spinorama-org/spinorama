@@ -161,7 +161,7 @@ impl SpinoramaApp {
 
     pub(super) fn open_measurement_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         dismiss_text_input(window, cx);
-        self.close_display_panel();
+        self.close_transient_overlays();
         self.measurement_query = Some(String::new());
         window.focus(
             &Button::focus_handle_for("measurement-picker-back-button", cx),

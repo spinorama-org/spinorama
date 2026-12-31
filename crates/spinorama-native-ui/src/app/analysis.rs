@@ -595,7 +595,6 @@ impl Analysis {
         }
     }
 
-    #[cfg(any(test, target_os = "android"))]
     pub(super) fn picker_open(&self) -> bool {
         self.dropdown.is_some()
     }

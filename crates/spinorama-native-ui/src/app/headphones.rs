@@ -1793,11 +1793,9 @@ impl SpinoramaApp {
                         })
                         .on_toggle(move |open, _, cx| {
                             let _ = toggle.update(cx, |app, cx| {
-                                app.graph_dropdown_open = open;
+                                app.set_graph_dropdown_open(open);
                                 if open {
                                     app.menu_highlight = Some(selected);
-                                    app.display_open = false;
-                                    app.options_menu_open = None;
                                 }
                                 cx.notify();
                             });

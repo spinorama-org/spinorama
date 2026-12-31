@@ -157,7 +157,7 @@ impl SpinoramaApp {
         }
     }
 
-    fn option_current_index(&self, menu: OptionMenu) -> usize {
+    pub(super) fn option_current_index(&self, menu: OptionMenu) -> usize {
         let options = self.editable_display();
         let on = |flag: bool| usize::from(!flag);
         match menu {
@@ -640,13 +640,10 @@ impl SpinoramaApp {
                     if app.page != page || (!open && app.options_menu_open != Some(menu)) {
                         return;
                     }
-                    app.options_menu_open = open.then_some(menu);
                     if open {
-                        app.menu_highlight = Some(app.option_current_index(menu));
-                        app.speaker_dropdown_open = false;
-                        app.version_dropdown_open = false;
-                        app.section_dropdown_open = false;
-                        app.graph_dropdown_open = false;
+                        app.open_option_menu(menu);
+                    } else {
+                        app.options_menu_open = None;
                     }
                     cx.notify();
                 });
@@ -700,14 +697,8 @@ impl SpinoramaApp {
         if self.display_open {
             self.close_display_panel();
         } else {
-            self.display_open = true;
-            self.display_curves_open = false;
-            self.compare.controls_open = false;
-            self.curves_scroll.set_offset(Point::default());
-            self.options_menu_open = None;
-            self.settings.notice = None;
+            self.open_display_panel(false);
         }
-        self.graph_dropdown_open = false;
     }
 
     fn close_display_on_escape(
@@ -1071,11 +1062,7 @@ impl SpinoramaApp {
                 if app.display_open && app.display_curves_open {
                     app.close_display_panel();
                 } else {
-                    app.display_open = true;
-                    app.display_curves_open = true;
-                    app.curves_scroll.set_offset(Point::default());
-                    app.options_menu_open = None;
-                    app.graph_dropdown_open = false;
+                    app.open_display_panel(true);
                 }
             },
         )

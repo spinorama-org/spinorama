@@ -24,9 +24,9 @@ impl SpinoramaApp {
             self.close_command_palette(window, cx);
             return;
         }
+        self.close_transient_overlays();
         self.palette_open = true;
         self.palette_return_focus = window.focused(cx);
-        self.root_menu_open = false;
         dismiss_text_input(window, cx);
         self.palette_query.clear();
         self.palette_selected = 0;

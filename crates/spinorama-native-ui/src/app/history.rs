@@ -309,9 +309,9 @@ impl SpinoramaApp {
 
     fn restore_history_entry(&mut self, entry: HistoryEntry, cx: &mut Context<Self>) {
         self.history.restoring = true;
-        self.close_display_panel();
-        self.graph_dropdown_open = false;
-        self.close_comparison_picker();
+        self.close_transient_overlays();
+        self.graph_search = None;
+        self.measurement_query = None;
 
         match entry.detail {
             HistoryDetail::Speaker {
