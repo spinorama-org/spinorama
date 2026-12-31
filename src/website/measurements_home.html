@@ -267,6 +267,7 @@
   <%
     portal_url = "https://dev.spinorama.org/" if is_dev else "https://www.spinorama.org/"
     releases_url = "https://github.com/spinorama-org/spinorama/releases/latest"
+    testflight_url = "https://testflight.apple.com/join/prXxpx6B"
   %>
   <nav class="topbar" aria-label="Top navigation">
     <a class="topbar-brand" href="${portal_url}">&larr; Spinorama Projects</a>
@@ -300,16 +301,21 @@
         <a id="primary-download" class="btn btn-primary" href="${releases_url}">
           Download Native App
         </a>
+        <a class="btn btn-secondary" href="${testflight_url}" rel="noopener noreferrer">
+          iOS TestFlight &#8599;
+        </a>
         <a class="btn btn-secondary" href="/app/">
           Launch Web App (WebGPU) &rarr;
         </a>
       </div>
 
       <div class="platforms">
-        <span>Offline native desktop app:</span>
+        <span>Native app:</span>
         <a href="${releases_url}">macOS</a>
         <a href="${releases_url}">Linux</a>
         <a href="${releases_url}">Windows</a>
+        <a href="${releases_url}">Android</a>
+        <a href="${testflight_url}" rel="noopener noreferrer">iOS (TestFlight)</a>
       </div>
 
       <p class="static-link">
@@ -426,7 +432,12 @@
       if (!btn) return;
       const ua = navigator.userAgent || '';
       const platform = (navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || ua;
-      if (/Mac/i.test(platform)) btn.textContent = 'Download for macOS';
+      const isIOS = /iPhone|iPad|iPod/i.test(ua) || (/Mac/i.test(platform) && navigator.maxTouchPoints > 1);
+      if (isIOS) {
+        btn.textContent = 'Join iOS TestFlight';
+        btn.href = '${testflight_url}';
+        btn.rel = 'noopener noreferrer';
+      } else if (/Mac/i.test(platform)) btn.textContent = 'Download for macOS';
       else if (/Win/i.test(platform)) btn.textContent = 'Download for Windows';
       else if (/Linux/i.test(platform) && !/Android/i.test(ua)) btn.textContent = 'Download for Linux';
     })();
