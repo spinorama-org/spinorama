@@ -1,0 +1,215 @@
+{
+  "schema_version": 1,
+  "generated_at": "2026-12-31T15:53:32Z",
+  "default_source": "manifest",
+  "apps": {
+    "spinorama": {
+      "latest_version": "0.2.5",
+      "channel": "stable",
+      "github_repo": "spinorama-org/spinorama",
+      "release_notes_url": "https://github.com/spinorama-org/spinorama/releases/tag/v0.2.5",
+      "notes": "Spinorama 0.2.5: responsive portrait dual comparison views, mobile UX and contour/3D/globe improvements, and SBOM-verified update checks.",
+      "min_supported_version": "0.2.0",
+      "platforms": {
+        "macos-aarch64": {
+          "url": "https://github.com/spinorama-org/spinorama/releases/download/v0.2.5/Spinorama-0.2.5-arm64.dmg",
+          "sha256": "10e5c215153e70239d74e0440b554b80ff6f760a384581f06ef2dff63b6cbd93",
+          "size_bytes": 22191019,
+          "sbom": {
+            "format": "cyclonedx-json",
+            "inline": "{\"bomFormat\":\"CycloneDX\",\"components\":[{\"description\":\"spinorama 0.2.5 binary artifact for macos-aarch64\",\"externalReferences\":[{\"type\":\"distribution\",\"url\":\"https://github.com/spinorama-org/spinorama/releases/download/v0.2.5/Spinorama-0.2.5-arm64.dmg\"}],\"hashes\":[{\"alg\":\"SHA-256\",\"content\":\"10e5c215153e70239d74e0440b554b80ff6f760a384581f06ef2dff63b6cbd93\"}],\"name\":\"Spinorama-0.2.5-arm64.dmg\",\"type\":\"application\",\"version\":\"0.2.5\"}],\"metadata\":{\"component\":{\"name\":\"spinorama\",\"type\":\"application\",\"version\":\"0.2.5\"},\"timestamp\":\"2026-12-31T15:53:32Z\"},\"specVersion\":\"1.5\",\"version\":1}",
+            "sha256": "b66a7d5389a9fbe8d372f0db602eb2478dd50488d07e31415e6ad9bbf19d8853",
+            "signature": "jDBL/0rrPDOwoTK7oviCgrKjyI/bzj8pWNyHCNTiIAa1TOimjkZUn5sYIsY9Alce/oOw2tO9sofPxesD8eZCAw==",
+            "public_key_id": "spinorama-2026"
+          }
+        },
+        "linux-x86_64": {
+          "url": "https://github.com/spinorama-org/spinorama/releases/download/v0.2.5/spinorama_0.2.5_amd64.deb",
+          "sha256": "dd8797bc643db5fee84a37b2cc5aae337ca195ecd7069ab4d4b022ef702a7ae0",
+          "size_bytes": 18881984,
+          "sbom": {
+            "format": "cyclonedx-json",
+            "inline": "{\"bomFormat\":\"CycloneDX\",\"components\":[{\"description\":\"spinorama 0.2.5 binary artifact for linux-x86_64\",\"externalReferences\":[{\"type\":\"distribution\",\"url\":\"https://github.com/spinorama-org/spinorama/releases/download/v0.2.5/spinorama_0.2.5_amd64.deb\"}],\"hashes\":[{\"alg\":\"SHA-256\",\"content\":\"dd8797bc643db5fee84a37b2cc5aae337ca195ecd7069ab4d4b022ef702a7ae0\"}],\"name\":\"spinorama_0.2.5_amd64.deb\",\"type\":\"application\",\"version\":\"0.2.5\"}],\"metadata\":{\"component\":{\"name\":\"spinorama\",\"type\":\"application\",\"version\":\"0.2.5\"},\"timestamp\":\"2026-12-31T15:53:32Z\"},\"specVersion\":\"1.5\",\"version\":1}",
+            "sha256": "275415f51a24751c7c6a399a6589eb30496a45b51763e18bec563de5dd3ff140",
+            "signature": "HI6YCRjZI3qDx5x9JF3yzXcObTaXKZFkaHlaQOFqIXG2WsuxpTN2x+cou2cBC+EODo3Toajy3EjAkoFsIFefBQ==",
+            "public_key_id": "spinorama-2026"
+          }
+        },
+        "linux-aarch64": {
+          "url": "https://github.com/spinorama-org/spinorama/releases/download/v0.2.5/spinorama_0.2.5_arm64.deb",
+          "sha256": "2e7ed7bb26623103cd0c916e9907c6fc55faf2478061463eca14713020abd04f",
+          "size_bytes": 15613208,
+          "sbom": {
+            "format": "cyclonedx-json",
+            "inline": "{\"bomFormat\":\"CycloneDX\",\"components\":[{\"description\":\"spinorama 0.2.5 binary artifact for linux-aarch64\",\"externalReferences\":[{\"type\":\"distribution\",\"url\":\"https://github.com/spinorama-org/spinorama/releases/download/v0.2.5/spinorama_0.2.5_arm64.deb\"}],\"hashes\":[{\"alg\":\"SHA-256\",\"content\":\"2e7ed7bb26623103cd0c916e9907c6fc55faf2478061463eca14713020abd04f\"}],\"name\":\"spinorama_0.2.5_arm64.deb\",\"type\":\"application\",\"version\":\"0.2.5\"}],\"metadata\":{\"component\":{\"name\":\"spinorama\",\"type\":\"application\",\"version\":\"0.2.5\"},\"timestamp\":\"2026-12-31T15:53:32Z\"},\"specVersion\":\"1.5\",\"version\":1}",
+            "sha256": "2442792f180814c5c8dc4a69a4ac2a8f810924d422b1a8108eff8fa540f24422",
+            "signature": "sIMlsucy829fikmnsAD8AiHk4sGyFUosjv0Dzsxk9VIqZ9DXrNZyAdXixsDZswPF+yuvgCSFRdDKsFGFB78PDQ==",
+            "public_key_id": "spinorama-2026"
+          }
+        },
+        "windows-x86_64": {
+          "url": "https://github.com/spinorama-org/spinorama/releases/download/v0.2.5/Spinorama-Setup-0.2.5-x86_64.exe",
+          "sha256": "d6c9f78afe2ec28d8f8ceb47e72c06922ae4a51f825442f3df801a1bc6397036",
+          "size_bytes": 18967957,
+          "sbom": {
+            "format": "cyclonedx-json",
+            "inline": "{\"bomFormat\":\"CycloneDX\",\"components\":[{\"description\":\"spinorama 0.2.5 binary artifact for windows-x86_64\",\"externalReferences\":[{\"type\":\"distribution\",\"url\":\"https://github.com/spinorama-org/spinorama/releases/download/v0.2.5/Spinorama-Setup-0.2.5-x86_64.exe\"}],\"hashes\":[{\"alg\":\"SHA-256\",\"content\":\"d6c9f78afe2ec28d8f8ceb47e72c06922ae4a51f825442f3df801a1bc6397036\"}],\"name\":\"Spinorama-Setup-0.2.5-x86_64.exe\",\"type\":\"application\",\"version\":\"0.2.5\"}],\"metadata\":{\"component\":{\"name\":\"spinorama\",\"type\":\"application\",\"version\":\"0.2.5\"},\"timestamp\":\"2026-12-31T15:53:32Z\"},\"specVersion\":\"1.5\",\"version\":1}",
+            "sha256": "bf98596aaeda57d1475431453f44bf5f5724d79da2555ca87a02965488d1c1d3",
+            "signature": "336b50ysgn2y0sNYFTLzOMlL1Wi7GZir64cchdOSAFLnzd4s5x5LD+9IXrtQjQ2+1/e3wT3jAfNa8+a1h1udDw==",
+            "public_key_id": "spinorama-2026"
+          }
+        }
+      }
+    },
+    "sotf": {
+      "latest_version": "0.8.0",
+      "channel": "stable",
+      "github_repo": "pierreaubert/sotf",
+      "release_notes_url": "https://github.com/pierreaubert/sotf/releases/tag/v0.8.0",
+      "notes": "SotF 0.8.0 desktop player and audio DSP suite.",
+      "platforms": {
+        "macos-aarch64": {
+          "url": "https://github.com/pierreaubert/sotf/releases/download/v0.8.0/sotf-desktop-0.8.0-macos-arm64.dmg",
+          "sha256": "1931e11927ee2a3d559aadaedb8f34b55e7e6841a5f983d2c5135105b410cd40",
+          "size_bytes": 60460246,
+          "sbom": {
+            "format": "cyclonedx-json",
+            "inline": "{\"bomFormat\":\"CycloneDX\",\"components\":[{\"description\":\"sotf 0.8.0 binary artifact for macos-aarch64\",\"externalReferences\":[{\"type\":\"distribution\",\"url\":\"https://github.com/pierreaubert/sotf/releases/download/v0.8.0/sotf-desktop-0.8.0-macos-arm64.dmg\"}],\"hashes\":[{\"alg\":\"SHA-256\",\"content\":\"1931e11927ee2a3d559aadaedb8f34b55e7e6841a5f983d2c5135105b410cd40\"}],\"name\":\"sotf-desktop-0.8.0-macos-arm64.dmg\",\"type\":\"application\",\"version\":\"0.8.0\"}],\"metadata\":{\"component\":{\"name\":\"sotf\",\"type\":\"application\",\"version\":\"0.8.0\"},\"timestamp\":\"2026-12-31T15:53:32Z\"},\"specVersion\":\"1.5\",\"version\":1}",
+            "sha256": "be62bfcd63a7223dddd87a29e55be70b000f74359cfc0beb1c373c68891c7bfa",
+            "signature": "hKwbATAk6Ltuv1bxxaRiYczshx85eAz2PonnAsjifMNo74H3PzNOz/ormvoDyY1WZya5ZNi263+L4P6aoh2RDA==",
+            "public_key_id": "spinorama-2026"
+          }
+        },
+        "macos-x86_64": {
+          "url": "https://github.com/pierreaubert/sotf/releases/download/v0.8.0/sotf-desktop-0.8.0-macos-x86_64.dmg",
+          "sha256": "ae2f79270791c6954cc644b52396d8b873a43639464c36d4871514895ba41123",
+          "size_bytes": 60752975,
+          "sbom": {
+            "format": "cyclonedx-json",
+            "inline": "{\"bomFormat\":\"CycloneDX\",\"components\":[{\"description\":\"sotf 0.8.0 binary artifact for macos-x86_64\",\"externalReferences\":[{\"type\":\"distribution\",\"url\":\"https://github.com/pierreaubert/sotf/releases/download/v0.8.0/sotf-desktop-0.8.0-macos-x86_64.dmg\"}],\"hashes\":[{\"alg\":\"SHA-256\",\"content\":\"ae2f79270791c6954cc644b52396d8b873a43639464c36d4871514895ba41123\"}],\"name\":\"sotf-desktop-0.8.0-macos-x86_64.dmg\",\"type\":\"application\",\"version\":\"0.8.0\"}],\"metadata\":{\"component\":{\"name\":\"sotf\",\"type\":\"application\",\"version\":\"0.8.0\"},\"timestamp\":\"2026-12-31T15:53:32Z\"},\"specVersion\":\"1.5\",\"version\":1}",
+            "sha256": "f3262d151f3a6e5486c9297226ca91350a2d9770bc5fca3e9b8f44e3960f9842",
+            "signature": "d7XkTarW0S+u1QbBC1n5VD7nIMzkVkKiv9dH/5ndhoTyMGCRXjnmwPgniSMXpKllOExrcy6MYsvYznzLMvjUDw==",
+            "public_key_id": "spinorama-2026"
+          }
+        },
+        "linux-x86_64": {
+          "url": "https://github.com/pierreaubert/sotf/releases/download/v0.8.0/sotf-desktop-0.8.0-linux-x86_64.AppImage",
+          "sha256": "7927de80f2ef7ead07a404542afb97e71ae583f13daac511194ea8b0172bffc3",
+          "size_bytes": 84011512,
+          "sbom": {
+            "format": "cyclonedx-json",
+            "inline": "{\"bomFormat\":\"CycloneDX\",\"components\":[{\"description\":\"sotf 0.8.0 binary artifact for linux-x86_64\",\"externalReferences\":[{\"type\":\"distribution\",\"url\":\"https://github.com/pierreaubert/sotf/releases/download/v0.8.0/sotf-desktop-0.8.0-linux-x86_64.AppImage\"}],\"hashes\":[{\"alg\":\"SHA-256\",\"content\":\"7927de80f2ef7ead07a404542afb97e71ae583f13daac511194ea8b0172bffc3\"}],\"name\":\"sotf-desktop-0.8.0-linux-x86_64.AppImage\",\"type\":\"application\",\"version\":\"0.8.0\"}],\"metadata\":{\"component\":{\"name\":\"sotf\",\"type\":\"application\",\"version\":\"0.8.0\"},\"timestamp\":\"2026-12-31T15:53:32Z\"},\"specVersion\":\"1.5\",\"version\":1}",
+            "sha256": "c5fa406a03ee1490430a9a681760f27d0d85a095189707362b9aa30337642843",
+            "signature": "z6xsx4Kb9458LEm9gHxCyrqCt/fxEq0p6okbw7cLN/8roICRWwxBiaxEiHvO7ahb4kARFAjnSy/q+8cTLVugDQ==",
+            "public_key_id": "spinorama-2026"
+          }
+        },
+        "linux-aarch64": {
+          "url": "https://github.com/pierreaubert/sotf/releases/download/v0.8.0/sotf-desktop-0.8.0-linux-arm64.AppImage",
+          "sha256": "4a851f5fffc2d3a52f6032201fa940a8751485a310ee2bd08aaae6f69379cb2b",
+          "size_bytes": 76683784,
+          "sbom": {
+            "format": "cyclonedx-json",
+            "inline": "{\"bomFormat\":\"CycloneDX\",\"components\":[{\"description\":\"sotf 0.8.0 binary artifact for linux-aarch64\",\"externalReferences\":[{\"type\":\"distribution\",\"url\":\"https://github.com/pierreaubert/sotf/releases/download/v0.8.0/sotf-desktop-0.8.0-linux-arm64.AppImage\"}],\"hashes\":[{\"alg\":\"SHA-256\",\"content\":\"4a851f5fffc2d3a52f6032201fa940a8751485a310ee2bd08aaae6f69379cb2b\"}],\"name\":\"sotf-desktop-0.8.0-linux-arm64.AppImage\",\"type\":\"application\",\"version\":\"0.8.0\"}],\"metadata\":{\"component\":{\"name\":\"sotf\",\"type\":\"application\",\"version\":\"0.8.0\"},\"timestamp\":\"2026-12-31T15:53:32Z\"},\"specVersion\":\"1.5\",\"version\":1}",
+            "sha256": "34d891f1516ce6872d6c1a0bba8d249cdfbc156c0a7b4458ce8eaab7244d98f7",
+            "signature": "p2y0+vIbI0Gu65FLbue+YUPuLHKWZsD+/OSaTQyvjl/CDTDln1BYYHCN5VPQ58a7IH2NoUBdOrcbuw8euyYaDQ==",
+            "public_key_id": "spinorama-2026"
+          }
+        },
+        "windows-x86_64": {
+          "url": "https://github.com/pierreaubert/sotf/releases/download/v0.8.0/sotf-desktop-0.8.0-windows-x86_64.msix",
+          "sha256": "d7812164602b4d59e56143b67f4de15a99f834ccd2c0078889788aa86903c8a6",
+          "size_bytes": 211519227,
+          "sbom": {
+            "format": "cyclonedx-json",
+            "inline": "{\"bomFormat\":\"CycloneDX\",\"components\":[{\"description\":\"sotf 0.8.0 binary artifact for windows-x86_64\",\"externalReferences\":[{\"type\":\"distribution\",\"url\":\"https://github.com/pierreaubert/sotf/releases/download/v0.8.0/sotf-desktop-0.8.0-windows-x86_64.msix\"}],\"hashes\":[{\"alg\":\"SHA-256\",\"content\":\"d7812164602b4d59e56143b67f4de15a99f834ccd2c0078889788aa86903c8a6\"}],\"name\":\"sotf-desktop-0.8.0-windows-x86_64.msix\",\"type\":\"application\",\"version\":\"0.8.0\"}],\"metadata\":{\"component\":{\"name\":\"sotf\",\"type\":\"application\",\"version\":\"0.8.0\"},\"timestamp\":\"2026-12-31T15:53:32Z\"},\"specVersion\":\"1.5\",\"version\":1}",
+            "sha256": "449e019f15c4138c636a14bebf6c0b5b3c76d3ebcc9d720105c8f4500e31a3f5",
+            "signature": "/JMYmpg+LhFdkoUhgpwI4TWYM44/x4dxqkMwIWySH+acExYRRokkdNxbfNDkWTlqJjn4e0koQrZKG3zD4mBBDA==",
+            "public_key_id": "spinorama-2026"
+          }
+        },
+        "windows-aarch64": {
+          "url": "https://github.com/pierreaubert/sotf/releases/download/v0.8.0/sotf-desktop-0.8.0-windows-arm64.msix",
+          "sha256": "5765d90a4774f653dde35e314a5f29908997f0a3b7eb3d06f16cafd081095278",
+          "size_bytes": 174324998,
+          "sbom": {
+            "format": "cyclonedx-json",
+            "inline": "{\"bomFormat\":\"CycloneDX\",\"components\":[{\"description\":\"sotf 0.8.0 binary artifact for windows-aarch64\",\"externalReferences\":[{\"type\":\"distribution\",\"url\":\"https://github.com/pierreaubert/sotf/releases/download/v0.8.0/sotf-desktop-0.8.0-windows-arm64.msix\"}],\"hashes\":[{\"alg\":\"SHA-256\",\"content\":\"5765d90a4774f653dde35e314a5f29908997f0a3b7eb3d06f16cafd081095278\"}],\"name\":\"sotf-desktop-0.8.0-windows-arm64.msix\",\"type\":\"application\",\"version\":\"0.8.0\"}],\"metadata\":{\"component\":{\"name\":\"sotf\",\"type\":\"application\",\"version\":\"0.8.0\"},\"timestamp\":\"2026-12-31T15:53:32Z\"},\"specVersion\":\"1.5\",\"version\":1}",
+            "sha256": "f97ab30a001d3e2191fdfc0dc9033230f9edb3dd81fcb15933356f29854cd6d4",
+            "signature": "ZmgWr0WMUPqDUn+hCMlYrKx++grQu4W0fF3sCr79WAWVUZ85XidVZtQfhH/S4AzCbGR9kaonnrDNNI40oceTDA==",
+            "public_key_id": "spinorama-2026"
+          }
+        }
+      }
+    },
+    "sotf-systemwide": {
+      "latest_version": "0.8.3",
+      "channel": "stable",
+      "github_repo": "pierreaubert/sotf-systemwide",
+      "release_notes_url": "https://github.com/pierreaubert/sotf-systemwide/releases/tag/v0.8.3",
+      "notes": "SotF SystemWide 0.8.3 system-wide audio DSP daemon and tray controller.",
+      "platforms": {
+        "macos-aarch64": {
+          "url": "https://github.com/pierreaubert/sotf-systemwide/releases/download/v0.8.3/sotf-systemwide-0.8.3-macos-arm64.pkg",
+          "sha256": "1824795fff8abaae199ac737d12d88804db723d15b4fee80d559b54ca5119039",
+          "size_bytes": 11075327,
+          "sbom": {
+            "format": "cyclonedx-json",
+            "inline": "{\"bomFormat\":\"CycloneDX\",\"components\":[{\"description\":\"sotf-systemwide 0.8.3 binary artifact for macos-aarch64\",\"externalReferences\":[{\"type\":\"distribution\",\"url\":\"https://github.com/pierreaubert/sotf-systemwide/releases/download/v0.8.3/sotf-systemwide-0.8.3-macos-arm64.pkg\"}],\"hashes\":[{\"alg\":\"SHA-256\",\"content\":\"1824795fff8abaae199ac737d12d88804db723d15b4fee80d559b54ca5119039\"}],\"name\":\"sotf-systemwide-0.8.3-macos-arm64.pkg\",\"type\":\"application\",\"version\":\"0.8.3\"}],\"metadata\":{\"component\":{\"name\":\"sotf-systemwide\",\"type\":\"application\",\"version\":\"0.8.3\"},\"timestamp\":\"2026-12-31T15:53:32Z\"},\"specVersion\":\"1.5\",\"version\":1}",
+            "sha256": "3402f4cd528f59c8e16717d283a22f7c72a2a4e76a61ae1bb9804e2d85bb6479",
+            "signature": "fH4m3TcvHzNw8BkK5H3ZrGWPmXlQPo5yQkjqShVDVfRcZwiLt7VpIHHDWl/GPwWvnlk9eqCOLQz+XUbs1TX8BA==",
+            "public_key_id": "spinorama-2026"
+          }
+        },
+        "linux-x86_64": {
+          "url": "https://github.com/pierreaubert/sotf-systemwide/releases/download/v0.8.3/sotf-systemwide-0.8.3-linux-x86_64.run",
+          "sha256": "7cb9720228fa103c6c47baa65784f432b4e62b5de039566ab9c91965085d52ab",
+          "size_bytes": 23474905,
+          "sbom": {
+            "format": "cyclonedx-json",
+            "inline": "{\"bomFormat\":\"CycloneDX\",\"components\":[{\"description\":\"sotf-systemwide 0.8.3 binary artifact for linux-x86_64\",\"externalReferences\":[{\"type\":\"distribution\",\"url\":\"https://github.com/pierreaubert/sotf-systemwide/releases/download/v0.8.3/sotf-systemwide-0.8.3-linux-x86_64.run\"}],\"hashes\":[{\"alg\":\"SHA-256\",\"content\":\"7cb9720228fa103c6c47baa65784f432b4e62b5de039566ab9c91965085d52ab\"}],\"name\":\"sotf-systemwide-0.8.3-linux-x86_64.run\",\"type\":\"application\",\"version\":\"0.8.3\"}],\"metadata\":{\"component\":{\"name\":\"sotf-systemwide\",\"type\":\"application\",\"version\":\"0.8.3\"},\"timestamp\":\"2026-12-31T15:53:32Z\"},\"specVersion\":\"1.5\",\"version\":1}",
+            "sha256": "58cd9c7788dd1321ead9cd3128beebe04f43a6dd131cee4d3a1800eb4c8bd387",
+            "signature": "JZhCxw4Y+lk5aW56vqoz8OsTeszbKMr47VYivB863BCKgiRZik3D+ySt09+cNX0jQGtpWazSL9QsC/8UpM+zBQ==",
+            "public_key_id": "spinorama-2026"
+          }
+        },
+        "linux-aarch64": {
+          "url": "https://github.com/pierreaubert/sotf-systemwide/releases/download/v0.8.3/sotf-systemwide-0.8.3-linux-arm64.run",
+          "sha256": "e9cc1e59c591a031ad1b26b0eccf25c908c542c36307e272f6005716b507f10c",
+          "size_bytes": 21351224,
+          "sbom": {
+            "format": "cyclonedx-json",
+            "inline": "{\"bomFormat\":\"CycloneDX\",\"components\":[{\"description\":\"sotf-systemwide 0.8.3 binary artifact for linux-aarch64\",\"externalReferences\":[{\"type\":\"distribution\",\"url\":\"https://github.com/pierreaubert/sotf-systemwide/releases/download/v0.8.3/sotf-systemwide-0.8.3-linux-arm64.run\"}],\"hashes\":[{\"alg\":\"SHA-256\",\"content\":\"e9cc1e59c591a031ad1b26b0eccf25c908c542c36307e272f6005716b507f10c\"}],\"name\":\"sotf-systemwide-0.8.3-linux-arm64.run\",\"type\":\"application\",\"version\":\"0.8.3\"}],\"metadata\":{\"component\":{\"name\":\"sotf-systemwide\",\"type\":\"application\",\"version\":\"0.8.3\"},\"timestamp\":\"2026-12-31T15:53:32Z\"},\"specVersion\":\"1.5\",\"version\":1}",
+            "sha256": "9c6038e5fc8d6dfd664b348d15fbd29aed43fe3cd84cc212ead60d3776d4997b",
+            "signature": "nGW2YLgf8QAc0avEC5K1uR+aG4DAHp2fvlB5N6H13D3OiHkCM08czNp0tZo4f1SEzQq1sZ3eCZh2HOWipKSeBA==",
+            "public_key_id": "spinorama-2026"
+          }
+        },
+        "windows-x86_64": {
+          "url": "https://github.com/pierreaubert/sotf-systemwide/releases/download/v0.8.3/sotf-systemwide-0.8.3-windows-x64.zip",
+          "sha256": "76c4790d0077fd44163aa0fb7fa414dc76bf2de34293c30f60961ea4766d797f",
+          "size_bytes": 16841451,
+          "sbom": {
+            "format": "cyclonedx-json",
+            "inline": "{\"bomFormat\":\"CycloneDX\",\"components\":[{\"description\":\"sotf-systemwide 0.8.3 binary artifact for windows-x86_64\",\"externalReferences\":[{\"type\":\"distribution\",\"url\":\"https://github.com/pierreaubert/sotf-systemwide/releases/download/v0.8.3/sotf-systemwide-0.8.3-windows-x64.zip\"}],\"hashes\":[{\"alg\":\"SHA-256\",\"content\":\"76c4790d0077fd44163aa0fb7fa414dc76bf2de34293c30f60961ea4766d797f\"}],\"name\":\"sotf-systemwide-0.8.3-windows-x64.zip\",\"type\":\"application\",\"version\":\"0.8.3\"}],\"metadata\":{\"component\":{\"name\":\"sotf-systemwide\",\"type\":\"application\",\"version\":\"0.8.3\"},\"timestamp\":\"2026-12-31T15:53:32Z\"},\"specVersion\":\"1.5\",\"version\":1}",
+            "sha256": "1af056332b52b5520a21b3b5f468c4e83333ad7a06e1f46b58bc43f8e5fdb487",
+            "signature": "gvPdHfHaERKQfpbuQ7vvNTyPkPgXl+ULdndHOsbYWHwhz6gL/52mZwDx+fVh3v0KDumEHsiuDjreJ/BPlBP+Ag==",
+            "public_key_id": "spinorama-2026"
+          }
+        },
+        "windows-aarch64": {
+          "url": "https://github.com/pierreaubert/sotf-systemwide/releases/download/v0.8.3/sotf-systemwide-0.8.3-windows-arm64.zip",
+          "sha256": "6c3e422633b2b8fa857db80724f0c128807a244aa1ec4939999b04da73d70498",
+          "size_bytes": 14672685,
+          "sbom": {
+            "format": "cyclonedx-json",
+            "inline": "{\"bomFormat\":\"CycloneDX\",\"components\":[{\"description\":\"sotf-systemwide 0.8.3 binary artifact for windows-aarch64\",\"externalReferences\":[{\"type\":\"distribution\",\"url\":\"https://github.com/pierreaubert/sotf-systemwide/releases/download/v0.8.3/sotf-systemwide-0.8.3-windows-arm64.zip\"}],\"hashes\":[{\"alg\":\"SHA-256\",\"content\":\"6c3e422633b2b8fa857db80724f0c128807a244aa1ec4939999b04da73d70498\"}],\"name\":\"sotf-systemwide-0.8.3-windows-arm64.zip\",\"type\":\"application\",\"version\":\"0.8.3\"}],\"metadata\":{\"component\":{\"name\":\"sotf-systemwide\",\"type\":\"application\",\"version\":\"0.8.3\"},\"timestamp\":\"2026-12-31T15:53:32Z\"},\"specVersion\":\"1.5\",\"version\":1}",
+            "sha256": "dc1fa0c580378dabaa4caf4b130a112e250676d1134958a12d039b3d0cdb48fb",
+            "signature": "84an+YaGovRyGMYMgQIJOaDqt1KwQTkWlffHwZbufCOR+4ffo+uGhXEuw+iV6MgfykGhBeAiIKBPmCghPTzZAQ==",
+            "public_key_id": "spinorama-2026"
+          }
+        }
+      }
+    }
+  }
+}

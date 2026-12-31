@@ -9,6 +9,10 @@ on:
 permissions:
   contents: write
 
+env:
+  SPINORAMA_UPDATE_PUBKEY_ID: spinorama-2026
+  SPINORAMA_UPDATE_PUBKEY_HEX: afe48530725352d45203e7fd4da2e0178b58f7e3a68f2f991bd6a55edfb6ccc6
+
 jobs:
   verify-version:
     runs-on: ubuntu-24.04

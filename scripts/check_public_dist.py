@@ -41,6 +41,10 @@ NATIVE_CATALOGUE_FILES = (
     "headphone_eqdata.json",
 )
 APP_SIGNING = pathlib.Path(__file__).resolve().parents[1] / "conf/mobile-app-signing.json"
+UPDATES_MANIFEST = pathlib.Path(__file__).resolve().parents[1] / "conf/updates.json"
+UPDATES_MANIFEST_NAME = "updates.json"
+MAX_UPDATES_MANIFEST_BYTES = 256 * 1024
+HEX_SHA256 = re.compile(r"^[0-9a-fA-F]{64}$")
 ANDROID_PACKAGE = "org.spinorama.app"
 IOS_BUNDLE_ID = "org.spinorama.apps"
 APPLE_ASSOCIATION = ".well-known/apple-app-site-association"
@@ -340,8 +344,109 @@ def valid_app_release_manifest(path):
         return False
 
 
+def valid_updates_manifest(path):
+    """Validate top-level `updates.json` (`simple-update` schema v1)."""
+    try:
+        with path.open("rb") as stream:
+            raw = stream.read(MAX_UPDATES_MANIFEST_BYTES + 1)
+        if len(raw) > MAX_UPDATES_MANIFEST_BYTES:
+            return False
+        data = json.loads(raw)
+        if not isinstance(data, dict) or data.get("schema_version") != 1:
+            return False
+        if not set(data) <= {"schema_version", "generated_at", "default_source", "apps"}:
+            return False
+        if "default_source" in data and data["default_source"] not in {"manifest", "github"}:
+            return False
+        if "generated_at" in data and not isinstance(data["generated_at"], str):
+            return False
+        apps = data.get("apps")
+        if not isinstance(apps, dict) or not apps:
+            return False
+        for app_id, entry in apps.items():
+            if not isinstance(app_id, str) or not app_id or not isinstance(entry, dict):
+                return False
+            if not set(entry) <= {
+                "latest_version",
+                "channel",
+                "github_repo",
+                "release_notes_url",
+                "notes",
+                "min_supported_version",
+                "platforms",
+            }:
+                return False
+            if not isinstance(entry.get("latest_version"), str) or not entry["latest_version"]:
+                return False
+            if "channel" in entry and entry["channel"] not in {"stable", "beta", "alpha"}:
+                return False
+            for opt in ("github_repo", "notes", "min_supported_version"):
+                if opt in entry and not isinstance(entry[opt], str):
+                    return False
+            if "release_notes_url" in entry and (
+                not isinstance(entry["release_notes_url"], str)
+                or not entry["release_notes_url"].startswith("https://")
+            ):
+                return False
+            platforms = entry.get("platforms", {})
+            if not isinstance(platforms, dict):
+                return False
+            for platform_key, pkg in platforms.items():
+                if not isinstance(platform_key, str) or not isinstance(pkg, dict):
+                    return False
+                if not set(pkg) <= {"url", "sha256", "size_bytes", "sbom"}:
+                    return False
+                url = pkg.get("url")
+                sha256 = pkg.get("sha256")
+                if not isinstance(url, str) or not url.startswith("https://"):
+                    return False
+                if not isinstance(sha256, str) or not HEX_SHA256.fullmatch(sha256):
+                    return False
+                if "size_bytes" in pkg and (
+                    isinstance(pkg["size_bytes"], bool)
+                    or not isinstance(pkg["size_bytes"], int)
+                    or pkg["size_bytes"] <= 0
+                ):
+                    return False
+                sbom = pkg.get("sbom")
+                if not isinstance(sbom, dict):
+                    return False
+                if not set(sbom) <= {
+                    "format",
+                    "url",
+                    "inline",
+                    "sha256",
+                    "signature",
+                    "public_key_id",
+                }:
+                    return False
+                if sbom.get("format") not in {"cyclonedx-json", "spdx-json"}:
+                    return False
+                if not isinstance(sbom.get("sha256"), str) or not HEX_SHA256.fullmatch(
+                    sbom["sha256"]
+                ):
+                    return False
+                if not isinstance(sbom.get("signature"), str) or not sbom["signature"]:
+                    return False
+                if not isinstance(sbom.get("public_key_id"), str) or not sbom["public_key_id"]:
+                    return False
+                if "url" in sbom and (
+                    not isinstance(sbom["url"], str) or not sbom["url"].startswith("https://")
+                ):
+                    return False
+                if "inline" in sbom and (not isinstance(sbom["inline"], str) or not sbom["inline"]):
+                    return False
+                if "url" not in sbom and "inline" not in sbom:
+                    return False
+        return True
+    except (OSError, ValueError, RecursionError):
+        return False
+
+
 def valid_json(path, relative):
     name = relative.as_posix()
+    if name == UPDATES_MANIFEST_NAME:
+        return valid_updates_manifest(path)
     if name == "json/native-app-v1.json":
         return valid_app_release_manifest(path)
     if name == f"json/{CATALOGUE_MANIFEST}":
@@ -516,6 +621,17 @@ def app_associations() -> dict[str, str]:
             }
         ]
     return {name: json.dumps(document, indent=2) + "\n" for name, document in result.items()}
+
+
+def write_updates_manifest(root: pathlib.Path) -> None:
+    """Copy the checked-in signed `conf/updates.json` into the public website root."""
+    destination = root / UPDATES_MANIFEST_NAME
+    if UPDATES_MANIFEST.is_file():
+        if not valid_updates_manifest(UPDATES_MANIFEST):
+            message = f"Invalid updates manifest at {UPDATES_MANIFEST}"
+            raise ValueError(message)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_bytes(UPDATES_MANIFEST.read_bytes())
 
 
 def write_app_associations(root: pathlib.Path, *, production: bool) -> None:

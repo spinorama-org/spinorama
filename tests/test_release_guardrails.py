@@ -206,3 +206,31 @@ def test_eq_symlink_scanner_catches_dangling_and_missing_default(tmp_path):
     dangling, missing_default = _scan_eq_symlinks(tmp_path)
     assert dangling == {"datas/eq/Broken Speaker/iir.txt"}
     assert missing_default == {"datas/eq/Missing Link Speaker"}
+
+
+def test_updates_manifest_matches_embedded_pubkey_and_workspace_version():
+    """conf/updates.json signatures must verify against the embedded Rust public key."""
+    import json
+    import generate_updates_manifest
+
+    update_rs = (ROOT / "crates/spinorama-native-ui/src/app/update.rs").read_text(encoding="utf-8")
+    id_match = re.search(r'DEFAULT_UPDATE_PUBKEY_ID:\s*&str\s*=\s*"([^"]+)"', update_rs)
+    hex_match = re.search(
+        r'DEFAULT_UPDATE_PUBKEY_HEX:\s*&str\s*=\s*\n?\s*"([0-9a-f]{64})"',
+        update_rs,
+    )
+    assert id_match and hex_match, "Expected DEFAULT_UPDATE_PUBKEY_ID/HEX constants in update.rs"
+    key_id = id_match.group(1)
+    pub_hex = hex_match.group(1)
+
+    workflow_text = RELEASE_WORKFLOW.read_text(encoding="utf-8")
+    assert f"SPINORAMA_UPDATE_PUBKEY_ID: {key_id}" in workflow_text
+    assert f"SPINORAMA_UPDATE_PUBKEY_HEX: {pub_hex}" in workflow_text
+
+    manifest = json.loads((ROOT / "conf/updates.json").read_text(encoding="utf-8"))
+    count, errors = generate_updates_manifest.verify_manifest(
+        manifest, {key_id: bytes.fromhex(pub_hex)}
+    )
+    assert not errors, f"conf/updates.json verification failed: {errors}"
+    assert count >= 15
+    assert manifest["apps"]["spinorama"]["latest_version"] == sync_version.read_workspace_version()

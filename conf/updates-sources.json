@@ -1,0 +1,110 @@
+{
+  "schema_version": 1,
+  "default_source": "manifest",
+  "public_key_id": "spinorama-2026",
+  "apps": {
+    "spinorama": {
+      "latest_version": "0.2.5",
+      "channel": "stable",
+      "github_repo": "spinorama-org/spinorama",
+      "release_notes_url": "https://github.com/spinorama-org/spinorama/releases/tag/v0.2.5",
+      "notes": "Spinorama 0.2.5: responsive portrait dual comparison views, mobile UX and contour/3D/globe improvements, and SBOM-verified update checks.",
+      "min_supported_version": "0.2.0",
+      "platforms": {
+        "macos-aarch64": {
+          "url": "https://github.com/spinorama-org/spinorama/releases/download/v0.2.5/Spinorama-0.2.5-arm64.dmg",
+          "size_bytes": 22191019,
+          "sha256": "10e5c215153e70239d74e0440b554b80ff6f760a384581f06ef2dff63b6cbd93"
+        },
+        "linux-x86_64": {
+          "url": "https://github.com/spinorama-org/spinorama/releases/download/v0.2.5/spinorama_0.2.5_amd64.deb",
+          "size_bytes": 18881984,
+          "sha256": "dd8797bc643db5fee84a37b2cc5aae337ca195ecd7069ab4d4b022ef702a7ae0"
+        },
+        "linux-aarch64": {
+          "url": "https://github.com/spinorama-org/spinorama/releases/download/v0.2.5/spinorama_0.2.5_arm64.deb",
+          "size_bytes": 15613208,
+          "sha256": "2e7ed7bb26623103cd0c916e9907c6fc55faf2478061463eca14713020abd04f"
+        },
+        "windows-x86_64": {
+          "url": "https://github.com/spinorama-org/spinorama/releases/download/v0.2.5/Spinorama-Setup-0.2.5-x86_64.exe",
+          "size_bytes": 18967957,
+          "sha256": "d6c9f78afe2ec28d8f8ceb47e72c06922ae4a51f825442f3df801a1bc6397036"
+        }
+      }
+    },
+    "sotf": {
+      "latest_version": "0.8.0",
+      "channel": "stable",
+      "github_repo": "pierreaubert/sotf",
+      "release_notes_url": "https://github.com/pierreaubert/sotf/releases/tag/v0.8.0",
+      "notes": "SotF 0.8.0 desktop player and audio DSP suite.",
+      "platforms": {
+        "macos-aarch64": {
+          "url": "https://github.com/pierreaubert/sotf/releases/download/v0.8.0/sotf-desktop-0.8.0-macos-arm64.dmg",
+          "size_bytes": 60460246,
+          "sha256": "1931e11927ee2a3d559aadaedb8f34b55e7e6841a5f983d2c5135105b410cd40"
+        },
+        "macos-x86_64": {
+          "url": "https://github.com/pierreaubert/sotf/releases/download/v0.8.0/sotf-desktop-0.8.0-macos-x86_64.dmg",
+          "size_bytes": 60752975,
+          "sha256": "ae2f79270791c6954cc644b52396d8b873a43639464c36d4871514895ba41123"
+        },
+        "linux-x86_64": {
+          "url": "https://github.com/pierreaubert/sotf/releases/download/v0.8.0/sotf-desktop-0.8.0-linux-x86_64.AppImage",
+          "size_bytes": 84011512,
+          "sha256": "7927de80f2ef7ead07a404542afb97e71ae583f13daac511194ea8b0172bffc3"
+        },
+        "linux-aarch64": {
+          "url": "https://github.com/pierreaubert/sotf/releases/download/v0.8.0/sotf-desktop-0.8.0-linux-arm64.AppImage",
+          "size_bytes": 76683784,
+          "sha256": "4a851f5fffc2d3a52f6032201fa940a8751485a310ee2bd08aaae6f69379cb2b"
+        },
+        "windows-x86_64": {
+          "url": "https://github.com/pierreaubert/sotf/releases/download/v0.8.0/sotf-desktop-0.8.0-windows-x86_64.msix",
+          "size_bytes": 211519227,
+          "sha256": "d7812164602b4d59e56143b67f4de15a99f834ccd2c0078889788aa86903c8a6"
+        },
+        "windows-aarch64": {
+          "url": "https://github.com/pierreaubert/sotf/releases/download/v0.8.0/sotf-desktop-0.8.0-windows-arm64.msix",
+          "size_bytes": 174324998,
+          "sha256": "5765d90a4774f653dde35e314a5f29908997f0a3b7eb3d06f16cafd081095278"
+        }
+      }
+    },
+    "sotf-systemwide": {
+      "latest_version": "0.8.3",
+      "channel": "stable",
+      "github_repo": "pierreaubert/sotf-systemwide",
+      "release_notes_url": "https://github.com/pierreaubert/sotf-systemwide/releases/tag/v0.8.3",
+      "notes": "SotF SystemWide 0.8.3 system-wide audio DSP daemon and tray controller.",
+      "platforms": {
+        "macos-aarch64": {
+          "url": "https://github.com/pierreaubert/sotf-systemwide/releases/download/v0.8.3/sotf-systemwide-0.8.3-macos-arm64.pkg",
+          "size_bytes": 11075327,
+          "sha256": "1824795fff8abaae199ac737d12d88804db723d15b4fee80d559b54ca5119039"
+        },
+        "linux-x86_64": {
+          "url": "https://github.com/pierreaubert/sotf-systemwide/releases/download/v0.8.3/sotf-systemwide-0.8.3-linux-x86_64.run",
+          "size_bytes": 23474905,
+          "sha256": "7cb9720228fa103c6c47baa65784f432b4e62b5de039566ab9c91965085d52ab"
+        },
+        "linux-aarch64": {
+          "url": "https://github.com/pierreaubert/sotf-systemwide/releases/download/v0.8.3/sotf-systemwide-0.8.3-linux-arm64.run",
+          "size_bytes": 21351224,
+          "sha256": "e9cc1e59c591a031ad1b26b0eccf25c908c542c36307e272f6005716b507f10c"
+        },
+        "windows-x86_64": {
+          "url": "https://github.com/pierreaubert/sotf-systemwide/releases/download/v0.8.3/sotf-systemwide-0.8.3-windows-x64.zip",
+          "size_bytes": 16841451,
+          "sha256": "76c4790d0077fd44163aa0fb7fa414dc76bf2de34293c30f60961ea4766d797f"
+        },
+        "windows-aarch64": {
+          "url": "https://github.com/pierreaubert/sotf-systemwide/releases/download/v0.8.3/sotf-systemwide-0.8.3-windows-arm64.zip",
+          "size_bytes": 14672685,
+          "sha256": "6c3e422633b2b8fa857db80724f0c128807a244aa1ec4939999b04da73d70498"
+        }
+      }
+    }
+  }
+}

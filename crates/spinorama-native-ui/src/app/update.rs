@@ -20,6 +20,11 @@ pub(super) const APP_ID: &str = "spinorama";
 pub(super) const DEFAULT_GITHUB_REPO: &str = "spinorama-org/spinorama";
 /// Current running application version.
 pub(super) const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
+/// Built-in production Ed25519 verifying key ID for `updates.json` SBOM verification.
+pub(super) const DEFAULT_UPDATE_PUBKEY_ID: &str = "spinorama-2026";
+/// Built-in production Ed25519 verifying key (32-byte lowercase hex) for `spinorama-2026`.
+pub(super) const DEFAULT_UPDATE_PUBKEY_HEX: &str =
+    "afe48530725352d45203e7fd4da2e0178b58f7e3a68f2f991bd6a55edfb6ccc6";
 
 /// Status of the background update checker and SBOM verifier.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -98,14 +103,15 @@ impl AppUpdateState {
 
     /// Return trusted Ed25519 public keys used to verify SBOM signatures before install.
     ///
-    /// Release builds embed the production Spinorama Ed25519 public key via
+    /// Always embeds the production `spinorama-2026` Ed25519 public key and also
+    /// loads optional compile-time rotation/override keys from
     /// `SPINORAMA_UPDATE_PUBKEY_ID` / `SPINORAMA_UPDATE_PUBKEY_HEX` (falling back
-    /// to `SOTF_UPDATE_PUBKEY_ID` / `SOTF_UPDATE_PUBKEY_HEX` for shared builds).
-    /// When no trusted key is embedded, `verify_sbom_and_package` fails closed and
-    /// rejects unverified packages.
+    /// to `SOTF_UPDATE_PUBKEY_ID` / `SOTF_UPDATE_PUBKEY_HEX`). Packages signed by
+    /// any untrusted key are rejected fail-closed by `verify_sbom_and_package`.
     #[must_use]
     pub(super) fn trusted_keys() -> TrustedKeySet {
         let mut keys = TrustedKeySet::new();
+        let _ = keys.add_hex_key(DEFAULT_UPDATE_PUBKEY_ID, DEFAULT_UPDATE_PUBKEY_HEX);
         if let (Some(id), Some(hex_key)) = (
             option_env!("SPINORAMA_UPDATE_PUBKEY_ID"),
             option_env!("SPINORAMA_UPDATE_PUBKEY_HEX"),
@@ -742,6 +748,54 @@ mod tests {
         assert_eq!(cfg.manifest_url, DEFAULT_MANIFEST_URL);
         assert_eq!(cfg.github_repo.as_deref(), Some("spinorama-org/spinorama"));
         assert_eq!(cfg.source, UpdateSource::Manifest);
+    }
+
+    #[test]
+    fn trusted_keys_embed_production_spinorama_2026_key_and_parse_checked_in_manifest() {
+        let keys = AppUpdateState::trusted_keys();
+        assert!(
+            keys.get(DEFAULT_UPDATE_PUBKEY_ID).is_some(),
+            "production verifying key {DEFAULT_UPDATE_PUBKEY_ID} must be embedded by default"
+        );
+
+        let manifest_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../conf/updates.json");
+        let raw = std::fs::read_to_string(&manifest_path)
+            .expect("conf/updates.json must exist in repository");
+        let manifest = simple_update::UpdateManifest::from_json_str(&raw)
+            .expect("conf/updates.json must parse as valid simple-update schema v1");
+
+        let cfg = UpdateCheckConfig::new(APP_ID, "0.2.4");
+        let avail = simple_update::check_manifest_for_update(&manifest, &cfg)
+            .expect("spinorama check against conf/updates.json");
+        assert!(avail.update_available);
+        assert_eq!(avail.latest_version, CURRENT_VERSION);
+
+        for (app_id, entry) in &manifest.apps {
+            for (platform, pkg) in &entry.platforms {
+                let inline = pkg
+                    .sbom
+                    .inline
+                    .as_deref()
+                    .expect("inline SBOM payload must be present");
+                assert_eq!(
+                    compute_sha256_hex(inline.as_bytes()),
+                    pkg.sbom.sha256,
+                    "{app_id}/{platform} SBOM SHA-256 mismatch"
+                );
+                let parsed: serde_json::Value =
+                    serde_json::from_str(inline).expect("inline SBOM must be valid JSON");
+                assert!(
+                    simple_update::sbom_references_digest(pkg.sbom.format, &parsed, &pkg.sha256),
+                    "{app_id}/{platform} SBOM must bind package SHA-256"
+                );
+                assert!(
+                    keys.get(&pkg.sbom.public_key_id).is_some(),
+                    "{app_id}/{platform} uses untrusted key {}",
+                    pkg.sbom.public_key_id
+                );
+            }
+        }
     }
 
     #[test]

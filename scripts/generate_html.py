@@ -36,6 +36,7 @@ from check_public_dist import (
     HEADPHONE_GRAPH_NAMES,
     native_catalogue_manifest,
     write_app_associations,
+    write_updates_manifest,
 )
 from update_reviewers import reviewer_options
 
@@ -1053,8 +1054,9 @@ def main():
         write_if_different(json.dumps(manifest, sort_keys=True) + "\n", str(manifest_path))
     try:
         write_app_associations(Path(cpaths.CPATH_DIST), production=not flag_dev)
+        write_updates_manifest(Path(cpaths.CPATH_DIST))
     except (OSError, ValueError) as error:
-        message = f"Could not write native app associations: {error}"
+        message = f"Could not write native app metadata: {error}"
         raise SystemExit(message) from error
     sys.exit(0)
 

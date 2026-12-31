@@ -372,6 +372,31 @@ class PublicDistTests(unittest.TestCase):
             unapproved.write_bytes(approved)
             self.assertEqual(check_public_dist.find_private_data(root), [unapproved])
 
+    def test_updates_manifest_validation_accepts_signed_manifest_and_rejects_tampering(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            check_public_dist.write_updates_manifest(root)
+            manifest_path = root / check_public_dist.UPDATES_MANIFEST_NAME
+            self.assertTrue(manifest_path.is_file())
+            self.assertEqual(check_public_dist.find_private_data(root), [])
+
+            # Non-HTTPS download URL must be rejected.
+            tampered = json.loads(manifest_path.read_text(encoding="utf-8"))
+            tampered["apps"]["spinorama"]["platforms"]["macos-aarch64"]["url"] = (
+                "http://insecure.example/Spinorama.dmg"
+            )
+            manifest_path.write_text(json.dumps(tampered), encoding="utf-8")
+            self.assertEqual(check_public_dist.find_private_data(root), [manifest_path])
+
+            # Unexpected private data key at top level must be rejected.
+            manifest_path.write_text(
+                json.dumps({"schema_version": 1, "apps": {}, "traces": [1, 2, 3]}),
+                encoding="utf-8",
+            )
+            self.assertEqual(check_public_dist.find_private_data(root), [manifest_path])
+
     def test_missing_root_is_an_error(self) -> None:
         self.assertEqual(check_public_dist.main(["/definitely/missing"]), 2)
 
