@@ -2,7 +2,7 @@
 //! and polar) shared by Compare and Similar speakers views.
 
 use super::SpinoramaApp;
-use super::compare::{COMPARE_CONTROL_ROW, COMPARE_LABEL_ROW};
+use super::compare::COMPARE_LABEL_ROW;
 use super::contour_views::{self, ContourColors};
 use super::directivity_controls;
 use crate::catalog::MeasurementRef;
@@ -64,11 +64,13 @@ const MIN_PAIR_COLUMN_WIDTH: f32 = 264.0;
 
 pub(super) fn comparison_columns(
     width: f32,
+    height: f32,
     expanded: bool,
     arrangement: PairedArrangement,
 ) -> (bool, f32) {
+    let min_auto_width = if expanded { 600.0 } else { 680.0 };
     let wide = match arrangement {
-        PairedArrangement::Auto => width > if expanded { 600.0 } else { 680.0 },
+        PairedArrangement::Auto => width > min_auto_width && width > height,
         PairedArrangement::Stacked => false,
         PairedArrangement::SideBySide => width >= 2.0 * MIN_PAIR_COLUMN_WIDTH + PAIR_GAP,
     };
@@ -108,21 +110,18 @@ pub(super) fn paired_data_views(
     surface_elements: &RefCell<[Option<(Surface3DElement, super::Surface3DConfigKey)>; 2]>,
     cx: &mut Context<SpinoramaApp>,
 ) -> Div {
-    let (wide, pane_width) = comparison_columns(
-        width,
-        matches!(layout, PairLayout::Expanded(_)),
-        options.paired_arrangement,
-    );
     let expanded = matches!(layout, PairLayout::Expanded(_));
     let height = match layout {
         PairLayout::Inline(h) | PairLayout::Preview(h) | PairLayout::Expanded(h) => h,
     };
-    let per_pane = if !wide && expanded {
+    let (wide, pane_width) =
+        comparison_columns(width, height, expanded, options.paired_arrangement);
+    let per_pane = if !wide {
         (height - PAIR_GAP) * 0.5
     } else {
         height
     };
-    let plot_height = (per_pane - COMPARE_CONTROL_ROW - COMPARE_LABEL_ROW - 16.).max(200.0);
+    let plot_height = (per_pane - COMPARE_LABEL_ROW - 12.0).max(200.0);
     let def = graph_for_name(request.graph);
     let theme = cx.theme();
     let bg = theme.surface;
@@ -184,11 +183,8 @@ pub(super) fn paired_data_views(
                             elements[index] = Some((created.clone(), config_key));
                             created
                         };
-                        let surface_aspect = if wide {
-                            super::frequency_panel::LANDSCAPE_SURFACE_3D_ASPECT
-                        } else {
-                            super::frequency_panel::PORTRAIT_SURFACE_3D_ASPECT
-                        };
+                        let surface_aspect =
+                            super::frequency_panel::surface_3d_aspect(pane_width, plot_height);
                         let (surface_w, surface_h) = spinorama_dsp::plot_style::fit_aspect_box(
                             pane_width,
                             plot_height,
@@ -344,7 +340,37 @@ fn render_paired_contour_2d(
             .child("No contour data available for this measurement.");
     };
     let raster = Arc::new(RenderImage::new(vec![image::Frame::new(rgba)]));
-    super::render_contour_2d_preview(grid, raster, options, (width, height), theme)
+    // Keep paired 2D contours proportional (~1.6:1 field) instead of stretching
+    // vertically to fill tall panes. Account for axis + colorbar chrome so both
+    // side-by-side and stacked panes stay readable.
+    let axis_chrome_x = 58.0_f32;
+    let axis_chrome_y = if options.colorbar { 84.0_f32 } else { 48.0_f32 };
+    let max_field_w = (width - axis_chrome_x).max(80.0);
+    let max_field_h = (height - axis_chrome_y).max(116.0);
+    let (field_w, field_h) = spinorama_dsp::plot_style::fit_aspect_box(
+        max_field_w,
+        max_field_h,
+        spinorama_dsp::plot_style::CONTOUR_FRAME_ASPECT,
+        116.0,
+    );
+    let fitted_w = (field_w + axis_chrome_x).min(width);
+    let fitted_h = (field_h + axis_chrome_y).min(height);
+    div()
+        .w_full()
+        .flex()
+        .justify_center()
+        .child(
+            div()
+                .w(px(fitted_w))
+                .h(px(fitted_h))
+                .child(super::render_contour_2d_preview(
+                    grid,
+                    raster,
+                    options,
+                    (fitted_w, fitted_h),
+                    theme,
+                )),
+        )
 }
 
 fn render_paired_globe(
@@ -372,4 +398,56 @@ fn render_paired_globe(
     };
     let raster = Arc::new(RenderImage::new(vec![image::Frame::new(rgba)]));
     contour_views::globe::render_globe_preview(axes, raster, options, (width, height), theme)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{PAIR_GAP, comparison_columns};
+    use crate::types::PairedArrangement;
+
+    #[test]
+    fn auto_arrangement_stacks_in_portrait_and_square_panes() {
+        // Portrait iPad / tall desktop with left Compare sidebar: wide enough for
+        // two columns by width alone (> 680 px), but taller than wide -> A over B.
+        for (w, h, expanded) in [
+            (740.0, 1200.0, false),
+            (684.0, 1218.0, false),
+            (760.0, 952.0, false),
+            (760.0, 760.0, false),
+            (688.0, 900.0, true),
+            (374.0, 680.0, false),
+        ] {
+            let (wide, pane_w) = comparison_columns(w, h, expanded, PairedArrangement::Auto);
+            assert!(
+                !wide,
+                "expected stacked layout for pane {w}x{h} (expanded={expanded})"
+            );
+            assert_eq!(pane_w, w);
+        }
+    }
+
+    #[test]
+    fn auto_arrangement_places_side_by_side_in_landscape_panes() {
+        for (w, h, expanded) in [
+            (860.0, 752.0, false),
+            (1100.0, 752.0, false),
+            (684.0, 620.0, false),
+            (748.0, 260.0, false),
+            (648.0, 280.0, true),
+        ] {
+            let (wide, pane_w) = comparison_columns(w, h, expanded, PairedArrangement::Auto);
+            assert!(
+                wide,
+                "expected side-by-side layout for pane {w}x{h} (expanded={expanded})"
+            );
+            assert_eq!(pane_w, (w - PAIR_GAP) / 2.0);
+        }
+    }
+
+    #[test]
+    fn explicit_arrangement_overrides_auto_shape_rule() {
+        assert!(!comparison_columns(1100.0, 752.0, false, PairedArrangement::Stacked).0);
+        assert!(comparison_columns(740.0, 1200.0, false, PairedArrangement::SideBySide).0);
+        assert!(!comparison_columns(390.0, 844.0, false, PairedArrangement::SideBySide).0);
+    }
 }

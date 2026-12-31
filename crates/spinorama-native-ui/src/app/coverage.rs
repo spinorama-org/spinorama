@@ -116,7 +116,8 @@ impl RenderOnce for Coverage {
         let state = window.use_keyed_state(key, cx, |_, _| Preview::default());
         let theme = cx.theme();
         let width = self.width.min(1120.0);
-        let side_by_side = width >= 680.0;
+        let app_ref = self.app.read(cx);
+        let side_by_side = width >= 680.0 && app_ref.content_width > app_ref.content_height;
         let cell = if side_by_side {
             (width - 12.0) / 2.0
         } else {

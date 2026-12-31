@@ -2355,11 +2355,20 @@ impl SpinoramaApp {
             } else {
                 0.0
             };
-            self.content_height
+            let workspace_overhead = if expanded {
+                0.0
+            } else if self.compare_controls_beside_plot() {
+                64.0
+            } else if mobile_packed {
+                116.0
+            } else {
+                168.0
+            };
+            (self.content_height
                 - design.spacing.card_padding * 2.0
-                - COMPARE_LABEL_ROW
-                - gap
-                - layout_height
+                - workspace_overhead
+                - layout_height)
+                .max(200.0)
         };
         match &self.compare.result {
             None => panel.child(
@@ -2676,8 +2685,6 @@ impl SpinoramaApp {
         let paired = self.compare.uses_paired_charts();
         let plot_width = self.comparison_plot_width(&design);
         let mobile_packed = super::use_phone_display(self.content_width) && !full;
-        let (wide_pair, pair_width) =
-            comparison_columns(plot_width, full, options.paired_arrangement);
         let shared_toolbar = full && plot_width >= 560.0;
         let separate_layout = full && !showing_notes && !shared_toolbar && difference.is_some();
         let show_zoom = !showing_notes && range.is_some();
@@ -2707,6 +2714,8 @@ impl SpinoramaApp {
         if full && has_labels {
             available -= self.comparison_labels_height(request, gap, cx) + gap;
         }
+        let (wide_pair, pair_width) =
+            comparison_columns(plot_width, available, full, options.paired_arrangement);
         if paired && !wide_pair && !values_open && !showing_notes {
             available = (available - PAIR_GAP) * 0.5;
         }
@@ -3924,5 +3933,124 @@ mod tests {
                 assert_eq!(app.compare.graph, "On Axis");
             })
             .unwrap();
+    }
+
+    #[gpui::test]
+    async fn portrait_window_stacks_paired_contour_and_curves_while_landscape_is_side_by_side(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::analytics::FIXTURE;
+        use crate::api::{ContourPlotData, parse_plot};
+        use crate::catalog::Catalog;
+        use crate::comparison::{Comparison, PairedPlot, Presentation};
+
+        cx.set_global(gpui_ui_kit::theme::ThemeState::new());
+        cx.set_global(gpui_design::DesignSystemState::new());
+        let contour = ContourPlotData {
+            freq: vec![100.0, 500.0, 1000.0, 5000.0, 10_000.0],
+            angles: vec![-180.0, -90.0, 0.0, 90.0, 180.0],
+            spl: vec![-6.0; 25],
+            freq_count: 5,
+            angle_count: 5,
+        };
+        let raw =
+            serde_json::from_str(include_str!("../../tests/fixtures/kef-r3-asr-cea2034.json"))
+                .unwrap();
+        let fixture = parse_plot(&raw).unwrap();
+        let window = cx.add_window(|_, cx| {
+            let mut app = SpinoramaApp::new_offline(cx);
+            let catalog: Catalog = serde_json::from_str(FIXTURE).unwrap();
+            app.compare.selections = [
+                catalog.default_measurement("A Pair"),
+                catalog.default_measurement("B Single"),
+            ];
+            app.catalog = Some(catalog);
+            app.catalog_load = LoadState::Loaded;
+            app.page = Page::Compare;
+            app.compare.graph = "SPL Horizontal Contour";
+            app.compare.result = Some(Ok(Comparison::PairedData(Box::new([
+                Some(PairedPlot::Contour(contour.clone())),
+                Some(PairedPlot::Contour(contour)),
+            ]))));
+            app
+        });
+
+        // Portrait tall desktop/tablet window (~0.76 aspect, like iPad Pro portrait):
+        // left Compare sidebar sits beside the plot pane, and the plot pane is
+        // taller than wide -> A stacks above B (not skinny side-by-side strips).
+        cx.simulate_window_resize(window.into(), size(px(1100.0), px(1450.0)));
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        cx.run_until_parked();
+        let a = cx.debug_bounds("compare-data-a").expect("contour A");
+        let b = cx.debug_bounds("compare-data-b").expect("contour B");
+        assert!(
+            a.bottom() < b.top(),
+            "portrait window must stack A above B: a={a:?} b={b:?}"
+        );
+        assert!(
+            (f32::from(a.left()) - f32::from(b.left())).abs() <= 1.0,
+            "stacked panes should share left edge: a={a:?} b={b:?}"
+        );
+        assert!(
+            a.size.width > a.size.height,
+            "stacked 2D contour must stay wider than tall (not stretched): a={a:?}"
+        );
+        assert!(
+            b.bottom() <= px(1450.0),
+            "both stacked contours should fit in the portrait viewport: b={b:?}"
+        );
+
+        // Landscape desktop window -> side-by-side A | B, still proportional.
+        cx.simulate_window_resize(window.into(), size(px(1440.0), px(900.0)));
+        cx.run_until_parked();
+        let a = cx.debug_bounds("compare-data-a").expect("landscape A");
+        let b = cx.debug_bounds("compare-data-b").expect("landscape B");
+        assert!(
+            a.right() < b.left(),
+            "landscape window should place A beside B: a={a:?} b={b:?}"
+        );
+        assert!(
+            (f32::from(a.top()) - f32::from(b.top())).abs() <= 1.0,
+            "side-by-side panes should align at top: a={a:?} b={b:?}"
+        );
+        assert!(
+            a.size.width > a.size.height,
+            "side-by-side 2D contour must stay wider than tall: a={a:?}"
+        );
+
+        // Paired frequency curves follow the same window-shape rule.
+        window
+            .update(&mut cx, |app, _, cx| {
+                app.compare.graph = "CEA2034";
+                app.compare.presentation = Presentation::Paired;
+                app.compare.result =
+                    Some(Ok(Comparison::Curves(Box::new([fixture.clone(), fixture]))));
+                cx.notify();
+            })
+            .unwrap();
+        cx.run_until_parked();
+        let a = cx
+            .debug_bounds("compare-paired-a")
+            .expect("landscape curve A");
+        let b = cx
+            .debug_bounds("compare-paired-b")
+            .expect("landscape curve B");
+        assert!(
+            a.right() < b.left(),
+            "landscape paired curves: a={a:?} b={b:?}"
+        );
+
+        cx.simulate_window_resize(window.into(), size(px(1100.0), px(1450.0)));
+        cx.run_until_parked();
+        let a = cx
+            .debug_bounds("compare-paired-a")
+            .expect("portrait curve A");
+        let b = cx
+            .debug_bounds("compare-paired-b")
+            .expect("portrait curve B");
+        assert!(
+            a.bottom() < b.top(),
+            "portrait paired curves: a={a:?} b={b:?}"
+        );
     }
 }

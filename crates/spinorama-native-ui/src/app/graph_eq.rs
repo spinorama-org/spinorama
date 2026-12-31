@@ -599,17 +599,20 @@ impl SpinoramaApp {
         if graphs.is_empty() {
             return body.child(empty());
         }
-        let stacked = self.content_width < 600.;
+        let stacked = self.content_width < 600. || self.content_width <= self.content_height;
         let gap = 12.;
         let column_width = if stacked {
             self.content_width
         } else {
             (self.content_width - gap) / 2.
         };
-        let (width, height) = figure_size(
-            column_width,
-            self.gallery.figure_space.unwrap_or(self.content_height),
-        );
+        let row_height = self.gallery.figure_space.unwrap_or(self.content_height);
+        let cell_max_height = if stacked {
+            ((row_height - gap) * 0.5).max(160.0)
+        } else {
+            row_height
+        };
+        let (width, height) = figure_size(column_width, cell_max_height);
         let app = cx.entity().clone();
         body.child(
             uniform_list(
@@ -794,6 +797,32 @@ mod tests {
             cx.run_until_parked();
         };
         click(&mut cx, "product-graph-eq");
+        let orig = cx
+            .debug_bounds("graph-eq-On Axis-Original")
+            .expect("landscape Original");
+        let eq = cx
+            .debug_bounds("graph-eq-On Axis-With EQ")
+            .expect("landscape With EQ");
+        assert!(
+            orig.right() < eq.left(),
+            "landscape Graph vs EQ should be side by side: orig={orig:?} eq={eq:?}"
+        );
+
+        cx.simulate_window_resize(window.into(), size(px(768.), px(1024.)));
+        cx.run_until_parked();
+        let orig = cx
+            .debug_bounds("graph-eq-On Axis-Original")
+            .expect("portrait Original");
+        let eq = cx
+            .debug_bounds("graph-eq-On Axis-With EQ")
+            .expect("portrait With EQ");
+        assert!(
+            orig.bottom() < eq.top(),
+            "portrait Graph vs EQ should stack Original above With EQ: orig={orig:?} eq={eq:?}"
+        );
+
+        cx.simulate_window_resize(window.into(), size(px(1200.), px(900.)));
+        cx.run_until_parked();
         for (cell, level) in [
             ("graph-eq-On Axis-Original", 70.),
             ("graph-eq-On Axis-With EQ", 80.),
