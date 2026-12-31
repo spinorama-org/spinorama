@@ -47,7 +47,6 @@ impl SpinoramaApp {
             || self.surface_data_revision != self.contour_data_revision)
             .then(|| contour_surface_data(contour_data, axes));
         let display = self.speaker_display();
-        let colormap = display.contour_palette.surface_colormap();
         let text_scale = display.text_size.scale();
 
         let bg = theme.surface;
@@ -75,26 +74,6 @@ impl SpinoramaApp {
                 self.surface_rotation_elevation.to_bits(),
             ],
         };
-        let build_config = || {
-            Surface3DConfig::new()
-                .colormap(colormap)
-                .color_bands(color_bands)
-                .wireframe(self.surface_wireframe)
-                .background_color(bg.r, bg.g, bg.b)
-                .opacity(self.surface_opacity)
-                .isolines(self.surface_isolines)
-                .show_grid(self.surface_show_grid)
-                .axis_text_scale(text_scale)
-                .show_colorbar(show_colorbar)
-                .billboard_labels(interactive_contour)
-                .plot_type(SurfacePlotType::Cartesian)
-                .camera_position(
-                    5.4,
-                    self.surface_rotation_azimuth,
-                    self.surface_rotation_elevation,
-                )
-        };
-
         // Keep initial camera framing consistent between static pictures and
         // non-fitted 3D views so the front edge is never clipped.
         if self.chart_only {
@@ -110,7 +89,7 @@ impl SpinoramaApp {
                 element.set_data(data);
             }
             if self.surface_config_key != Some(config_key) {
-                element.set_config(build_config());
+                element.set_config(config_key.build_config());
                 self.surface_config_key = Some(config_key);
             }
             element.clone()
@@ -118,8 +97,8 @@ impl SpinoramaApp {
             let Some(data) = surface_data else {
                 return div();
             };
-            let mut element =
-                Surface3DElement::new(data, build_config()).with_state(self.surface_state.clone());
+            let mut element = Surface3DElement::new(data, config_key.build_config())
+                .with_state(self.surface_state.clone());
             if interactive_contour {
                 element = watch_surface(element, cx);
             }

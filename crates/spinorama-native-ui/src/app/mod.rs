@@ -6,16 +6,9 @@
 use super::render::{
     legend::LegendLayout,
     plot_text::{render_axis, render_glyph_text},
-    render_freq_spl_plot,
 };
-use super::types::{
-    BrushOverlay, Colormap, DirectivityPlane, LinePoint, LoadState, PlotCurve, PlotSection,
-    SecondaryAxisConfig,
-};
-use super::utils::{
-    CEA2034_CURVES, ChartTheme, cea2034_colors, format_frequency, get_angle_range,
-    interpolate_spl_at_frequency,
-};
+use super::types::{Colormap, DirectivityPlane, LinePoint, LoadState, PlotSection};
+use super::utils::{CEA2034_CURVES, ChartTheme, cea2034_colors, format_frequency, get_angle_range};
 use crate::api::Runtime;
 use crate::api::{
     ContourPlotData, extract_cea2034_curves_original, fetch_available_speakers, fetch_contour_data,
@@ -70,6 +63,167 @@ pub(super) struct Surface3DConfigKey {
     pub(super) camera_bits: [u32; 3],
 }
 
+impl Surface3DConfigKey {
+    /// Builds a `Surface3DConfig` matching every field captured in this key,
+    /// guaranteeing the config and its cache key never drift apart.
+    pub(super) fn build_config(self) -> Surface3DConfig {
+        let mut config = Surface3DConfig::new()
+            .colormap(self.colormap.surface_colormap())
+            .color_bands(self.color_bands)
+            .wireframe(self.wireframe)
+            .background_color(
+                f32::from_bits(self.background_rgb_bits[0]),
+                f32::from_bits(self.background_rgb_bits[1]),
+                f32::from_bits(self.background_rgb_bits[2]),
+            )
+            .opacity(f32::from_bits(self.opacity_bits))
+            .isolines(self.isolines)
+            .show_grid(self.show_grid)
+            .axis_text_scale(f32::from_bits(self.axis_text_scale_bits))
+            .show_colorbar(self.show_colorbar)
+            .billboard_labels(self.billboard_labels)
+            .plot_type(if self.spherical {
+                SurfacePlotType::Spherical
+            } else {
+                SurfacePlotType::Cartesian
+            });
+        if !self.spherical {
+            config = config.camera_position(
+                f32::from_bits(self.camera_bits[0]),
+                f32::from_bits(self.camera_bits[1]),
+                f32::from_bits(self.camera_bits[2]),
+            );
+        }
+        config
+    }
+
+    /// Standard non-interactive 3D Cartesian surface preview configuration
+    /// shared by Gallery and Speaker Details cards.
+    pub(super) fn preview(options: crate::types::GraphDisplayOptions, bg: Rgba) -> Self {
+        Self {
+            colormap: options.contour_palette,
+            color_bands: if options.contour_bands {
+                contour_views::CONTOUR_BAND_COUNT
+            } else {
+                0
+            },
+            wireframe: false,
+            background_rgb_bits: [bg.r.to_bits(), bg.g.to_bits(), bg.b.to_bits()],
+            opacity_bits: 1.0_f32.to_bits(),
+            isolines: false,
+            show_grid: options.grid,
+            axis_text_scale_bits: options.text_size.scale().to_bits(),
+            show_colorbar: options.colorbar,
+            billboard_labels: false,
+            spherical: false,
+            camera_bits: [5.4_f32.to_bits(), 45.0_f32.to_bits(), 30.0_f32.to_bits()],
+        }
+    }
+}
+
+/// Renders a speaker CEA2034 or Directivity SPL frequency plot directly from
+/// `GenericTrace`s through the unified `render_frequency_chart_spec` pipeline.
+#[allow(clippy::too_many_arguments)]
+fn render_speaker_freq_plot(
+    mut traces: Vec<crate::types::GenericTrace>,
+    annotations: &[crate::types::Annotation],
+    unmeasured: &[(f64, f64)],
+    freq_domain: (f64, f64),
+    spl_domain: (f64, f64),
+    grid_tickvals: Option<&(Vec<f64>, Vec<f64>)>,
+    secondary_axis: Option<crate::types::AxisLayout>,
+    size: (f32, f32),
+    theme: &Theme,
+    display: crate::types::GraphDisplayOptions,
+    fit_annotations: bool,
+    compact_band_key: bool,
+    cursor: Option<crate::render::FrequencyCursor>,
+) -> Div {
+    let mut all_traces = Vec::with_capacity(unmeasured.len() + traces.len());
+    for &(low, high) in unmeasured {
+        let mut band = crate::types::GenericTrace::new(crate::types::TraceKind::Scatter, "N/A");
+        band.x = vec![low, high, high, low];
+        band.y = vec![spl_domain.0, spl_domain.0, spl_domain.1, spl_domain.1];
+        band.mode = crate::types::TraceMode::None;
+        band.fill = Some(crate::types::TraceFill::ToSelf);
+        band.color = D3Color::from_hex(0x90ee90);
+        band.fill_color = Some(D3Color::from_hex(0x90ee90));
+        band.opacity = 0.3;
+        band.show_legend = false;
+        all_traces.push(band);
+    }
+    all_traces.append(&mut traces);
+
+    let (x_ticks, y_ticks) = grid_tickvals
+        .map(|(x, y)| (x.clone(), y.clone()))
+        .unwrap_or_default();
+    let secondary_domain = secondary_axis.as_ref().and_then(|axis| axis.range);
+    let plot = crate::types::PlotData {
+        traces: all_traces,
+        layout: crate::types::PlotLayout {
+            title: None,
+            x_axis: crate::types::AxisLayout {
+                title: "Frequency (Hz)".into(),
+                range: Some(freq_domain),
+                log: true,
+                tick_values: x_ticks,
+                tick_text: Vec::new(),
+            },
+            y_axis: crate::types::AxisLayout {
+                title: "SPL (dB)".into(),
+                range: Some(spl_domain),
+                log: false,
+                tick_values: y_ticks,
+                tick_text: Vec::new(),
+            },
+            y_axis2: secondary_axis,
+            annotations: annotations.to_vec(),
+            fit_annotations,
+            polar_radial_range: None,
+            hide_zero_line: false,
+            subplots: Vec::new(),
+        },
+    };
+    let def = crate::types::GraphDef {
+        measurement: "CEA2034",
+        label: "CEA2034",
+        renderer: crate::types::GraphRenderer::FrequencyChart,
+        y_title: "SPL (dB)",
+        y_step: 5.0,
+    };
+    let options = crate::types::GraphDisplayOptions {
+        grid: display.grid,
+        text_size: display.text_size,
+        spl_range: crate::types::SplRangeOption::Auto,
+        ..crate::types::GraphDisplayOptions::default()
+    };
+    let domains = crate::render::generic::FrequencyDomains {
+        log_x: true,
+        x: freq_domain,
+        y: spl_domain,
+        secondary: secondary_domain,
+    };
+    let cursor = cursor.map(|mut c| {
+        c.range = Some(freq_domain);
+        c.domains = Some(domains);
+        c
+    });
+    let hidden = HashSet::new();
+    crate::render::generic::render_frequency_chart_spec(
+        crate::render::generic::FrequencyChartSpec {
+            plot: &plot,
+            def: &def,
+            hidden: &hidden,
+            size,
+            theme,
+            options: &options,
+            style: crate::render::generic::ChartStyle::Interactive { compact_band_key },
+            cursor,
+            overlay: None,
+        },
+    )
+}
+
 /// Fingerprint for memoized polar contour color-bin wedge geometry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct PolarContourCacheKey {
@@ -101,7 +255,6 @@ include!("render_contour_3d.rs");
 include!("render_contour_polar.rs");
 include!("render_legend.rs");
 include!("render_options_bar.rs");
-include!("render_polar.rs");
 mod render_sphere;
 #[cfg(all(target_os = "macos", feature = "capture-bench"))]
 pub(crate) mod replay;

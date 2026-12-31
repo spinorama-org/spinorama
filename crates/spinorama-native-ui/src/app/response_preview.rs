@@ -54,17 +54,25 @@ impl SpinoramaApp {
         };
         let options = self.plot_defaults(crate::preferences::PlotFamily::Frequency);
         let legend = super::settings_preview::preview_legend(&plot, options, &cx.theme());
-        let chart = crate::render::generic::frequency_chart_with_overlay(
-            &plot,
-            &def,
-            &Default::default(),
-            (
-                width.min(1000.),
-                (self.content_height * 0.34).clamp(190., 320.),
-            ),
-            &cx.theme(),
-            &options,
-            (None, editor.map(|(_, layer)| layer)),
+        let theme = cx.theme();
+        let hidden = Default::default();
+        let chart = crate::render::generic::render_frequency_chart_spec(
+            crate::render::generic::FrequencyChartSpec {
+                plot: &plot,
+                def: &def,
+                hidden: &hidden,
+                size: (
+                    width.min(1000.),
+                    (self.content_height * 0.34).clamp(190., 320.),
+                ),
+                theme: &theme,
+                options: &options,
+                style: crate::render::generic::ChartStyle::Interactive {
+                    compact_band_key: false,
+                },
+                cursor: None,
+                overlay: editor.map(|(_, layer)| layer),
+            },
         );
         div()
             .flex()

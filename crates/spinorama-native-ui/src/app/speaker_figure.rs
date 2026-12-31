@@ -207,19 +207,7 @@ impl RenderOnce for SpeakerFigure {
             }
             Figure::Surface(data) => {
                 let bg = cx.theme().surface;
-                let config = Surface3DConfig::new()
-                    .colormap(options.contour_palette.surface_colormap())
-                    .color_bands(if options.contour_bands {
-                        super::contour_views::CONTOUR_BAND_COUNT
-                    } else {
-                        0
-                    })
-                    .background_color(bg.r, bg.g, bg.b)
-                    .axis_text_scale(options.text_size.scale())
-                    .show_grid(options.grid)
-                    .show_colorbar(options.colorbar)
-                    .plot_type(SurfacePlotType::Cartesian)
-                    .camera_position(5.4, 45., 30.);
+                let config = super::Surface3DConfigKey::preview(options, bg).build_config();
                 body.child(
                     div()
                         .w(px(width))

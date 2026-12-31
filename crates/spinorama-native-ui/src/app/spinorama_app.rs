@@ -123,13 +123,12 @@ enum SpeakerPlotKind {
 }
 
 impl SpeakerPlotKind {
-    fn for_section(section: PlotSection, polar_plane: DirectivityPlane) -> Self {
+    fn for_section(section: PlotSection) -> Self {
         match section {
             PlotSection::HorizontalSPL | PlotSection::SurfaceSphere => {
                 Self::Directivity(DirectivityPlane::Horizontal)
             }
             PlotSection::VerticalSPL => Self::Directivity(DirectivityPlane::Vertical),
-            PlotSection::PolarDirectivity => Self::Directivity(polar_plane),
             PlotSection::Contour | PlotSection::Surface3D | PlotSection::PolarContour => {
                 Self::Contour
             }
@@ -255,10 +254,6 @@ pub struct SpinoramaApp {
     // Zoom state for frequency/SPL plots (CEA2034, horizontal/vertical SPL)
     pub freq_spl_zoom: ZoomState,
     pub(super) frequency_inspection: FrequencyInspection,
-
-    // Polar directivity plot state
-    pub polar_selected_frequencies: Vec<f64>,
-    pub polar_plane: DirectivityPlane,
 
     // 3D surface plot state
     pub surface_rotation_azimuth: f32,
@@ -455,7 +450,6 @@ impl SpinoramaApp {
                 PlotSection::Contour | PlotSection::Surface3D | PlotSection::PolarContour => {
                     "SPL Horizontal Contour"
                 }
-                PlotSection::PolarDirectivity => "SPL Horizontal Radar",
                 PlotSection::SurfaceSphere => "SPL Horizontal Globe",
                 _ => "CEA2034",
             }
@@ -587,10 +581,6 @@ impl SpinoramaApp {
             // Zoom for freq/SPL plots: X=20Hz-20kHz (log), Y=-40 to 10 dB (linear)
             freq_spl_zoom: ZoomState::new(20.0, 20000.0, -40.0, 10.0).with_log_x(true),
             frequency_inspection: FrequencyInspection::new(cx),
-
-            // Polar directivity plot state - default frequencies at octaves
-            polar_selected_frequencies: vec![100.0, 1000.0, 10000.0],
-            polar_plane: DirectivityPlane::default(),
 
             // 3D surface plot state
             surface_rotation_azimuth: 45.0,
@@ -850,7 +840,7 @@ impl SpinoramaApp {
         if self.current_section == PlotSection::SurfaceSphere {
             return self.sphere_directivity_load_state();
         }
-        match SpeakerPlotKind::for_section(self.current_section, self.polar_plane) {
+        match SpeakerPlotKind::for_section(self.current_section) {
             SpeakerPlotKind::Cea2034 => &self.data_load_state,
             SpeakerPlotKind::Directivity(plane) => &self.directivity_load_state[plane.index()],
             SpeakerPlotKind::Contour => &self.contour_load_state,
@@ -874,7 +864,7 @@ impl SpinoramaApp {
                 .as_ref()
                 .is_some_and(|data| !data.horizontal.is_empty() && !data.vertical.is_empty());
         }
-        match SpeakerPlotKind::for_section(self.current_section, self.polar_plane) {
+        match SpeakerPlotKind::for_section(self.current_section) {
             SpeakerPlotKind::Cea2034 => self.data_load_state == LoadState::Loaded,
             SpeakerPlotKind::Directivity(plane) => {
                 self.directivity_data
@@ -1092,7 +1082,7 @@ impl SpinoramaApp {
             return;
         }
         self.load_base_speaker_plot(
-            SpeakerPlotKind::for_section(self.current_section, self.polar_plane),
+            SpeakerPlotKind::for_section(self.current_section),
             cx,
         );
     }
@@ -1605,7 +1595,6 @@ impl SpinoramaApp {
                     PlotSection::HorizontalSPL => self.render_directivity_plot("horizontal", cx),
                     PlotSection::VerticalSPL => self.render_directivity_plot("vertical", cx),
                     PlotSection::Contour => self.render_contour_plot(cx),
-                    PlotSection::PolarDirectivity => self.render_polar_directivity_plot(cx),
                     PlotSection::Surface3D => self.render_surface_3d_plot(true, cx),
                     PlotSection::SurfaceSphere => self.render_sphere_plot(cx),
                     PlotSection::PolarContour => self.render_polar_contour_plot(cx),
@@ -3737,7 +3726,7 @@ mod display_tests {
         };
         let colors = crate::utils::cea2034_colors();
         let hidden = HashSet::new();
-        let curves = crate::app::cea_overlay_curves(&plot, &colors, &hidden);
+        let curves = crate::app::cea_overlay_traces(&plot, &colors, &hidden);
         let names: Vec<&str> = curves.iter().map(|curve| curve.name.as_str()).collect();
         assert_eq!(
             names,
@@ -3749,15 +3738,15 @@ mod display_tests {
             ]
         );
         assert!(curves[0].fill.is_some() && curves[0].stroke_width == 0.0);
-        assert!(curves[1].use_secondary_axis, "SPDI zone stays on DI axis");
-        assert!(curves[2].dash_array.is_some(), "slope keeps payload dash");
+        assert!(curves[1].secondary_axis, "SPDI zone stays on DI axis");
+        assert!(curves[2].dash.is_some(), "slope keeps payload dash");
         assert_eq!(
             curves[2].color, colors["Listening Window"],
             "slope takes its parent curve colour"
         );
 
         let hidden_lw: HashSet<String> = ["Listening Window".to_string()].into_iter().collect();
-        let curves = crate::app::cea_overlay_curves(&plot, &colors, &hidden_lw);
+        let curves = crate::app::cea_overlay_traces(&plot, &colors, &hidden_lw);
         assert_eq!(curves.len(), 2, "hidden parent hides its slope and zone");
 
         let off = apply_display_options(
@@ -3770,7 +3759,7 @@ mod display_tests {
             },
         );
         assert!(
-            crate::app::cea_overlay_curves(&off, &colors, &hidden).is_empty(),
+            crate::app::cea_overlay_traces(&off, &colors, &hidden).is_empty(),
             "Trend/Zones toggles remove every overlay curve"
         );
     }
@@ -3810,12 +3799,9 @@ mod display_tests {
         let hidden = HashSet::new();
         let trends = crate::app::cea_derived_trends(&curves, &colors, &hidden);
         assert_eq!(trends.len(), 5, "every curve except On Axis gets a slope");
-        assert!(trends.iter().all(|curve| curve.dash_array.is_some()));
+        assert!(trends.iter().all(|curve| curve.dash.is_some()));
         assert_eq!(
-            trends
-                .iter()
-                .filter(|curve| curve.use_secondary_axis)
-                .count(),
+            trends.iter().filter(|curve| curve.secondary_axis).count(),
             2,
             "DI slopes stay on the secondary axis"
         );

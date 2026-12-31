@@ -101,14 +101,19 @@ pub(super) fn render(
                     .map(|trace| trace.name.as_str()),
                 cx,
             );
-            let chart = crate::render::generic::render_settings_example_freq_chart(
-                &plot,
-                definition,
-                &HashSet::new(),
-                layout.plot_width,
-                150.0,
-                &theme,
-                &options,
+            let hidden = HashSet::new();
+            let chart = crate::render::generic::render_frequency_chart_spec(
+                crate::render::generic::FrequencyChartSpec {
+                    plot: &plot,
+                    def: definition,
+                    hidden: &hidden,
+                    size: (layout.plot_width, 150.0),
+                    theme: &theme,
+                    options: &options,
+                    style: crate::render::generic::ChartStyle::SettingsPreview,
+                    cursor: None,
+                    overlay: None,
+                },
             );
             let legend = preview_legend(
                 &plot,

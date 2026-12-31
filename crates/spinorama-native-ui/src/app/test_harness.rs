@@ -57,9 +57,9 @@ impl TestAppBuilder {
         self
     }
 
-    pub(crate) fn build_with<'a>(
+    pub(crate) fn build_with(
         self,
-        cx: &'a mut TestAppContext,
+        cx: &mut TestAppContext,
         configure: impl FnOnce(&mut SpinoramaApp, &mut gpui::Context<SpinoramaApp>),
     ) -> (WindowHandle<SpinoramaApp>, VisualTestContext) {
         let theme_state = if self.dark {

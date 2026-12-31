@@ -254,6 +254,57 @@ pub(crate) fn small_graph_side_margin(available_width: f32) -> f32 {
     }
 }
 
+/// Explicit styling mode for 2D frequency charts, replacing boolean flag
+/// combinations across interactive, embedded card, and preview call sites.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ChartStyle {
+    /// Interactive single-graph or comparison chart with optional compact band key.
+    Interactive { compact_band_key: bool },
+    /// Embedded UI card (gallery, details, ref-vs-EQ) with compact axes and tight gutters.
+    EmbeddedCard,
+    /// Settings preview box preserving the sample annotation at compact widths.
+    SettingsPreview,
+    /// Static/preview chart with width-scaled axis typography.
+    Preview,
+}
+
+/// Complete specification for rendering a 2D frequency chart through the single
+/// unified renderer (`render_frequency_chart_spec`).
+pub(crate) struct FrequencyChartSpec<'a> {
+    pub(crate) plot: &'a PlotData,
+    pub(crate) def: &'a GraphDef,
+    pub(crate) hidden: &'a HashSet<String>,
+    pub(crate) size: (f32, f32),
+    pub(crate) theme: &'a Theme,
+    pub(crate) options: &'a GraphDisplayOptions,
+    pub(crate) style: ChartStyle,
+    pub(crate) cursor: Option<FrequencyCursor>,
+    pub(crate) overlay: Option<gpui::AnyElement>,
+}
+
+/// Single unified entry point for all 2D frequency charts.
+pub(crate) fn render_frequency_chart_spec(spec: FrequencyChartSpec<'_>) -> Div {
+    let view = PlotView::from_plot(spec.plot);
+    let (compact_band_key, allow_small_annotations, ui_style) = match spec.style {
+        ChartStyle::Interactive { compact_band_key } => (compact_band_key, false, false),
+        ChartStyle::EmbeddedCard => (false, false, true),
+        ChartStyle::SettingsPreview => (false, true, true),
+        ChartStyle::Preview => (false, false, false),
+    };
+    frequency_chart_impl(
+        &view,
+        spec.def,
+        spec.hidden,
+        spec.size,
+        spec.theme,
+        spec.options,
+        (spec.cursor, spec.overlay),
+        compact_band_key,
+        allow_small_annotations,
+        ui_style,
+    )
+}
+
 /// Renders a generic frequency chart from a parsed Plotly payload.
 pub fn render_generic_freq_chart(
     plot: &PlotData,
@@ -264,15 +315,17 @@ pub fn render_generic_freq_chart(
     ui_theme: &Theme,
     options: &GraphDisplayOptions,
 ) -> Div {
-    render_frequency_chart(
+    render_frequency_chart_spec(FrequencyChartSpec {
         plot,
         def,
         hidden,
-        (chart_width, chart_height),
-        ui_theme,
+        size: (chart_width, chart_height),
+        theme: ui_theme,
         options,
-        None,
-    )
+        style: ChartStyle::Preview,
+        cursor: None,
+        overlay: None,
+    })
 }
 
 /// Renders an embedded UI frequency chart (gallery, details, ref-vs-EQ cards)
@@ -287,45 +340,17 @@ pub(crate) fn render_ui_freq_chart(
     ui_theme: &Theme,
     options: &GraphDisplayOptions,
 ) -> Div {
-    let view = PlotView::from_plot(plot);
-    frequency_chart_impl(
-        &view,
+    render_frequency_chart_spec(FrequencyChartSpec {
+        plot,
         def,
         hidden,
-        (chart_width, chart_height),
-        ui_theme,
+        size: (chart_width, chart_height),
+        theme: ui_theme,
         options,
-        (None, None),
-        false,
-        false,
-        true,
-    )
-}
-
-/// Renders the Settings example preview chart, preserving its single sample
-/// annotation even inside the compact preview box so users can preview the toggle.
-pub(crate) fn render_settings_example_freq_chart(
-    plot: &PlotData,
-    def: &GraphDef,
-    hidden: &HashSet<String>,
-    chart_width: f32,
-    chart_height: f32,
-    ui_theme: &Theme,
-    options: &GraphDisplayOptions,
-) -> Div {
-    let view = PlotView::from_plot(plot);
-    frequency_chart_impl(
-        &view,
-        def,
-        hidden,
-        (chart_width, chart_height),
-        ui_theme,
-        options,
-        (None, None),
-        false,
-        true,
-        true,
-    )
+        style: ChartStyle::EmbeddedCard,
+        cursor: None,
+        overlay: None,
+    })
 }
 
 pub(crate) struct FrequencyCursor {
@@ -506,70 +531,24 @@ pub(crate) fn render_frequency_chart(
     plot: &PlotData,
     def: &GraphDef,
     hidden: &HashSet<String>,
-    (chart_width, chart_height): (f32, f32),
+    dimensions: (f32, f32),
     ui_theme: &Theme,
     options: &GraphDisplayOptions,
     cursor: Option<FrequencyCursor>,
 ) -> Div {
-    frequency_chart_with_overlay(
+    render_frequency_chart_spec(FrequencyChartSpec {
         plot,
         def,
         hidden,
-        (chart_width, chart_height),
-        ui_theme,
+        size: dimensions,
+        theme: ui_theme,
         options,
-        (cursor, None),
-    )
-}
-
-pub(crate) fn frequency_chart_with_overlay(
-    plot: &PlotData,
-    def: &GraphDef,
-    hidden: &HashSet<String>,
-    (chart_width, chart_height): (f32, f32),
-    ui_theme: &Theme,
-    options: &GraphDisplayOptions,
-    (cursor, overlay): (Option<FrequencyCursor>, Option<gpui::AnyElement>),
-) -> Div {
-    frequency_chart_full(
-        plot,
-        def,
-        hidden,
-        (chart_width, chart_height),
-        ui_theme,
-        options,
-        (cursor, overlay),
-        false,
-    )
-}
-
-#[allow(
-    clippy::too_many_arguments,
-    reason = "internal unified 2D frequency chart entry point"
-)]
-pub(crate) fn frequency_chart_full(
-    plot: &PlotData,
-    def: &GraphDef,
-    hidden: &HashSet<String>,
-    dimensions: (f32, f32),
-    ui_theme: &Theme,
-    options: &GraphDisplayOptions,
-    cursor_and_overlay: (Option<FrequencyCursor>, Option<gpui::AnyElement>),
-    compact_band_key: bool,
-) -> Div {
-    let view = PlotView::from_plot(plot);
-    frequency_chart_impl(
-        &view,
-        def,
-        hidden,
-        dimensions,
-        ui_theme,
-        options,
-        cursor_and_overlay,
-        compact_band_key,
-        false,
-        false,
-    )
+        style: ChartStyle::Interactive {
+            compact_band_key: false,
+        },
+        cursor,
+        overlay: None,
+    })
 }
 
 #[allow(

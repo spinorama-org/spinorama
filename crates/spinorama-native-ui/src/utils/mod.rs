@@ -4,5 +4,5 @@ pub(crate) mod markers;
 pub mod theme_bridge;
 
 pub use colors::{CEA2034_CURVES, cea2034_colors};
-pub use interpolation::{format_frequency, get_angle_range, interpolate_spl_at_frequency};
+pub use interpolation::{format_frequency, get_angle_range};
 pub use theme_bridge::ChartTheme;

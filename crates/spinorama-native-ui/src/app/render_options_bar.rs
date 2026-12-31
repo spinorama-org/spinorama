@@ -155,7 +155,6 @@ impl SpinoramaApp {
             PlotSection::PolarContour => OptionMenuKind::PolarContour,
             PlotSection::Surface3D => OptionMenuKind::Surface,
             PlotSection::SurfaceSphere => OptionMenuKind::Sphere,
-            PlotSection::PolarDirectivity => OptionMenuKind::PolarDirectivity,
             PlotSection::FrequencyChart => OptionMenuKind::GenericFreq,
             PlotSection::PolarChart => OptionMenuKind::GenericPolar,
             PlotSection::BarChart => OptionMenuKind::GenericBar,
@@ -193,8 +192,7 @@ impl SpinoramaApp {
             OptionMenu::PairedArrangement => PairedArrangement::ALL
                 .map(PairedArrangement::label)
                 .to_vec(),
-            OptionMenu::Plane => vec!["Horizontal", "Vertical"],
-            OptionMenu::Frequencies | OptionMenu::Frequency => STANDARD_FREQ_LABELS.to_vec(),
+            OptionMenu::Frequency => STANDARD_FREQ_LABELS.to_vec(),
             OptionMenu::Opacity => vec![
                 "10%", "20%", "30%", "40%", "50%", "60%", "70%", "80%", "90%", "100%",
             ],
@@ -273,8 +271,6 @@ impl SpinoramaApp {
                 .iter()
                 .position(|choice| *choice == options.contour_palette)
                 .expect("colormap is one of COLORMAPS"),
-            OptionMenu::Plane => usize::from(self.polar_plane == DirectivityPlane::Vertical),
-            OptionMenu::Frequencies => 0,
             OptionMenu::Wireframe => on(self.surface_wireframe),
             OptionMenu::Isolines => on(self.surface_isolines),
             OptionMenu::SurfaceGrid => on(self.surface_show_grid),
@@ -388,26 +384,6 @@ impl SpinoramaApp {
                     .get(index)
                     .expect("colormap index from rendered choices");
             }
-            OptionMenu::Plane => {
-                self.polar_plane = if index == 1 {
-                    DirectivityPlane::Vertical
-                } else {
-                    DirectivityPlane::Horizontal
-                };
-                self.load_speaker_data(cx);
-            }
-            OptionMenu::Frequencies => {
-                let freq = *STANDARD_FREQS
-                    .get(index)
-                    .expect("frequency index from rendered choices");
-                if self.polar_selected_frequencies.contains(&freq) {
-                    self.polar_selected_frequencies.retain(|f| *f != freq);
-                } else if self.polar_selected_frequencies.len() < 5 {
-                    self.polar_selected_frequencies.push(freq);
-                    self.polar_selected_frequencies
-                        .sort_by(|a, b| a.total_cmp(b));
-                }
-            }
             OptionMenu::Wireframe => self.surface_wireframe = flag,
             OptionMenu::Isolines => self.surface_isolines = flag,
             OptionMenu::SurfaceGrid => self.surface_show_grid = flag,
@@ -520,16 +496,11 @@ impl SpinoramaApp {
         }
         if target == DisplayTarget::Speaker {
             self.reset_plot_controls();
-            if self.current_section == PlotSection::PolarDirectivity {
-                self.load_speaker_data(cx);
-            }
         }
         cx.notify();
     }
 
     pub(super) fn reset_plot_controls(&mut self) {
-        self.polar_plane = DirectivityPlane::default();
-        self.polar_selected_frequencies = vec![100.0, 1000.0, 10000.0];
         self.surface_wireframe = false;
         self.surface_isolines = false;
         self.surface_show_grid = true;
@@ -544,9 +515,7 @@ impl SpinoramaApp {
             || (target == DisplayTarget::Compare
                 && self.compare.side_display != [PlotOverrides::default(); 2])
             || (target == DisplayTarget::Speaker
-                && (self.polar_plane != DirectivityPlane::default()
-                    || self.polar_selected_frequencies != [100.0, 1000.0, 10000.0]
-                    || self.surface_wireframe
+                && (self.surface_wireframe
                     || self.surface_isolines
                     || !self.surface_show_grid
                     || self.surface_opacity != 1.0
@@ -672,39 +641,11 @@ impl SpinoramaApp {
             )
     }
 
-    /// Polar frequencies are a small multi-select; toolkit
-    /// checkboxes replace the old multi-select dropdown.
-    fn render_frequency_checkboxes(&self, cx: &mut Context<Self>) -> Stateful<Div> {
-        let label = div().flex_none().text_sm().child("Frequencies:");
-        div()
-            .id(ElementId::Name("opt-frequencies-container".into()))
-            .flex_none()
-            .flex()
-            .items_center()
-            .gap_2()
-            .child(label)
-            .children(STANDARD_FREQS.iter().enumerate().map(|(index, &freq)| {
-                let checked = self.polar_selected_frequencies.contains(&freq);
-                Self::plot_toggle(
-                    format!("opt-frequencies-{index}"),
-                    format_frequency(freq),
-                    checked,
-                    cx,
-                    move |app, _value, cx| {
-                        app.apply_option_choice(OptionMenu::Frequencies, index, cx);
-                    },
-                )
-            }))
-    }
-
     fn render_option_dropdown(
         &self,
         menu: OptionMenu,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        if menu == OptionMenu::Frequencies {
-            return self.render_frequency_checkboxes(cx);
-        }
         let entity = cx.entity().downgrade();
         let change = entity.clone();
         let highlight = entity.clone();

@@ -260,7 +260,7 @@ impl SpinoramaApp {
             | PlotSection::PolarContour
             | PlotSection::Surface3D
             | PlotSection::SurfaceSphere => PlotFamily::Contour,
-            PlotSection::PolarDirectivity | PlotSection::PolarChart => PlotFamily::Polar,
+            PlotSection::PolarChart => PlotFamily::Polar,
             PlotSection::FrequencyChart => PlotFamily::Frequency,
             PlotSection::BarChart => PlotFamily::Summary,
         }
@@ -967,42 +967,6 @@ mod tests {
                 assert_eq!(other.smooth, SmoothOption::None);
             })
             .unwrap();
-    }
-
-    #[gpui::test]
-    async fn polar_frequency_checkboxes_toggle_frequencies(cx: &mut TestAppContext) {
-        cx.set_global(ThemeState::new());
-        cx.set_global(gpui_design::DesignSystemState::new());
-        let window = cx.add_window(|_, cx| {
-            let mut app = SpinoramaApp::new_offline(cx);
-            app.page = Page::Speaker;
-            app.current_section = PlotSection::PolarDirectivity;
-            app.selected_speaker = Some("KEF R3".into());
-            app.selected_version = Some("asr".into());
-            app
-        });
-        cx.simulate_window_resize(window.into(), size(px(320.0), px(640.0)));
-        let mut cx = VisualTestContext::from_window(window.into(), cx);
-        cx.run_until_parked();
-        click(&mut cx, "phone-display");
-        // 200 Hz checkbox (index 1) joins the default selection.
-        click(&mut cx, "opt-frequencies-1");
-        window
-            .update(&mut cx, |app, _, _| {
-                assert_eq!(
-                    app.polar_selected_frequencies,
-                    [100.0, 200.0, 1000.0, 10000.0]
-                );
-            })
-            .unwrap();
-        // Toggling it again removes it; checkboxes stay visible.
-        click(&mut cx, "opt-frequencies-1");
-        window
-            .update(&mut cx, |app, _, _| {
-                assert_eq!(app.polar_selected_frequencies, [100.0, 1000.0, 10000.0]);
-            })
-            .unwrap();
-        assert!(cx.debug_bounds("opt-frequencies-1").is_some());
     }
 
     #[gpui::test]

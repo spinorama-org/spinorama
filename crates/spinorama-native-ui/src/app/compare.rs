@@ -2954,30 +2954,16 @@ pub(super) fn paired_data_views(
                                 30.0_f32.to_bits(),
                             ],
                         };
-                        let build_config = || {
-                            Surface3DConfig::new()
-                                .colormap(options.contour_palette.surface_colormap())
-                                .color_bands(color_bands)
-                                .wireframe(surface.wireframe)
-                                .isolines(surface.isolines)
-                                .show_grid(surface.show_grid)
-                                .opacity(surface.opacity)
-                                .background_color(bg.r, bg.g, bg.b)
-                                .axis_text_scale(text_scale)
-                                .show_colorbar(options.colorbar)
-                                .plot_type(SurfacePlotType::Cartesian)
-                                .camera_position(5.0, 45.0, 30.0)
-                        };
                         let mut elements = surface_elements.borrow_mut();
                         let element = if let Some((existing, prev_key)) = elements[index].as_mut() {
                             if *prev_key != config_key {
-                                existing.set_config(build_config());
+                                existing.set_config(config_key.build_config());
                                 *prev_key = config_key;
                             }
                             existing.clone()
                         } else {
                             let data = super::contour_surface_data(grid, None);
-                            let created = Surface3DElement::new(data, build_config())
+                            let created = Surface3DElement::new(data, config_key.build_config())
                                 .with_state(surface_state.clone());
                             elements[index] = Some((created.clone(), config_key));
                             created

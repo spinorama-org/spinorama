@@ -1,9 +1,7 @@
 use d3rs::axis::AxisConfig;
 use d3rs::color::D3Color;
 use d3rs::scale::Scale;
-use d3rs::shape::{
-    LineConfig, LinePoint, PathCommand, StrokeDashArray, Symbol, SymbolType, render_line,
-};
+use d3rs::shape::{LineConfig, LinePoint, PathCommand, Symbol, SymbolType, render_line};
 use gpui::prelude::IntoElement;
 use gpui::{
     BorderStyle, Bounds, Corners, Div, Edges, InteractiveElement, PaintQuad, ParentElement,
@@ -11,13 +9,6 @@ use gpui::{
     transparent_black,
 };
 use gpui_ui_kit::theme::Theme;
-use std::collections::HashSet;
-
-use super::types::{
-    Annotation, AxisLayout, BrushOverlay, GenericTrace, GraphDef, GraphDisplayOptions,
-    GraphRenderer, PlotCurve, PlotData, PlotLayout, PlotTextSize, SecondaryAxisConfig,
-    SplRangeOption, TraceFill, TraceKind, TraceMode,
-};
 
 mod callouts;
 pub mod generic;
@@ -366,189 +357,6 @@ fn frequency_band_key(theme: &Theme, text_scale: f32) -> Div {
         .line_height(height)
         .text_color(theme.text_secondary)
         .child("Shading lies outside the valid range.")
-}
-
-/// Renders a reusable frequency/SPL plot with optional secondary Y-axis
-///
-/// This is the common chart used for CEA2034, horizontal SPL, and vertical SPL plots.
-/// All use a log frequency X-axis and linear SPL Y-axis.
-///
-/// `chart_width` is the total width including the left (and optional
-/// right) Y axis; the plot area is what remains after subtracting them,
-/// so the bottom axis, grid, and curves share one coordinate system.
-#[allow(
-    clippy::too_many_arguments,
-    reason = "chart dimensions, domains and overlays are all required"
-)]
-pub fn render_freq_spl_plot(
-    curves: Vec<PlotCurve>,
-    annotations: &[Annotation],
-    unmeasured: &[(f64, f64)],
-    freq_domain: (f64, f64),
-    spl_domain: (f64, f64),
-    grid_tickvals: Option<&(Vec<f64>, Vec<f64>)>,
-    secondary_axis: Option<SecondaryAxisConfig>,
-    chart_width: f32,
-    chart_height: f32,
-    brush_overlay: Option<BrushOverlay>,
-    ui_theme: &Theme,
-    show_grid: bool,
-    text_scale: f32,
-    clip_plot: bool,
-    compact: bool,
-    cursor: Option<FrequencyCursor>,
-) -> Div {
-    let mut traces = Vec::with_capacity(unmeasured.len() + curves.len());
-    for &(low, high) in unmeasured {
-        let mut band = GenericTrace::new(TraceKind::Scatter, "N/A");
-        band.x = vec![low, high, high, low];
-        band.y = vec![spl_domain.0, spl_domain.0, spl_domain.1, spl_domain.1];
-        band.mode = TraceMode::None;
-        band.fill = Some(TraceFill::ToSelf);
-        band.color = D3Color::from_hex(0x90ee90);
-        band.fill_color = Some(D3Color::from_hex(0x90ee90));
-        band.opacity = 0.3;
-        band.show_legend = false;
-        traces.push(band);
-    }
-
-    for curve in curves {
-        if curve.points.is_empty() && curve.fill.is_none() {
-            continue;
-        }
-        let mut trace = GenericTrace::new(TraceKind::Scatter, curve.name);
-        trace.x = curve.points.iter().map(|p| p.x).collect();
-        trace.y = curve.points.iter().map(|p| p.y).collect();
-        trace.color = curve.color;
-        trace.stroke_width = curve.stroke_width;
-        trace.secondary_axis = curve.use_secondary_axis;
-        trace.dash = match curve.dash_array {
-            Some(StrokeDashArray::Dashed) => Some("dash".into()),
-            Some(StrokeDashArray::Dotted) => Some("dot".into()),
-            Some(StrokeDashArray::DashDot) => Some("dashdot".into()),
-            _ => None,
-        };
-        if let Some((fill_color, opacity)) = curve.fill {
-            let closed = curve.points.len() > 2
-                && curve
-                    .points
-                    .first()
-                    .zip(curve.points.last())
-                    .is_some_and(|(a, b)| (a.x - b.x).abs() < 1e-6 && (a.y - b.y).abs() < 1e-6);
-            trace.fill = Some(if closed {
-                TraceFill::ToSelf
-            } else {
-                TraceFill::ToZeroY
-            });
-            trace.fill_color = Some(fill_color);
-            trace.opacity = opacity;
-            trace.show_legend = false;
-        }
-        if let Some(symbol) = curve.marker_symbol {
-            trace.marker_symbol = Some(symbol);
-            trace.marker_size = curve.marker_size;
-            trace.mode = if curve.stroke_width <= 0.0 {
-                TraceMode::Markers
-            } else {
-                TraceMode::LinesMarkers
-            };
-        } else if curve.stroke_width <= 0.0 {
-            trace.mode = TraceMode::None;
-        } else {
-            trace.mode = TraceMode::Lines;
-        }
-        traces.push(trace);
-    }
-
-    let (x_ticks, y_ticks) = grid_tickvals
-        .map(|(x, y)| (x.clone(), y.clone()))
-        .unwrap_or_default();
-    let secondary_domain = secondary_axis.as_ref().map(|cfg| cfg.domain);
-    let y_axis2 = secondary_axis.map(|cfg| AxisLayout {
-        title: cfg.title.into(),
-        range: Some(cfg.domain),
-        log: false,
-        tick_values: cfg.tick_values,
-        tick_text: Vec::new(),
-    });
-    let plot = PlotData {
-        traces,
-        layout: PlotLayout {
-            title: None,
-            x_axis: AxisLayout {
-                title: "Frequency (Hz)".into(),
-                range: Some(freq_domain),
-                log: true,
-                tick_values: x_ticks,
-                tick_text: Vec::new(),
-            },
-            y_axis: AxisLayout {
-                title: "SPL (dB)".into(),
-                range: Some(spl_domain),
-                log: false,
-                tick_values: y_ticks,
-                tick_text: Vec::new(),
-            },
-            y_axis2,
-            annotations: annotations.to_vec(),
-            fit_annotations: clip_plot,
-            polar_radial_range: None,
-            hide_zero_line: false,
-            subplots: Vec::new(),
-        },
-    };
-    let def = GraphDef {
-        measurement: "CEA2034",
-        label: "CEA2034",
-        renderer: GraphRenderer::FrequencyChart,
-        y_title: "SPL (dB)",
-        y_step: 5.0,
-    };
-    let text_size = if text_scale > 1.15 {
-        PlotTextSize::Large
-    } else {
-        PlotTextSize::Standard
-    };
-    let options = GraphDisplayOptions {
-        grid: show_grid,
-        text_size,
-        spl_range: SplRangeOption::Auto,
-        ..GraphDisplayOptions::default()
-    };
-    let domains = FrequencyDomains {
-        log_x: true,
-        x: freq_domain,
-        y: spl_domain,
-        secondary: secondary_domain,
-    };
-    let cursor = cursor.map(|mut c| {
-        c.range = Some(freq_domain);
-        c.domains = Some(domains);
-        c
-    });
-    let overlay = brush_overlay.map(|overlay| {
-        let sel = overlay.selection;
-        div()
-            .absolute()
-            .left(px(sel.x0 as f32))
-            .top(px(sel.y0 as f32))
-            .w(px(sel.width() as f32))
-            .h(px(sel.height() as f32))
-            .bg(ui_theme.accent_muted)
-            .border_1()
-            .border_color(ui_theme.accent)
-            .into_any_element()
-    });
-    generic::frequency_chart_full(
-        &plot,
-        &def,
-        &HashSet::new(),
-        (chart_width, chart_height),
-        ui_theme,
-        &options,
-        (cursor, overlay),
-        compact,
-    )
 }
 
 #[cfg(test)]

@@ -817,10 +817,6 @@ pub enum OptionMenu {
     LineWidth,
     /// Contour colourscale choice (drives the existing `Colormap`).
     Colorscale,
-    /// Polar directivity plane (horizontal / vertical).
-    Plane,
-    /// Polar directivity frequency selection (multi-toggle).
-    Frequencies,
     /// 3D surface wireframe.
     Wireframe,
     /// 3D surface isolines.
@@ -883,8 +879,6 @@ impl OptionMenu {
             Self::TextSize => "Plot text",
             Self::LineWidth => "Curve width",
             Self::Colorscale => "Scale",
-            Self::Plane => "Plane",
-            Self::Frequencies => "Freqs",
             Self::Wireframe => "Wireframe",
             Self::Isolines => "Isolines",
             Self::SurfaceGrid => "Grid",
@@ -919,8 +913,6 @@ impl OptionMenu {
             Self::TextSize => "text-size",
             Self::LineWidth => "line-width",
             Self::Colorscale => "colorscale",
-            Self::Plane => "plane",
-            Self::Frequencies => "freqs",
             Self::Wireframe => "wireframe",
             Self::Isolines => "isolines",
             Self::SurfaceGrid => "surfacegrid",
@@ -957,8 +949,6 @@ pub enum OptionMenuKind {
     Sphere,
     /// Measured directivity in polar coordinates.
     Globe,
-    /// Polar directivity view.
-    PolarDirectivity,
 }
 
 /// Menus for one graph family, in bar order. `has_phase` adds the
@@ -1021,9 +1011,6 @@ pub fn menus_for(kind: OptionMenuKind, has_phase: bool) -> Vec<OptionMenu> {
             M::Opacity,
             M::Frequency,
         ],
-        OptionMenuKind::PolarDirectivity => {
-            vec![M::Plane, M::Frequencies, M::Grid, M::Legend]
-        }
     }
 }
 
@@ -1228,8 +1215,6 @@ mod tests {
         assert!(OptionMenu::Grid.is_toggle());
         assert!(!OptionMenu::Smooth.is_toggle());
         assert!(!OptionMenu::Palette.is_toggle());
-        assert!(!OptionMenu::Plane.is_toggle());
-        assert!(!OptionMenu::Frequencies.is_toggle());
     }
 
     #[test]
@@ -1265,14 +1250,5 @@ mod tests {
         assert!(menus_for(OptionMenuKind::Surface, false).contains(&OptionMenu::SurfaceGrid));
         assert!(menus_for(OptionMenuKind::Sphere, false).contains(&OptionMenu::Frequency));
         assert!(!menus_for(OptionMenuKind::Sphere, false).contains(&OptionMenu::SurfaceGrid));
-        assert_eq!(
-            menus_for(OptionMenuKind::PolarDirectivity, false),
-            vec![
-                OptionMenu::Plane,
-                OptionMenu::Frequencies,
-                OptionMenu::Grid,
-                OptionMenu::Legend
-            ]
-        );
     }
 }

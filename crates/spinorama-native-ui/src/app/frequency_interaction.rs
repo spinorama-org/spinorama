@@ -5,7 +5,7 @@ use crate::render::{
 };
 use crate::types::inspection::{FrequencyViewport, InspectionSession, Probe};
 use crate::types::{
-    Annotation, GraphDef, GraphDisplayOptions, GraphRenderer, LoadState, PlotCurve, PlotData,
+    Annotation, GenericTrace, GraphDef, GraphDisplayOptions, GraphRenderer, LoadState, PlotData,
     PlotSection, TraceKind, TraceMode,
 };
 use gpui::prelude::*;
@@ -1160,19 +1160,19 @@ impl SpinoramaApp {
     pub(super) fn render_frequency_values<'a>(
         &self,
         header: Div,
-        curves: impl Iterator<Item = &'a PlotCurve>,
+        traces: impl Iterator<Item = &'a GenericTrace>,
         cx: &mut Context<Self>,
     ) -> Div {
         let frequency = self.active_frequency_cursor().unwrap_or_default();
         let readings = self.render_frequency_readings(
             frequency,
-            curves.map(|curve| {
-                let axis = if curve.use_secondary_axis {
+            traces.map(|trace| {
+                let axis = if trace.secondary_axis {
                     "DI (dB)"
                 } else {
                     "SPL (dB)"
                 };
-                FrequencyReading::measurement(&curve.name, axis, sample_curve(curve, frequency))
+                FrequencyReading::measurement(&trace.name, axis, sample_trace(trace, frequency))
             }),
             None,
             self.font_scale(),
@@ -1369,22 +1369,25 @@ impl SpinoramaApp {
     }
 }
 
-fn sample_curve(curve: &PlotCurve, frequency: f64) -> Option<(f64, bool)> {
-    let next = curve.points.partition_point(|sample| sample.x < frequency);
-    let right = curve.points.get(next)?;
-    if right.x == frequency {
-        return right.y.is_finite().then_some((right.y, true));
+fn sample_trace(trace: &GenericTrace, frequency: f64) -> Option<(f64, bool)> {
+    let next = trace.x.partition_point(|&x| x < frequency);
+    let right_x = *trace.x.get(next)?;
+    let right_y = *trace.y.get(next)?;
+    if right_x == frequency {
+        return right_y.is_finite().then_some((right_y, true));
     }
-    let left = curve.points.get(next.checked_sub(1)?)?;
-    let fraction = (frequency / left.x).ln() / (right.x / left.x).ln();
-    let value = left.y + fraction * (right.y - left.y);
+    let prev = next.checked_sub(1)?;
+    let left_x = *trace.x.get(prev)?;
+    let left_y = *trace.y.get(prev)?;
+    let fraction = (frequency / left_x).ln() / (right_x / left_x).ln();
+    let value = left_y + fraction * (right_y - left_y);
     value.is_finite().then_some((value, false))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use d3rs::{color::D3Color, shape::LinePoint};
+    use d3rs::color::D3Color;
     use gpui::{Modifiers, PinchEvent, TestAppContext, VisualTestContext, size};
     use serde_json::json;
 
@@ -1834,19 +1837,14 @@ mod tests {
 
     #[test]
     fn inspect_reports_exact_and_log_interpolated_display_values() {
-        let curve = PlotCurve::new(
-            vec![
-                LinePoint::new(100.0, -10.0),
-                LinePoint::new(400.0, -2.0),
-                LinePoint::new(800.0, f64::NAN),
-                LinePoint::new(1600.0, -3.0),
-            ],
-            D3Color::rgb(0, 100, 200),
-        );
-        assert_eq!(sample_curve(&curve, 400.0), Some((-2.0, true)));
-        assert_eq!(sample_curve(&curve, 200.0), Some((-6.0, false)));
-        assert_eq!(sample_curve(&curve, 600.0), None);
-        assert_eq!(sample_curve(&curve, 50.0), None);
-        assert_eq!(sample_curve(&curve, 3200.0), None);
+        let mut trace = GenericTrace::new(TraceKind::Scatter, "Test");
+        trace.x = vec![100.0, 400.0, 800.0, 1600.0];
+        trace.y = vec![-10.0, -2.0, f64::NAN, -3.0];
+        trace.color = D3Color::rgb(0, 100, 200);
+        assert_eq!(sample_trace(&trace, 400.0), Some((-2.0, true)));
+        assert_eq!(sample_trace(&trace, 200.0), Some((-6.0, false)));
+        assert_eq!(sample_trace(&trace, 600.0), None);
+        assert_eq!(sample_trace(&trace, 50.0), None);
+        assert_eq!(sample_trace(&trace, 3200.0), None);
     }
 }

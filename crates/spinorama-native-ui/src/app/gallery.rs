@@ -982,19 +982,7 @@ fn graph_card(
                 ),
                 cx,
                 |_, _| {
-                    let config = super::Surface3DConfig::new()
-                        .colormap(live_options.contour_palette.surface_colormap())
-                        .color_bands(if live_options.contour_bands {
-                            super::contour_views::CONTOUR_BAND_COUNT
-                        } else {
-                            0
-                        })
-                        .background_color(bg.r, bg.g, bg.b)
-                        .axis_text_scale(live_options.text_size.scale())
-                        .show_grid(live_options.grid)
-                        .show_colorbar(live_options.colorbar)
-                        .plot_type(super::SurfacePlotType::Cartesian)
-                        .camera_position(5.4, 45., 30.);
+                    let config = super::Surface3DConfigKey::preview(live_options, bg).build_config();
                     super::Surface3DElement::new((**data).clone(), config)
                 },
             );

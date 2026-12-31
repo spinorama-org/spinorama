@@ -123,7 +123,7 @@ impl SpinoramaApp {
         let chart_width = panel.legend.plot_width;
         let chart_height = panel.height;
 
-        // Generate colors for different angles and build PlotCurve list
+        // Generate colors for different angles and build GenericTrace list
         let max_abs_angle = display_curves
             .iter()
             .map(|(angle, _, _)| angle.abs())
@@ -140,14 +140,16 @@ impl SpinoramaApp {
                 spl.as_slice().unwrap_or(&[]),
                 display.smooth.octaves(),
             );
-            let points: Vec<LinePoint> = freq
-                .iter()
-                .zip(smoothed.iter())
-                .filter(|(frequency, _)| DIRECTIVITY_SPL_FREQUENCIES.contains(frequency))
-                .map(|(&f, &spl)| LinePoint::new(f, spl))
-                .collect();
+            let mut x = Vec::with_capacity(freq.len());
+            let mut y = Vec::with_capacity(freq.len());
+            for (&f, &val) in freq.iter().zip(smoothed.iter()) {
+                if DIRECTIVITY_SPL_FREQUENCIES.contains(&f) {
+                    x.push(f);
+                    y.push(val);
+                }
+            }
 
-            if points.is_empty() {
+            if x.is_empty() {
                 continue;
             }
 
@@ -159,12 +161,16 @@ impl SpinoramaApp {
                 dashed: style.dashed,
             });
             if !self.hidden_directivity_curves.contains(&key) {
-                let mut plot_curve = PlotCurve::new(points, color)
-                    .stroke_width(style.stroke_width * display.line_width.scale());
+                let mut trace =
+                    crate::types::GenericTrace::new(crate::types::TraceKind::Scatter, "");
+                trace.x = x;
+                trace.y = y;
+                trace.color = color;
+                trace.stroke_width = style.stroke_width * display.line_width.scale();
                 if style.dashed {
-                    plot_curve = plot_curve.dash_array(StrokeDashArray::Dashed);
+                    trace.dash = Some("dash".into());
                 }
-                visible_curves.push((angle, plot_curve));
+                visible_curves.push((angle, trace));
             }
         }
         visible_curves.sort_by(|(a, _), (b, _)| {
@@ -179,16 +185,16 @@ impl SpinoramaApp {
                 })
                 .then_with(|| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal))
         });
-        let plot_curves: Vec<PlotCurve> = visible_curves
+        let plot_traces: Vec<crate::types::GenericTrace> = visible_curves
             .into_iter()
             .enumerate()
-            .map(|(index, (angle, curve))| {
+            .map(|(index, (angle, mut trace))| {
                 let label: String = if angle.abs() < 0.05 {
                     "On Axis".into()
                 } else {
                     format!("{angle:.0}°")
                 };
-                let mut curve = curve.name(label.clone());
+                trace.name = label.clone();
                 if display.markers {
                     let symbol_name = spinorama_dsp::plot_style::marker_symbol_for(&label)
                         .unwrap_or(
@@ -197,9 +203,11 @@ impl SpinoramaApp {
                         );
                     let symbol = crate::api::plotly_symbol(symbol_name)
                         .unwrap_or(d3rs::shape::SymbolType::Circle);
-                    curve = curve.marker(symbol, 7.0);
+                    trace.marker_symbol = Some(symbol);
+                    trace.marker_size = 7.0;
+                    trace.mode = crate::types::TraceMode::LinesMarkers;
                 }
-                curve
+                trace
             })
             .collect();
         let direction = if plane == "horizontal" {
@@ -210,7 +218,7 @@ impl SpinoramaApp {
         let title = self.speaker_graph_title_lines(&format!("{direction} SPL"));
         let header = self.frequency_header(&panel, title, None, false, cx);
         if self.frequency_values_open() {
-            return self.render_frequency_values(header, plot_curves.iter(), cx);
+            return self.render_frequency_values(header, plot_traces.iter(), cx);
         }
 
         // Create the chart (`splrange` as in the CEA2034 view).
@@ -220,20 +228,17 @@ impl SpinoramaApp {
         {
             spl_domain = (spl_domain.1 - span, spl_domain.1);
         }
-        let chart = render_freq_spl_plot(
-            plot_curves,
+        let chart = render_speaker_freq_plot(
+            plot_traces,
             &[],
             unmeasured,
             self.freq_spl_zoom.x_domain(),
             spl_domain,
             None, // No dense grid override for directivity plots
             None, // No secondary axis for directivity plots
-            chart_width,
-            chart_height,
-            None,
+            (chart_width, chart_height),
             &theme,
-            display.grid,
-            display.text_size.scale(),
+            display,
             !self.chart_only,
             self.compact_frequency_plot(),
             self.speaker_frequency_cursor(),

@@ -394,7 +394,6 @@ impl SpinoramaApp {
             palette: display.contour_palette,
             bands: display.contour_bands,
         };
-        let colormap = display.contour_palette.surface_colormap();
         let orbit = if self.chart_only {
             self.surface_state.clone()
         } else {
@@ -420,18 +419,6 @@ impl SpinoramaApp {
             spherical: true,
             camera_bits: [0; 3],
         };
-        let build_config = || {
-            Surface3DConfig::new()
-                .colormap(colormap)
-                .color_bands(color_bands)
-                .wireframe(self.surface_wireframe)
-                .background_color(theme.surface.r, theme.surface.g, theme.surface.b)
-                .opacity(self.surface_opacity)
-                .isolines(self.surface_isolines)
-                .show_colorbar(self.chart_only)
-                .plot_type(SurfacePlotType::Spherical)
-        };
-
         let revision = (
             self.contour_data_revision,
             current_freq.to_bits(),
@@ -454,13 +441,13 @@ impl SpinoramaApp {
                 element.set_data(sample_data());
             }
             if self.sphere_config_key != Some(config_key) {
-                element.set_config(build_config());
+                element.set_config(config_key.build_config());
                 self.sphere_config_key = Some(config_key);
             }
             element.clone()
         } else {
-            let mut element =
-                Surface3DElement::new(sample_data(), build_config()).with_state(orbit.clone());
+            let mut element = Surface3DElement::new(sample_data(), config_key.build_config())
+                .with_state(orbit.clone());
             if linked_frequency.is_some() {
                 element = watch_surface(element, cx);
             }

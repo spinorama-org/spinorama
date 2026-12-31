@@ -55,23 +55,26 @@ impl SpinoramaApp {
             .filter(|trace| trace.visible)
             .filter_map(crate::types::GenericTrace::unmeasured_band)
             .collect();
-        let overlay_curves = display_plot.as_ref().map_or_else(Vec::new, |plot| {
-            cea_overlay_curves(plot, &colors, &self.hidden_cea2034_curves)
+        let overlay_traces = display_plot.as_ref().map_or_else(Vec::new, |plot| {
+            cea_overlay_traces(plot, &colors, &self.hidden_cea2034_curves)
         });
-        let (mut zone_curves, mut trend_curves): (Vec<PlotCurve>, Vec<PlotCurve>) = overlay_curves
+        let (mut zone_traces, mut trend_traces): (
+            Vec<crate::types::GenericTrace>,
+            Vec<crate::types::GenericTrace>,
+        ) = overlay_traces
             .into_iter()
-            .partition(|curve| curve.fill.is_some());
+            .partition(|trace| trace.fill.is_some());
         // The public demo API serves only the six measured curves, so
         // synthesize the same helpers from the typed curves there.
-        if trend_curves.is_empty() && display.trend {
-            trend_curves =
+        if trend_traces.is_empty() && display.trend {
+            trend_traces =
                 cea_derived_trends(&self.cea2034_curves, &colors, &self.hidden_cea2034_curves);
-            for curve in &mut trend_curves {
-                curve.stroke_width *= display.line_width.scale();
+            for trace in &mut trend_traces {
+                trace.stroke_width *= display.line_width.scale();
             }
         }
-        if zone_curves.is_empty() && display.zones {
-            zone_curves =
+        if zone_traces.is_empty() && display.zones {
+            zone_traces =
                 cea_derived_zones(&self.cea2034_curves, &colors, &self.hidden_cea2034_curves);
         }
         let smooth = display.smooth.octaves();
@@ -123,86 +126,67 @@ impl SpinoramaApp {
         ];
         let di_curve_names = ["Early Reflections DI", "Sound Power DI"];
 
-        // Build PlotCurve list for SPL curves (primary axis), with
+        let build_measured = |name: &str, secondary: bool| -> Option<crate::types::GenericTrace> {
+            let curve = self.cea2034_curves.get(name)?;
+            let color = colors
+                .get(name)
+                .copied()
+                .unwrap_or(D3Color::rgb(128, 128, 128));
+            let smoothed = crate::types::smooth_octaves_xy(
+                curve.freq.as_slice().unwrap_or(&[]),
+                curve.spl.as_slice().unwrap_or(&[]),
+                smooth,
+            );
+            let mut x = Vec::with_capacity(curve.freq.len());
+            let mut y = Vec::with_capacity(curve.freq.len());
+            for (&f, &spl) in curve.freq.iter().zip(smoothed.iter()) {
+                if (20.0..=20000.0).contains(&f) {
+                    x.push(f);
+                    y.push(spl);
+                }
+            }
+            if x.is_empty() {
+                return None;
+            }
+            let mut trace = crate::types::GenericTrace::new(crate::types::TraceKind::Scatter, name);
+            trace.x = x;
+            trace.y = y;
+            trace.color = color;
+            trace.stroke_width = 2.0 * display.line_width.scale();
+            trace.secondary_axis = secondary;
+            if let Some((symbol, size)) = marker_for(self, name, curve_name_index(name)) {
+                trace.marker_symbol = Some(symbol);
+                trace.marker_size = size;
+                trace.mode = crate::types::TraceMode::LinesMarkers;
+            }
+            Some(trace)
+        };
+
+        // Build GenericTrace list for SPL curves (primary axis), with
         // recommended zones underneath the measured curves.
-        let mut plot_curves: Vec<PlotCurve> = zone_curves;
-        plot_curves.extend(
+        let mut plot_traces: Vec<crate::types::GenericTrace> = zone_traces;
+        plot_traces.extend(
             spl_curve_names
                 .iter()
                 .filter(|&&name| !self.hidden_cea2034_curves.contains(name))
-                .filter_map(|&name| {
-                    let curve = self.cea2034_curves.get(name)?;
-                    let color = colors
-                        .get(name)
-                        .copied()
-                        .unwrap_or(D3Color::rgb(128, 128, 128));
-                    let smoothed = crate::types::smooth_octaves_xy(
-                        curve.freq.as_slice().unwrap_or(&[]),
-                        curve.spl.as_slice().unwrap_or(&[]),
-                        smooth,
-                    );
-                    let points: Vec<LinePoint> = curve
-                        .freq
-                        .iter()
-                        .zip(smoothed.iter())
-                        .filter(|&(&f, _)| (20.0..=20000.0).contains(&f))
-                        .map(|(&f, &spl)| LinePoint::new(f, spl))
-                        .collect();
-                    if points.is_empty() {
-                        return None;
-                    }
-                    let mut curve = PlotCurve::new(points, color).name(name);
-                    curve.stroke_width *= display.line_width.scale();
-                    if let Some((symbol, size)) = marker_for(self, name, curve_name_index(name)) {
-                        curve = curve.marker(symbol, size);
-                    }
-                    Some(curve)
-                })
-                .collect::<Vec<_>>(),
+                .filter_map(|&name| build_measured(name, false)),
         );
-
-        // Add DI curves (secondary axis)
-        let di_curves: Vec<PlotCurve> = di_curve_names
-            .iter()
-            .filter(|&&name| !self.hidden_cea2034_curves.contains(name))
-            .filter_map(|&name| {
-                let curve = self.cea2034_curves.get(name)?;
-                let color = colors
-                    .get(name)
-                    .copied()
-                    .unwrap_or(D3Color::rgb(128, 128, 128));
-                let smoothed = crate::types::smooth_octaves_xy(
-                    curve.freq.as_slice().unwrap_or(&[]),
-                    curve.spl.as_slice().unwrap_or(&[]),
-                    smooth,
-                );
-                let points: Vec<LinePoint> = curve
-                    .freq
-                    .iter()
-                    .zip(smoothed.iter())
-                    .filter(|&(&f, _)| (20.0..=20000.0).contains(&f))
-                    .map(|(&f, &spl)| LinePoint::new(f, spl))
-                    .collect();
-                if points.is_empty() {
-                    return None;
-                }
-                let mut curve = PlotCurve::new(points, color).name(name).secondary_axis();
-                curve.stroke_width *= display.line_width.scale();
-                if let Some((symbol, size)) = marker_for(self, name, curve_name_index(name)) {
-                    curve = curve.marker(symbol, size);
-                }
-                Some(curve)
-            })
-            .collect();
-        plot_curves.extend(di_curves);
-        plot_curves.extend(trend_curves);
+        plot_traces.extend(
+            di_curve_names
+                .iter()
+                .filter(|&&name| !self.hidden_cea2034_curves.contains(name))
+                .filter_map(|&name| build_measured(name, true)),
+        );
+        plot_traces.extend(trend_traces);
 
         // Configure secondary axis for DI curves
         // Note: Only include tick values up to 20 for labels (full domain is -5 to 45)
-        let secondary_axis = Some(SecondaryAxisConfig {
-            domain: self.di_domain,
-            title: "DI (dB)",
-            tick_values: vec![-5.0, 0.0, 5.0, 10.0, 15.0, 20.0], // Only show labels up to 20
+        let secondary_axis = Some(crate::types::AxisLayout {
+            title: "DI (dB)".into(),
+            range: Some(self.di_domain),
+            log: false,
+            tick_values: vec![-5.0, 0.0, 5.0, 10.0, 15.0, 20.0],
+            tick_text: Vec::new(),
         });
 
         // Create the chart. Website `splrange` forces the span
@@ -269,9 +253,9 @@ impl SpinoramaApp {
         if self.frequency_values_open() {
             return self.render_frequency_values(
                 header,
-                plot_curves
+                plot_traces
                     .iter()
-                    .filter(|curve| CEA2034_CURVES.contains(&curve.name.as_str())),
+                    .filter(|trace| CEA2034_CURVES.contains(&trace.name.as_str())),
                 cx,
             );
         }
@@ -295,20 +279,17 @@ impl SpinoramaApp {
                     cx,
                 ));
         }
-        let chart = render_freq_spl_plot(
-            plot_curves,
+        let chart = render_speaker_freq_plot(
+            plot_traces,
             &cea_annotations,
             &unmeasured,
             self.freq_spl_zoom.x_domain(), // Frequency domain (zoomed)
             spl_domain,                    // SPL domain (zoomed / splrange)
             self.cea_grid_tickvals.as_ref(),
             secondary_axis,
-            chart_width,
-            chart_height,
-            None,
+            (chart_width, chart_height),
             &theme,
-            display.grid,
-            display.text_size.scale(),
+            display,
             !self.chart_only,
             self.compact_frequency_plot(),
             self.speaker_frequency_cursor(),
@@ -352,17 +333,6 @@ fn cea_overlay_parent(name: &str) -> Option<&'static str> {
         Some("Sound Power")
     } else {
         None
-    }
-}
-
-fn cea_overlay_dash(name: Option<&str>) -> Option<StrokeDashArray> {
-    match name {
-        Some("dash") => Some(StrokeDashArray::Dashed),
-        Some("dot") => Some(StrokeDashArray::Dotted),
-        Some("dashdot") => Some(StrokeDashArray::DashDot),
-        Some("longdash") => Some(StrokeDashArray::Custom(vec![12.0, 4.0])),
-        Some("longdashdot") => Some(StrokeDashArray::Custom(vec![12.0, 4.0, 2.0, 4.0])),
-        _ => None,
     }
 }
 
@@ -416,7 +386,7 @@ fn cea_derived_trends(
     curves: &HashMap<String, Curve>,
     colors: &HashMap<&'static str, D3Color>,
     hidden: &HashSet<String>,
-) -> Vec<PlotCurve> {
+) -> Vec<crate::types::GenericTrace> {
     [
         "Listening Window",
         "Early Reflections",
@@ -430,15 +400,16 @@ fn cea_derived_trends(
         let curve = curves.get(name)?;
         let (first, last, start, end, _, _) =
             cea_slope_fit(curve.freq.as_slice()?, curve.spl.as_slice()?)?;
-        let mut out = PlotCurve::new(
-            vec![LinePoint::new(first, start), LinePoint::new(last, end)],
-            colors.get(name).copied()?,
-        )
-        .name(format!("{name} slope"))
-        .dash_array(StrokeDashArray::Dashed);
-        if name.ends_with(" DI") {
-            out = out.secondary_axis();
-        }
+        let mut out = crate::types::GenericTrace::new(
+            crate::types::TraceKind::Scatter,
+            format!("{name} slope"),
+        );
+        out.x = vec![first, last];
+        out.y = vec![start, end];
+        out.color = colors.get(name).copied()?;
+        out.stroke_width = 2.0;
+        out.dash = Some("dash".into());
+        out.secondary_axis = name.ends_with(" DI");
         Some(out)
     })
     .collect()
@@ -450,7 +421,7 @@ fn cea_derived_zones(
     curves: &HashMap<String, Curve>,
     colors: &HashMap<&'static str, D3Color>,
     hidden: &HashSet<String>,
-) -> Vec<PlotCurve> {
+) -> Vec<crate::types::GenericTrace> {
     let slope_of = |name: &str| {
         curves
             .get(name)
@@ -485,22 +456,26 @@ fn cea_derived_zones(
                 cea_slope_fit(curve.freq.as_slice()?, curve.spl.as_slice()?)?;
             let octaves = (last / first).log2();
             let color = colors.get(name).copied()?;
-            let mut out = PlotCurve::new(
-                vec![
-                    LinePoint::new(first, start - 1.0),
-                    LinePoint::new(last, start - 1.0 + min * octaves),
-                    LinePoint::new(last, start + 1.0 + max * octaves),
-                    LinePoint::new(first, start + 1.0),
-                    LinePoint::new(first, start - 1.0),
-                ],
-                color,
-            )
-            .name(format!("recommended {label} zone"))
-            .stroke_width(0.0)
-            .fill(color, 0.25);
-            if name.ends_with(" DI") {
-                out = out.secondary_axis();
-            }
+            let mut out = crate::types::GenericTrace::new(
+                crate::types::TraceKind::Scatter,
+                format!("recommended {label} zone"),
+            );
+            out.x = vec![first, last, last, first, first];
+            out.y = vec![
+                start - 1.0,
+                start - 1.0 + min * octaves,
+                start + 1.0 + max * octaves,
+                start + 1.0,
+                start - 1.0,
+            ];
+            out.color = color;
+            out.fill_color = Some(color);
+            out.fill = Some(crate::types::TraceFill::ToSelf);
+            out.mode = crate::types::TraceMode::None;
+            out.stroke_width = 0.0;
+            out.opacity = 0.25;
+            out.show_legend = false;
+            out.secondary_axis = name.ends_with(" DI");
             Some(out)
         })
         .collect()
@@ -760,13 +735,12 @@ fn cea_segments(
 }
 
 /// Trend and recommended-zone traces from an already
-/// display-filtered CEA payload, converted to specialised-chart
-/// curves in the current CEA colours.
-fn cea_overlay_curves(
+/// display-filtered CEA payload, in the current CEA colours.
+fn cea_overlay_traces(
     plot: &crate::types::PlotData,
     colors: &HashMap<&'static str, D3Color>,
     hidden: &HashSet<String>,
-) -> Vec<PlotCurve> {
+) -> Vec<crate::types::GenericTrace> {
     let mut zones = Vec::new();
     let mut trends = Vec::new();
     for trace in &plot.traces {
@@ -783,32 +757,45 @@ fn cea_overlay_curves(
         if parent.is_some_and(|name| hidden.contains(name)) {
             continue;
         }
-        let points: Vec<LinePoint> = trace
-            .points()
-            .into_iter()
-            .filter(|(f, _)| (20.0..=20_000.0).contains(f))
-            .map(|(f, y)| LinePoint::new(f, y))
-            .collect();
-        if points.is_empty() {
+        let mut x = Vec::with_capacity(trace.x.len());
+        let mut y = Vec::with_capacity(trace.y.len());
+        for (f, val) in trace.points() {
+            if (20.0..=20_000.0).contains(&f) {
+                x.push(f);
+                y.push(val);
+            }
+        }
+        if x.is_empty() {
             continue;
         }
         let color = parent
             .and_then(|name| colors.get(name).copied())
             .unwrap_or_else(|| trace.fill_color.unwrap_or(trace.color));
-        let mut curve = PlotCurve::new(points, color)
-            .name(trace.name.clone())
-            .stroke_width(if is_zone { 0.0 } else { trace.stroke_width });
-        if trace.secondary_axis {
-            curve = curve.secondary_axis();
-        }
+        let mut out =
+            crate::types::GenericTrace::new(crate::types::TraceKind::Scatter, trace.name.clone());
+        out.x = x;
+        out.y = y;
+        out.color = color;
+        out.secondary_axis = trace.secondary_axis;
         if is_zone {
-            curve = curve.fill(color, trace.opacity);
-            zones.push(curve);
+            let closed = out.x.len() > 2
+                && (out.x[0] - out.x[out.x.len() - 1]).abs() < 1e-6
+                && (out.y[0] - out.y[out.y.len() - 1]).abs() < 1e-6;
+            out.mode = crate::types::TraceMode::None;
+            out.stroke_width = 0.0;
+            out.fill = Some(if closed {
+                crate::types::TraceFill::ToSelf
+            } else {
+                crate::types::TraceFill::ToZeroY
+            });
+            out.fill_color = Some(color);
+            out.opacity = trace.opacity;
+            out.show_legend = false;
+            zones.push(out);
         } else {
-            if let Some(dash) = cea_overlay_dash(trace.dash.as_deref()) {
-                curve = curve.dash_array(dash);
-            }
-            trends.push(curve);
+            out.stroke_width = trace.stroke_width;
+            out.dash = trace.dash.clone();
+            trends.push(out);
         }
     }
     zones.extend(trends);
