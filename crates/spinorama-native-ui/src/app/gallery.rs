@@ -1,14 +1,13 @@
 use super::SpinoramaApp;
 use super::navigation::Page;
 use crate::catalog::MeasurementRef;
-use crate::comparison::image_url;
 use crate::preferences::GalleryColumns;
 use crate::types::{GRAPH_CATALOG, GraphDisplayOptions, GraphRenderer, PlotData};
 use gpui::prelude::*;
 use gpui::{
-    AccessibleAction, AnyElement, App, Bounds, Context, Div, FontWeight, Image, ObjectFit, Pixels,
-    Point, RenderImage, Role, Task, UniformListDecoration, UniformListScrollHandle, WeakEntity,
-    Window, div, img, px, uniform_list,
+    AccessibleAction, AnyElement, App, Bounds, Context, Div, FontWeight, Pixels, Point,
+    RenderImage, Role, Task, UniformListDecoration, UniformListScrollHandle, WeakEntity, Window,
+    div, px, uniform_list,
 };
 use gpui_design::DesignExt;
 use gpui_ui_kit::theme::ThemeExt;
@@ -71,8 +70,6 @@ impl UniformListDecoration for FigureViewport {
         div().size_0().into_any_element()
     }
 }
-// Limit preview textures while keeping small graph labels readable on high-density screens.
-const MAX_PREVIEW_PIXELS: u32 = 1280;
 // Bound requests across scrolls and measurement switches.
 const MAX_IN_FLIGHT: usize = 3;
 
@@ -89,37 +86,15 @@ enum Preview {
         raster: Arc<RenderImage>,
     },
     Surface(Arc<super::Surface3DData>),
-    Ready {
-        thumbnail: Arc<RenderImage>,
-        saved: Option<Arc<Image>>,
-    },
     Unavailable(String),
 }
 
 impl Preview {
     fn image_texture(&self) -> Option<Arc<RenderImage>> {
         match self {
-            Self::Contour { raster, .. }
-            | Self::Globe { raster, .. }
-            | Self::Ready {
-                thumbnail: raster, ..
-            } => Some(raster.clone()),
+            Self::Contour { raster, .. } | Self::Globe { raster, .. } => Some(raster.clone()),
             _ => None,
         }
-    }
-}
-
-#[derive(Default)]
-enum Filter {
-    #[default]
-    All,
-    CheckingSaved,
-    Saved(Rc<[usize]>),
-}
-
-impl Filter {
-    fn saved_only(&self) -> bool {
-        !matches!(self, Self::All)
     }
 }
 
@@ -182,7 +157,6 @@ enum Inventory {
 pub(super) struct Gallery {
     inventories: HashMap<MeasurementRef, Inventory>,
     measurement: Option<MeasurementRef>,
-    filter: Filter,
     group: Option<GraphGroup>,
     preview_overlays: Option<[bool; 3]>,
     wide_previews: bool,
@@ -191,15 +165,14 @@ pub(super) struct Gallery {
     visible: Vec<usize>,
     recent: std::collections::VecDeque<usize>,
     previews: Rc<HashMap<usize, Preview>>,
-    // Slow online previews should not delay reading saved images.
-    in_flight: [usize; 2],
+    in_flight: usize,
     scroll: UniformListScrollHandle,
 }
 
 impl Gallery {
     #[cfg(all(target_os = "macos", feature = "capture-bench"))]
     pub(super) fn pending_previews(&self) -> usize {
-        self.in_flight.iter().sum()
+        self.in_flight
     }
 
     #[cfg(all(target_os = "macos", feature = "capture-bench"))]
@@ -214,14 +187,13 @@ impl Gallery {
     pub(super) fn picture_preview(&self, index: usize) -> bool {
         matches!(
             self.previews.get(&index),
-            Some(Preview::Ready { .. } | Preview::Contour { .. } | Preview::Globe { .. })
+            Some(Preview::Contour { .. } | Preview::Globe { .. })
         )
     }
 
     fn select(&mut self, measurement: MeasurementRef, cx: &mut App) {
         if self.measurement.as_ref() != Some(&measurement) {
             self.measurement = Some(measurement);
-            self.filter = Filter::All;
             self.group = None;
             self.preview_overlays = None;
             self.reset_view(cx);
@@ -347,59 +319,6 @@ impl SpinoramaApp {
         }
     }
 
-    fn toggle_saved_gallery(&mut self, cx: &mut Context<Self>) {
-        self.gallery.reset_view(cx);
-        if self.gallery.filter.saved_only() {
-            self.gallery.filter = Filter::All;
-            cx.notify();
-            return;
-        }
-        let Some(measurement) = self.gallery.measurement.as_ref() else {
-            return;
-        };
-        if self.browse_catalog().is_some_and(|catalog| {
-            catalog.measurement_is_restricted(&measurement.speaker, &measurement.version)
-        }) {
-            self.gallery.filter = Filter::All;
-            cx.notify();
-            return;
-        }
-        let task =
-            self.scan_saved_speaker_images(measurement, self.speaker_image_graphs(measurement), cx);
-        self.gallery.filter = Filter::CheckingSaved;
-        let generation = self.gallery.generation;
-        cx.spawn(async move |app: WeakEntity<Self>, cx| {
-            let graphs = task.await;
-            let _ = app.update(cx, |app, cx| {
-                if app.gallery.generation == generation {
-                    app.gallery.filter = Filter::Saved(graphs.into());
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
-        cx.notify();
-    }
-
-    pub(super) fn scan_saved_speaker_images(
-        &self,
-        measurement: &MeasurementRef,
-        graphs: Vec<usize>,
-        cx: &Context<Self>,
-    ) -> Task<Vec<usize>> {
-        let measurement = measurement.clone();
-        let assets = self.public_assets().offline();
-        cx.background_executor().spawn(async move {
-            graphs
-                .into_iter()
-                .filter(|&index| {
-                    let url = image_url(&measurement, GRAPH_CATALOG[index].picture_measurement());
-                    assets.has_saved_picture(&url)
-                })
-                .collect()
-        })
-    }
-
     fn update_gallery_visibility(
         &mut self,
         generation: u64,
@@ -448,9 +367,7 @@ impl SpinoramaApp {
         let Some(measurement) = self.gallery.measurement.as_ref() else {
             return;
         };
-        let saved_only = self.gallery.filter.saved_only();
-        let queue = usize::from(saved_only);
-        while self.gallery.in_flight[queue] < MAX_IN_FLIGHT {
+        while self.gallery.in_flight < MAX_IN_FLIGHT {
             let Some(index) = self
                 .gallery
                 .visible
@@ -464,24 +381,15 @@ impl SpinoramaApp {
             let measurement = measurement.clone();
             let generation = self.gallery.generation;
             Rc::make_mut(&mut self.gallery.previews).insert(index, Preview::Loading);
-            self.gallery.in_flight[queue] += 1;
-            let mut assets = self.public_assets();
-            assets.online &= !saved_only;
+            self.gallery.in_flight += 1;
+            let assets = self.public_assets();
             let display = self.gallery_graph_options(graph);
-            let pictures = crate::comparison::PictureOptions {
-                display,
-                dark: cx.theme().variant == gpui_ui_kit::theme::ThemeVariant::Dark,
-                wide: self.gallery.wide_previews,
-                fit_cell: true,
-                ..Default::default()
-            };
             let public = self.has_public_figure_source(&measurement);
             let restricted = self.browse_catalog().is_some_and(|catalog| {
                 catalog.measurement_is_restricted(&measurement.speaker, &measurement.version)
             });
             let online = assets.online;
-            let interactive = online && !saved_only && !self.picture_mode;
-            let dark = pictures.dark;
+            let interactive = online && !self.picture_mode;
             let task = self.data_task(
                 async move {
                     if interactive {
@@ -492,65 +400,9 @@ impl SpinoramaApp {
                             public_source: public.then_some(&measurement),
                         };
                         let payload = source.measurement(GRAPH_CATALOG[index].measurement).await?;
-                        let preview = preview_from_plot(&payload, index, display)?;
-                        if !restricted {
-                            let key_url = image_url(&measurement, graph);
-                            match &preview {
-                                Preview::Plot(plot) => {
-                                    if let Some(bytes) =
-                                        crate::render::raster_cache::render_plot_raster(
-                                            plot,
-                                            &GRAPH_CATALOG[index],
-                                            &display,
-                                            dark,
-                                            900,
-                                            560,
-                                        )
-                                    {
-                                        let _ =
-                                            assets.save_generated_picture(&key_url, &bytes, false);
-                                    }
-                                }
-                                Preview::Contour { .. }
-                                | Preview::Globe { .. }
-                                | Preview::Ready { .. } => {
-                                    if let Ok(grid) = crate::api::contour_plot_data(&payload) {
-                                        let colors = super::contour_views::ContourColors {
-                                            palette: display.contour_palette,
-                                            bands: display.contour_bands,
-                                        };
-                                        let globe =
-                                            GRAPH_CATALOG[index].renderer == GraphRenderer::Sphere;
-                                        if let Some(bgra) = super::contour_views::preview_raster(
-                                            &grid, colors, globe,
-                                        ) && let Some(bytes) =
-                                            crate::render::raster_cache::encode_bgra_png(&bgra)
-                                        {
-                                            let _ = assets
-                                                .save_generated_picture(&key_url, &bytes, false);
-                                        }
-                                    }
-                                }
-                                _ => {}
-                            }
-                        }
-                        return Ok(preview);
+                        return preview_from_plot(&payload, index, display);
                     }
-                    // Offline or Saved-only filter: read locally cached rasters for unrestricted measurements only.
-                    if restricted {
-                        return Err(
-                            "Licence-restricted measurements require an online connection."
-                                .to_owned(),
-                        );
-                    }
-                    let picture = assets
-                        .read_cached_picture(&image_url(&measurement, graph), false)
-                        .ok_or_else(|| "No locally cached offline image.".to_owned())?;
-                    let thumbnail = decode_preview(&picture.value.bytes)?;
-                    Ok(Preview::Ready {
-                        thumbnail,
-                        saved: saved_only.then_some(picture.value),
-                    })
+                    Err("Connect to load speaker measurements.".to_owned())
                 },
                 cx,
             );
@@ -562,7 +414,7 @@ impl SpinoramaApp {
                     }
                 };
                 let _ = app.update(cx, |app, cx| {
-                    app.gallery.in_flight[queue] -= 1;
+                    app.gallery.in_flight -= 1;
                     if app.gallery.generation == generation {
                         let store = Rc::make_mut(&mut app.gallery.previews);
                         let visible = app.gallery.visible.contains(&index);
@@ -714,16 +566,10 @@ impl SpinoramaApp {
             );
         };
         self.gallery.select(measurement.clone(), cx);
-        let restricted = self.browse_catalog().is_some_and(|catalog| {
-            catalog.measurement_is_restricted(&measurement.speaker, &measurement.version)
-        });
-        if restricted && self.gallery.filter.saved_only() {
-            self.gallery.filter = Filter::All;
-        }
         let gap = design.spacing.control_gap;
         let full_width = self.content_width + design.spacing.card_padding * 2.0;
         let edge_to_edge = full_width < crate::render::generic::SMALL_GRAPH_WIDTH;
-        let side_margin = crate::render::generic::SMALL_GRAPH_SIDE_MARGIN;
+        let side_margin = crate::render::generic::small_graph_side_margin(full_width);
         let columns = if edge_to_edge {
             1
         } else {
@@ -746,7 +592,7 @@ impl SpinoramaApp {
         );
         let width = plot_width + border_inset;
         let wide_previews = width >= 680.0;
-        if self.gallery.wide_previews != wide_previews && !self.gallery.filter.saved_only() {
+        if self.gallery.wide_previews != wide_previews {
             self.gallery.wide_previews = wide_previews;
             if self.online_requests {
                 // Keep live API plots and 3D surfaces across resizes; only drop
@@ -755,16 +601,9 @@ impl SpinoramaApp {
                     .retain(|_, preview| matches!(preview, Preview::Plot(_) | Preview::Surface(_)));
             }
         }
-        let saved_only = self.gallery.filter.saved_only();
-        if !saved_only {
-            self.load_gallery_inventory(&measurement, cx);
-        }
-        let loading = !saved_only && self.loading_gallery_inventory(&measurement);
-        let inventory: Rc<[usize]> = match &self.gallery.filter {
-            Filter::All => self.gallery_graphs(&measurement).into(),
-            Filter::CheckingSaved => Rc::from([]),
-            Filter::Saved(graphs) => graphs.clone(),
-        };
+        self.load_gallery_inventory(&measurement, cx);
+        let loading = self.loading_gallery_inventory(&measurement);
+        let inventory: Rc<[usize]> = self.gallery_graphs(&measurement).into();
         let groups: Vec<_> = GraphGroup::ALL
             .into_iter()
             .filter(|&group| {
@@ -830,11 +669,10 @@ impl SpinoramaApp {
                 .size(gpui_ui_kit::SelectSize::Sm)
                 .width(124.0)
             });
-        let measure_label = format!("{} · {}", measurement.speaker, measurement.label());
-        let small_cards = crate::render::generic::is_small_graph(plot_width)
+        // Match `frequency_chart_impl`'s inner plot_width annotation gate (card width minus ~100 px axes).
+        let small_cards = crate::render::generic::is_small_graph(plot_width - 100.0)
             || height < crate::render::generic::SMALL_GRAPH_HEIGHT;
         let preview_display = (self.online_requests
-            && !saved_only
             && graphs.iter().any(|&index| {
                 crate::comparison::supports_overlay(GRAPH_CATALOG[index].picture_measurement())
             }))
@@ -904,35 +742,12 @@ impl SpinoramaApp {
                         .gap_2()
                         .children(group_picker)
                         .children(columns_picker)
-                        .children(preview_display)
-                        .when(
-                            !restricted && self.local_state.public_asset_directory().is_some(),
-                            |el| {
-                                let text = if saved_only {
-                                    "All graphs"
-                                } else {
-                                    "Saved images"
-                                };
-                                el.child(Self::plot_control_action(
-                                    "gallery-saved-filter",
-                                    Button::new("gallery-saved-filter", text)
-                                        .size(ButtonSize::Sm)
-                                        .variant(gpui_ui_kit::ButtonVariant::Secondary)
-                                        .selected(saved_only),
-                                    text,
-                                    cx,
-                                    |app, _, cx| app.toggle_saved_gallery(cx),
-                                ))
-                            },
-                        ),
+                        .children(preview_display),
                 )
-                .when(matches!(self.gallery.filter, Filter::CheckingSaved), |el| {
-                    el.child(div().px(chrome_px).child("Checking saved images…"))
-                })
                 .when(loading, |el| {
                     el.child(div().px(chrome_px).child(Spinner::new()))
                 })
-                .when(rows == 0 && !saved_only && !loading, |el| {
+                .when(rows == 0 && !loading, |el| {
                     el.child(
                         div()
                             .id("gallery-no-public-plots")
@@ -941,39 +756,6 @@ impl SpinoramaApp {
                             .aria_label("No graphs available for this measurement.")
                             .text_color(theme.text_secondary)
                             .child("No graphs available for this measurement."),
-                    )
-                })
-                .when(
-                    matches!(&self.gallery.filter, Filter::Saved(graphs) if graphs.is_empty()),
-                    |el| {
-                        el.child(
-                            div()
-                                .id("gallery-no-saved-images")
-                                .debug_selector(|| "gallery-no-saved-images".into())
-                                .px(chrome_px)
-                                .role(Role::Group)
-                                .aria_label("No saved images for this measurement.")
-                                .text_color(theme.text_secondary)
-                                .child("No saved images for this measurement."),
-                        )
-                    },
-                )
-                .when(saved_only && !graphs.is_empty(), |el| {
-                    let count = graphs.len();
-                    let status = if count == 1 {
-                        "1 saved image".into()
-                    } else {
-                        format!("{count} saved images")
-                    };
-                    el.child(
-                        div()
-                            .id("gallery-saved-count")
-                            .px(chrome_px)
-                            .role(Role::Status)
-                            .aria_label(status.clone())
-                            .text_sm()
-                            .text_color(theme.text_secondary)
-                            .child(status),
                     )
                 })
                 .when(rows != 0, |el| {
@@ -1000,8 +782,6 @@ impl SpinoramaApp {
                                                         edge_to_edge,
                                                         &speaker_name,
                                                         &base_meta_line,
-                                                        saved_only
-                                                            .then_some(measure_label.as_str()),
                                                         window,
                                                         cx,
                                                     )
@@ -1057,26 +837,6 @@ fn fitted_columns(choice: GalleryColumns, width: f32, gap: f32) -> usize {
                 && count as f32 * MIN_CARD_WIDTH + (count - 1) as f32 * gap <= width
         })
         .unwrap_or(1)
-}
-
-fn decode_preview(bytes: &[u8]) -> Result<Arc<RenderImage>, String> {
-    let image = image::load_from_memory(bytes).map_err(|error| error.to_string())?;
-    let mut pixels = if image.width().max(image.height()) > MAX_PREVIEW_PIXELS {
-        image
-            .resize(
-                MAX_PREVIEW_PIXELS,
-                MAX_PREVIEW_PIXELS,
-                image::imageops::FilterType::Triangle,
-            )
-            .into_rgba8()
-    } else {
-        image.into_rgba8()
-    };
-    // GPUI's RenderImage stores BGRA pixels.
-    for pixel in pixels.pixels_mut() {
-        pixel.0.swap(0, 2);
-    }
-    Ok(Arc::new(RenderImage::new([image::Frame::new(pixels)])))
 }
 
 fn preview_from_plot(
@@ -1143,47 +903,26 @@ fn graph_card(
     edge_to_edge: bool,
     speaker_name: &str,
     meta_line: &str,
-    saved_label: Option<&str>,
     window: &mut Window,
     cx: &mut App,
 ) -> gpui::Stateful<Div> {
     let theme = cx.theme();
     let graph = &GRAPH_CATALOG[index];
     let entity = app.clone();
-    let saved = match preview {
-        Some(Preview::Ready {
-            saved: Some(image), ..
-        }) => Some(image.clone()),
-        _ => None,
-    };
     let title_line = if speaker_name.is_empty() {
         graph.label.to_owned()
     } else {
         format!("{} {speaker_name}", graph.label)
     };
-    let subtitle_line = if saved.is_some() || saved_label.is_some() {
-        if meta_line.is_empty() {
-            "Saved image".to_owned()
-        } else {
-            format!("{meta_line} · Saved")
-        }
-    } else {
-        meta_line.to_owned()
-    };
-    let openable = saved_label.is_none() || saved.is_some();
-    let label = saved_label.map(|measurement| format!("{} · {measurement}", graph.label));
-    let open = move |window: &mut Window, cx: &mut App| {
+    let subtitle_line = meta_line.to_owned();
+    let open = move |_window: &mut Window, cx: &mut App| {
         let _ = entity.update(cx, |app, cx| {
-            if let Some((image, label)) = saved.as_ref().zip(label.as_ref()) {
-                app.open_picture_viewer(image.clone(), label.clone(), true, window, cx);
-            } else if openable {
-                app.open_full_plot();
-                let changed = app.select_speaker_graph(index);
-                if changed || (app.online_requests && !app.pictures_only()) {
-                    app.load_speaker_data(cx);
-                }
-                cx.notify();
+            app.open_full_plot();
+            let changed = app.select_speaker_graph(index);
+            if changed || (app.online_requests && !app.pictures_only()) {
+                app.load_speaker_data(cx);
             }
+            cx.notify();
         });
     };
     let accessible = open.clone();
@@ -1266,11 +1005,6 @@ fn graph_card(
             );
             picture.child(surface.read(cx).clone())
         }
-        Some(Preview::Ready { thumbnail, .. }) => picture.child(
-            img(thumbnail.clone())
-                .size_full()
-                .object_fit(ObjectFit::Contain),
-        ),
         Some(Preview::Unavailable(reason)) => {
             let retry_app = app.clone();
             picture.child(
@@ -1313,12 +1047,8 @@ fn graph_card(
     div()
         .id(("gallery-graph", index))
         .debug_selector(move || format!("gallery-graph-{index}"))
-        .role(if openable { Role::Button } else { Role::Group })
-        .aria_label(if saved_label.is_some() {
-            format!("Saved image · {title_line}")
-        } else {
-            format!("Open {title_line}")
-        })
+        .role(Role::Button)
+        .aria_label(format!("Open {title_line}"))
         .w(px(width))
         .flex_shrink_0()
         .overflow_hidden()
@@ -1335,19 +1065,17 @@ fn graph_card(
                 .border_color(theme.border)
                 .bg(theme.background)
         })
-        .when(openable, |el| {
-            el.tab_index(0)
-                .cursor_pointer()
-                .on_click(move |_, window, cx| open(window, cx))
-                .on_a11y_action(AccessibleAction::Click, move |_, window, cx| {
-                    accessible(window, cx)
-                })
-                .on_key_down(move |event, window, cx| {
-                    if matches!(event.keystroke.key.as_str(), "enter" | "space" | " ") {
-                        keyboard(window, cx);
-                        cx.stop_propagation();
-                    }
-                })
+        .tab_index(0)
+        .cursor_pointer()
+        .on_click(move |_, window, cx| open(window, cx))
+        .on_a11y_action(AccessibleAction::Click, move |_, window, cx| {
+            accessible(window, cx)
+        })
+        .on_key_down(move |event, window, cx| {
+            if matches!(event.keystroke.key.as_str(), "enter" | "space" | " ") {
+                keyboard(window, cx);
+                cx.stop_propagation();
+            }
         })
         .child(
             div()
@@ -1376,7 +1104,6 @@ mod tests {
     use crate::catalog::Catalog;
     use crate::preferences::LocalState;
     use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext, size};
-    use sha2::{Digest, Sha256};
 
     fn click(cx: &mut VisualTestContext, selector: &'static str) {
         let at = cx
@@ -1385,17 +1112,6 @@ mod tests {
             .center();
         cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::default());
         cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::default());
-        cx.run_until_parked();
-    }
-    /// Opens a toolkit Select and picks an option by keyboard,
-    /// stepping from the current selection (negative = up).
-    fn pick_open(cx: &mut VisualTestContext, steps: i32) {
-        let key = if steps < 0 { "up" } else { "down" };
-        for _ in 0..steps.unsigned_abs() {
-            cx.simulate_keystrokes(key);
-            cx.run_until_parked();
-        }
-        cx.simulate_keystrokes("enter");
         cx.run_until_parked();
     }
 
@@ -1516,161 +1232,7 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn saved_images_use_the_exact_measurement_and_keep_the_gallery_open(
-        cx: &mut TestAppContext,
-    ) {
-        cx.set_global(gpui_ui_kit::theme::ThemeState::new());
-        cx.set_global(gpui_design::DesignSystemState::new());
-        let temporary = tempfile::tempdir().unwrap();
-        let local = LocalState::open(Some(temporary.path()));
-        let catalog = Catalog::parse(
-            br#"{"KEF R3":{"brand":"KEF","default_measurement":"asr","measurements":{
-                "asr":{"origin":"ASR","plot_images":{"reference":["CEA2034","On Axis","SPL Horizontal"],"eq":[]}},
-                "eac":{"origin":"ErinsAudioCorner","plot_images":{"reference":["CEA2034"],"eq":[]}}
-            }}}"#,
-        )
-        .unwrap();
-        let asr = catalog.default_measurement("KEF R3").unwrap();
-        let eac = catalog
-            .measurements("KEF R3")
-            .find(|m| m.version == "eac")
-            .unwrap();
-        let cache = local.public_asset_directory().unwrap();
-        std::fs::create_dir_all(&cache).unwrap();
-        let cache_path = |measurement, graph| {
-            cache.join(format!(
-                "{:x}.asset",
-                Sha256::digest(image_url(measurement, graph))
-            ))
-        };
-        for path in [cache_path(&asr, "On Axis"), cache_path(&eac, "CEA2034")] {
-            image::RgbaImage::from_pixel(2, 2, image::Rgba([10, 20, 30, 255]))
-                .save_with_format(path, image::ImageFormat::Png)
-                .unwrap();
-        }
-        std::fs::write(
-            cache_path(&asr, "SPL Horizontal"),
-            b"RIFF\x00\x00\x00\x00WEBP",
-        )
-        .unwrap();
-        let window = cx.add_window(|_, cx| {
-            let mut app = SpinoramaApp::with_local_state(local, cx);
-            app.catalog = Some(catalog);
-            app.open_catalog_speaker("KEF R3", cx);
-            app.open_gallery(cx);
-            app
-        });
-        cx.simulate_window_resize(window.into(), size(px(390.0), px(844.0)));
-        let mut cx = VisualTestContext::from_window(window.into(), cx);
-        cx.run_until_parked();
-        click(&mut cx, "gallery-saved-filter");
-        assert!(cx.debug_bounds("gallery-graph-0").is_none());
-        if std::env::var("GPUI_A11Y_ACTIVE").as_deref() != Ok("0") {
-            let tree = window
-                .update(&mut cx, |_, window, _| window.debug_a11y_tree_json())
-                .unwrap()
-                .unwrap();
-            assert!(tree.contains("1 saved image"));
-            assert!(!tree.contains("Saved image · SPL Horizontal"));
-        }
-        click(&mut cx, "gallery-graph-2");
-        assert!(cx.debug_bounds("picture-viewer-viewport").is_some());
-        click(&mut cx, "picture-viewer-done");
-        assert!(cx.debug_bounds("gallery-graph-2").is_some());
-        assert!(cx.debug_bounds("gallery-graph-0").is_none());
-        click(&mut cx, "gallery-saved-filter");
-        assert!(cx.debug_bounds("gallery-graph-0").is_some());
-        std::fs::remove_file(cache_path(&asr, "On Axis")).unwrap();
-        click(&mut cx, "gallery-saved-filter");
-        assert!(cx.debug_bounds("gallery-no-saved-images").is_some());
-        assert!(cx.debug_bounds("gallery-graph-2").is_none());
-    }
-
-    #[gpui::test]
-    async fn speaker_picker_marks_saved_images_for_the_exact_variant(cx: &mut TestAppContext) {
-        cx.set_global(gpui_ui_kit::theme::ThemeState::new());
-        cx.set_global(gpui_design::DesignSystemState::new());
-        let temporary = tempfile::tempdir().unwrap();
-        let local = LocalState::open(Some(temporary.path()));
-        let catalog = Catalog::parse(br#"{"KEF R3":{"brand":"KEF","default_measurement":"asr","measurements":{
-            "asr":{"origin":"ASR","plot_images":{"reference":["CEA2034","On Axis"],"eq":["CEA2034","On Axis"]}}
-        }}}"#).unwrap();
-        let reference = catalog.default_measurement("KEF R3").unwrap();
-        let eq = catalog
-            .measurements("KEF R3")
-            .find(|m| m.version == "asr_eq")
-            .unwrap();
-        let cache = local.public_asset_directory().unwrap();
-        std::fs::create_dir_all(&cache).unwrap();
-        let cache_path = |measurement, graph| {
-            cache.join(format!(
-                "{:x}.asset",
-                Sha256::digest(image_url(measurement, graph))
-            ))
-        };
-        let picture = image::RgbaImage::from_pixel(2, 2, image::Rgba([10, 20, 30, 255]));
-        for path in [
-            cache_path(&reference, "On Axis"),
-            cache_path(&eq, "CEA2034"),
-        ] {
-            picture
-                .save_with_format(path, image::ImageFormat::Png)
-                .unwrap();
-        }
-        std::fs::write(
-            cache_path(&reference, "CEA2034"),
-            b"RIFF\x00\x00\x00\x00WEBP",
-        )
-        .unwrap();
-        let window = cx.add_window(|_, cx| {
-            let mut app = SpinoramaApp::with_local_state(local, cx);
-            app.catalog = Some(catalog);
-            app.open_website_link(
-                "https://www.spinorama.org/speakers/KEF%20R3/ASR/asr/CEA2034.html",
-                cx,
-            );
-            app
-        });
-        cx.simulate_window_resize(window.into(), size(px(390.0), px(844.0)));
-        let mut cx = VisualTestContext::from_window(window.into(), cx);
-        cx.run_until_parked();
-        let assert_labels = |cx: &mut VisualTestContext, saved: &str, missing: &str| {
-            if let Some(tree) = window
-                .update(cx, |_, window, _| window.debug_a11y_tree_json())
-                .unwrap()
-            {
-                assert!(tree.contains(&format!("Saved image · {saved}")), "{tree}");
-                assert!(
-                    !tree.contains(&format!("Saved image · {missing}")),
-                    "{tree}"
-                );
-            }
-        };
-        click(&mut cx, "speaker-graph-picker-trigger");
-        assert_labels(&mut cx, "On Axis", "CEA2034");
-        pick_open(&mut cx, 1);
-        assert!(cx.debug_bounds("speaker-picture-zoom").is_some());
-        window
-            .update(&mut cx, |app, _, cx| {
-                assert_eq!(app.page, Page::Speaker);
-                assert_eq!(app.picture_measurement(), "On Axis");
-                app.open_website_link(
-                    "https://www.spinorama.org/speakers/KEF%20R3/ASR/asr_eq/On%20Axis.html",
-                    cx,
-                );
-            })
-            .unwrap();
-        cx.run_until_parked();
-        click(&mut cx, "speaker-graph-picker-trigger");
-        assert_labels(&mut cx, "CEA2034", "On Axis");
-        pick_open(&mut cx, -1);
-        assert!(cx.debug_bounds("speaker-picture-zoom").is_some());
-    }
-
-    #[gpui::test]
-    async fn saved_gallery_columns_fit_the_window_and_open_the_exact_graph(
-        cx: &mut TestAppContext,
-    ) {
+    async fn gallery_columns_fit_the_window_and_open_the_exact_graph(cx: &mut TestAppContext) {
         cx.set_global(gpui_ui_kit::theme::ThemeState::new());
         cx.set_global(gpui_design::DesignSystemState::new());
         let temporary = tempfile::tempdir().unwrap();
@@ -1681,17 +1243,6 @@ mod tests {
         )
         .unwrap();
         let measurement = catalog.default_measurement("KEF R3").unwrap();
-        let cache = local.public_asset_directory().unwrap();
-        std::fs::create_dir_all(&cache).unwrap();
-        for graph in &GRAPH_CATALOG[..4] {
-            let url = image_url(&measurement, graph.picture_measurement());
-            image::RgbaImage::from_pixel(2, 2, image::Rgba([10, 20, 30, 255]))
-                .save_with_format(
-                    cache.join(format!("{:x}.asset", Sha256::digest(url))),
-                    image::ImageFormat::Png,
-                )
-                .unwrap();
-        }
         let window = cx.add_window(|_, cx| {
             let mut app = SpinoramaApp::with_local_state(local, cx);
             app.catalog = Some(catalog);
@@ -1718,11 +1269,7 @@ mod tests {
         assert!(fourth.x > first.x);
         window
             .update(&mut cx, |app, _, _| {
-                assert!(matches!(
-                    app.gallery.previews.get(&2),
-                    Some(Preview::Ready { .. })
-                ));
-                assert_eq!(app.gallery.in_flight, [0, 0]);
+                assert_eq!(app.gallery.in_flight, 0);
             })
             .unwrap();
 
@@ -1805,61 +1352,6 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn saved_images_button_is_hidden_for_restricted_measurements(cx: &mut TestAppContext) {
-        cx.set_global(gpui_ui_kit::theme::ThemeState::new());
-        cx.set_global(gpui_design::DesignSystemState::new());
-        let temporary = tempfile::tempdir().unwrap();
-        let local = LocalState::open(Some(temporary.path()));
-        let catalog = Catalog::parse(
-            br#"{
-                "Restricted Speaker": {
-                    "brand": "Restricted",
-                    "default_measurement": "eac",
-                    "measurements": {
-                        "eac": {
-                            "origin": "ErinsAudioCorner",
-                            "public_api": false,
-                            "plot_images": {"reference": ["CEA2034"], "eq": []}
-                        }
-                    }
-                },
-                "Open Speaker": {
-                    "brand": "Open",
-                    "default_measurement": "asr",
-                    "measurements": {
-                        "asr": {
-                            "origin": "ASR",
-                            "public_api": true,
-                            "plot_images": {"reference": ["CEA2034"], "eq": []}
-                        }
-                    }
-                }
-            }"#,
-        )
-        .unwrap();
-        let window = cx.add_window(|_, cx| {
-            let mut app = SpinoramaApp::with_local_state(local, cx);
-            app.catalog = Some(catalog);
-            app.open_catalog_speaker("Open Speaker", cx);
-            app.open_gallery(cx);
-            app
-        });
-        cx.simulate_window_resize(window.into(), size(px(1000.0), px(700.0)));
-        let mut cx = VisualTestContext::from_window(window.into(), cx);
-        cx.run_until_parked();
-        assert!(cx.debug_bounds("gallery-saved-filter").is_some());
-
-        window
-            .update(&mut cx, |app, _, cx| {
-                app.open_catalog_speaker("Restricted Speaker", cx);
-                app.open_gallery(cx);
-            })
-            .unwrap();
-        cx.run_until_parked();
-        assert!(cx.debug_bounds("gallery-saved-filter").is_none());
-    }
-
-    #[gpui::test]
     async fn multi_column_and_narrow_cards_shift_to_small_graph_layout(cx: &mut TestAppContext) {
         cx.set_global(gpui_ui_kit::theme::ThemeState::new());
         cx.set_global(gpui_design::DesignSystemState::new());
@@ -1886,7 +1378,7 @@ mod tests {
                 previews.insert(index, Preview::Plot(Arc::new(PlotData::default())));
             }
             // Prevent live network spawns under GPUI's deterministic test scheduler.
-            app.gallery.in_flight = [MAX_IN_FLIGHT, MAX_IN_FLIGHT];
+            app.gallery.in_flight = MAX_IN_FLIGHT;
             app.online_requests = true;
             app
         });

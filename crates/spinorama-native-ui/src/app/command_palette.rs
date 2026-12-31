@@ -194,7 +194,7 @@ impl SpinoramaApp {
                     self.record_history();
                     self.page = Page::Settings;
                 }
-                "page:saved" => self.open_saved_category(SavedCategory::Products),
+                "page:saved" => self.open_saved_category(SavedCategory::Views),
                 "page:room-fit" => self.open_room_fit(cx),
                 "page:explore" => {
                     self.record_history();

@@ -215,7 +215,6 @@ pub struct SpinoramaApp {
     pub(super) data_export_status: Option<String>,
     pub(super) data_export_open: bool,
     pub(super) saved_category: super::navigation::SavedCategory,
-    pub(super) collection_ui: super::collection::CollectionUi,
     pub(super) local_measurement: super::local_measurement::LocalMeasurementUi,
     /// Shell language (miniapp i18n), persisted in preferences.
     pub(super) language: gpui_ui_kit::i18n::Language,
@@ -315,8 +314,6 @@ pub struct SpinoramaApp {
     pub(super) subplot_expanded: bool,
     pub graph_dropdown_open: bool,
     pub(super) graph_search: Option<String>,
-    pub(super) speaker_saved_images: Option<(MeasurementRef, Vec<usize>)>,
-    speaker_saved_images_check: Option<Task<()>>,
     pub hidden_generic_traces: HashSet<String>,
     show_delay_below: bool,
     /// Defaults shared across chart families.
@@ -539,7 +536,6 @@ impl SpinoramaApp {
             data_export_status: None,
             data_export_open: false,
             saved_category: Default::default(),
-            collection_ui: Default::default(),
             local_measurement: Default::default(),
             language: local_state
                 .values()
@@ -647,8 +643,6 @@ impl SpinoramaApp {
             subplot_expanded: false,
             graph_dropdown_open: false,
             graph_search: None,
-            speaker_saved_images: None,
-            speaker_saved_images_check: None,
             hidden_generic_traces: HashSet::new(),
             show_delay_below: false,
             graph_options,
@@ -918,8 +912,6 @@ impl SpinoramaApp {
         self.speaker_revision = self.speaker_revision.wrapping_add(1);
         self.speaker_plot_tasks.clear();
         self.generic_load_task = None;
-        self.speaker_saved_images_check = None;
-        self.speaker_saved_images = None;
         self.view_display = PlotOverrides::default();
         self.contour_inspection = ContourInspection::default();
         self.surface_fit = OrbitFit::default();
@@ -1039,16 +1031,9 @@ impl SpinoramaApp {
                 };
                 match data {
                     Loaded::Plot(plot) => {
-                        app.cache_speaker_plot_raster(&plot, *def, def.picture_measurement(), cx);
                         app.generic_plot = Some(*plot);
                     }
                     Loaded::Contour(data) => {
-                        app.cache_speaker_contour_raster(
-                            &data,
-                            def.picture_measurement(),
-                            def.renderer == GraphRenderer::Sphere,
-                            cx,
-                        );
                         app.generic_contour = Some(data);
                         app.contour_data_revision = app.contour_data_revision.wrapping_add(1);
                     }
@@ -1209,13 +1194,6 @@ impl SpinoramaApp {
                 match plot {
                     LoadedSpeakerPlot::Cea2034(curves, plot) => {
                         self.cea2034_curves = curves;
-                        self.cache_speaker_plot_raster(
-                            &plot,
-                            *crate::types::graph_for_measurement("CEA2034")
-                                .unwrap_or(&GRAPH_CATALOG[0]),
-                            "CEA2034",
-                            cx,
-                        );
                         self.cea_plot = Some(*plot);
                         self.cea_annotation_cache.borrow_mut().take();
                     }
@@ -1231,12 +1209,6 @@ impl SpinoramaApp {
                         self.sphere_data_revision = None;
                     }
                     LoadedSpeakerPlot::Contour(data) => {
-                        self.cache_speaker_contour_raster(
-                            &data,
-                            self.picture_measurement(),
-                            false,
-                            cx,
-                        );
                         self.contour_data = Some(data);
                         self.contour_data_revision = self.contour_data_revision.wrapping_add(1);
                     }
@@ -2621,25 +2593,12 @@ impl SpinoramaApp {
                 (0..GRAPH_CATALOG.len()).collect(),
             )
         };
-        let saved_images = self
-            .speaker_saved_images
-            .as_ref()
-            .filter(|(measurement, _)| {
-                native
-                    && self.graph_dropdown_open
-                    && self.selected_published_plot().as_ref() == Some(measurement)
-            });
         let current_position = current.and_then(|index| order.iter().position(|&i| i == index));
         let options = order
             .into_iter()
             .map(|index| {
                 let name = GRAPH_CATALOG[index].label;
-                let label = if saved_images.is_some_and(|(_, saved)| saved.contains(&index)) {
-                    SharedString::from(format!("Saved image · {name}"))
-                } else {
-                    SharedString::from(name)
-                };
-                SelectOption::new(index.to_string(), label)
+                SelectOption::new(index.to_string(), SharedString::from(name))
             })
             .collect();
         let app = cx.entity().downgrade();
@@ -2660,9 +2619,6 @@ impl SpinoramaApp {
                     app.graph_dropdown_open = open;
                     if open {
                         app.close_display_panel();
-                    }
-                    if native && open {
-                        app.check_saved_speaker_images(cx);
                     }
                     cx.notify();
                 });
@@ -2699,29 +2655,6 @@ impl SpinoramaApp {
             .when(show_search_button, |el| {
                 el.child(self.graph_search_button(cx))
             })
-    }
-
-    pub(super) fn check_saved_speaker_images(&mut self, cx: &mut Context<Self>) {
-        self.speaker_saved_images = None;
-        self.speaker_saved_images_check = None;
-        let Some(measurement) = self.selected_published_plot() else {
-            return;
-        };
-        if self.local_state.public_asset_directory().is_none() {
-            return;
-        }
-        let scan = self.scan_saved_speaker_images(&measurement, self.speaker_graph_choices(), cx);
-        self.speaker_saved_images_check = Some(cx.spawn(async move |app, cx| {
-            let saved = scan.await;
-            let _ = app.update(cx, |app, cx| {
-                if (app.graph_dropdown_open || app.graph_search.is_some())
-                    && app.selected_published_plot().as_ref() == Some(&measurement)
-                {
-                    app.speaker_saved_images = Some((measurement, saved));
-                    cx.notify();
-                }
-            });
-        }));
     }
 
     pub(super) fn render_welcome(&self, cx: &mut Context<Self>) -> Div {
@@ -2862,93 +2795,6 @@ impl SpinoramaApp {
 }
 
 impl SpinoramaApp {
-    /// Generates and stores a pixel-only PNG raster in the local offline cache for
-    /// unrestricted measurements. Never writes JSON data or any restricted measurement.
-    pub(super) fn cache_speaker_plot_raster(
-        &self,
-        plot: &PlotData,
-        def: GraphDef,
-        graph_name: &'static str,
-        cx: &Context<Self>,
-    ) {
-        #[cfg(target_family = "wasm")]
-        {
-            let _ = (plot, def, graph_name, cx);
-        }
-        #[cfg(not(target_family = "wasm"))]
-        {
-            if !self.online_requests || self.chart_only || self.displays_restricted_measurement() {
-                return;
-            }
-            let Some(measurement) = self.selected_published_plot() else {
-                return;
-            };
-            if self.browse_catalog().is_some_and(|catalog| {
-                catalog.measurement_is_restricted(&measurement.speaker, &measurement.version)
-            }) {
-                return;
-            }
-            let assets = self.public_assets();
-            let key_url = crate::comparison::image_url(&measurement, graph_name);
-            let plot = plot.clone();
-            let options = self.speaker_display();
-            let dark = cx.theme().variant.is_dark();
-            cx.background_executor()
-                .spawn(async move {
-                    if let Some(bytes) = crate::render::raster_cache::render_plot_raster(
-                        &plot, &def, &options, dark, 900, 560,
-                    ) {
-                        let _ = assets.save_generated_picture(&key_url, &bytes, false);
-                    }
-                })
-                .detach();
-        }
-    }
-
-    pub(super) fn cache_speaker_contour_raster(
-        &self,
-        grid: &ContourPlotData,
-        graph_name: &'static str,
-        globe: bool,
-        cx: &Context<Self>,
-    ) {
-        #[cfg(target_family = "wasm")]
-        {
-            let _ = (grid, graph_name, globe, cx);
-        }
-        #[cfg(not(target_family = "wasm"))]
-        {
-            if !self.online_requests || self.chart_only || self.displays_restricted_measurement() {
-                return;
-            }
-            let Some(measurement) = self.selected_published_plot() else {
-                return;
-            };
-            if self.browse_catalog().is_some_and(|catalog| {
-                catalog.measurement_is_restricted(&measurement.speaker, &measurement.version)
-            }) {
-                return;
-            }
-            let assets = self.public_assets();
-            let key_url = crate::comparison::image_url(&measurement, graph_name);
-            let grid = grid.clone();
-            let display = self.speaker_display();
-            let colors = super::contour_views::ContourColors {
-                palette: display.contour_palette,
-                bands: display.contour_bands,
-            };
-            cx.background_executor()
-                .spawn(async move {
-                    if let Some(bgra) = super::contour_views::preview_raster(&grid, colors, globe)
-                        && let Some(bytes) = crate::render::raster_cache::encode_bgra_png(&bgra)
-                    {
-                        let _ = assets.save_generated_picture(&key_url, &bytes, false);
-                    }
-                })
-                .detach();
-        }
-    }
-
     /// Whether a licence-restricted (`public_api = false`)
     /// measurement is on screen right now.
     pub(super) fn displays_restricted_measurement(&self) -> bool {

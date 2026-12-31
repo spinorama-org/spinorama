@@ -484,14 +484,7 @@ impl SpinoramaApp {
                         el.child(div().text_color(theme.text_secondary).child(subtitle))
                     }),
             )
-            .child(div().flex().flex_wrap().gap_2().children(jump).child(
-                self.render_collection_buttons(
-                    "speaker",
-                    name.to_owned(),
-                    row.value(Metric::Price),
-                    cx,
-                ),
-            ));
+            .child(div().flex().flex_wrap().gap_2().children(jump));
         let description = div()
             .when(wide_details, |el| el.flex_1())
             .min_w_0()

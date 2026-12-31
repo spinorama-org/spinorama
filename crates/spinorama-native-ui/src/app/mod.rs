@@ -111,7 +111,6 @@ pub(crate) use analysis::StatisticsView;
 #[cfg(not(target_family = "wasm"))]
 mod autoeq_generate;
 mod catalogs;
-mod collection;
 mod command_palette;
 mod compare;
 mod compare_values;

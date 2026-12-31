@@ -4,7 +4,6 @@ use super::frequency_interaction::FrequencyInspection;
 use super::headphone_plot::HEADPHONE_PLOT_HEADER_HEIGHT;
 use super::navigation::{Page, dismiss_text_input, product_result_row};
 use super::plot_preferences::toggle_pin;
-use super::published_picture::plot_picture;
 use super::speaker_info::{
     fact_section, format_value, license_button, license_url, published_reviews, source_name,
 };
@@ -17,12 +16,11 @@ use crate::headphones::{
     HeadphoneMeasurement, HeadphoneSpecifications, Sort,
 };
 use crate::preferences::{PlotOverrides, Units};
-use crate::public_assets::PlotImage;
 use crate::speaker_search::QUALITIES;
 use crate::types::{LoadState, PlotData};
 use gpui::prelude::*;
 use gpui::{
-    App, Context, Div, ElementId, FontWeight, Role, ScrollStrategy, Stateful, Task,
+    App, Context, Div, ElementId, FontWeight, Role, ScrollStrategy, Stateful,
     UniformListScrollHandle, WeakEntity, Window, div, px, uniform_list,
 };
 use gpui_design::DesignExt;
@@ -311,8 +309,6 @@ pub(super) struct Headphones {
     pub(super) custom_target: super::headphone_target::TargetPreview,
     details_open: bool,
     generation: u64,
-    saved_images: Vec<HeadphoneGraphKind>,
-    saved_images_check: Option<Task<()>>,
     pub(super) back: Page,
     pub(super) filters_back: Page,
 }
@@ -326,7 +322,6 @@ impl Headphones {
 pub(super) enum Plot {
     Loading,
     Interactive(Box<PlotData>),
-    Picture(PlotImage),
     Unavailable,
 }
 
@@ -348,8 +343,6 @@ impl Headphones {
             custom_target: Default::default(),
             details_open: false,
             generation: 0,
-            saved_images: Vec::new(),
-            saved_images_check: None,
             back: Page::HeadphoneBrowse,
             filters_back: Page::HeadphoneBrowse,
         }
@@ -660,8 +653,6 @@ impl SpinoramaApp {
         self.options_menu_open = None;
         self.graph_dropdown_open = false;
         self.headphones.generation = self.headphones.generation.wrapping_add(1);
-        self.headphones.saved_images.clear();
-        self.headphones.saved_images_check = None;
         self.headphones.inspection.clear_plot_fields();
         let Some(graph) = self.headphone_graph() else {
             self.headphones.plot = Plot::Unavailable;
@@ -671,46 +662,19 @@ impl SpinoramaApp {
         self.headphones.plot = Plot::Loading;
         cx.notify();
         let generation = self.headphones.generation;
-        let restricted = self.headphones.displayed_is_restricted();
         let public_figure = self
             .headphones
             .catalog
             .as_ref()
             .is_some_and(|catalog| catalog.allows_public_figure(&graph));
-        let display = self.headphone_display();
-        let dark = cx.theme().variant.is_dark();
         let assets = self.public_assets();
         let task = self.data_task(
             async move {
                 if assets.online {
                     let plot = crate::api::fetch_headphone_plot(&graph, public_figure).await?;
-                    if !restricted {
-                        let measurement = graph.view.graph_name(graph.deviation);
-                        let def = crate::types::GraphDef {
-                            measurement,
-                            label: measurement,
-                            renderer: crate::types::GraphRenderer::FrequencyChart,
-                            y_title: if graph.deviation {
-                                "Deviation (dB)"
-                            } else {
-                                "SPL (dB)"
-                            },
-                            y_step: 0.0,
-                        };
-                        if let Some(bytes) = crate::render::raster_cache::render_plot_raster(
-                            &plot, &def, &display, dark, 900, 560,
-                        ) {
-                            let _ =
-                                assets.save_generated_picture(&graph.url("webp"), &bytes, false);
-                        }
-                    }
                     return Ok(Plot::Interactive(Box::new(plot)));
                 }
-                // Offline-only: read locally generated raster cache for unrestricted headphones.
-                assets
-                    .read_cached_picture(&graph.url("webp"), restricted)
-                    .map(Plot::Picture)
-                    .ok_or_else(|| "Connect to load headphone measurements.".into())
+                Err("Connect to load headphone measurements.".into())
             },
             cx,
         );
@@ -724,38 +688,6 @@ impl SpinoramaApp {
             });
         })
         .detach();
-    }
-
-    fn check_saved_headphone_images(
-        &mut self,
-        candidates: Vec<HeadphoneGraphKind>,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(mut graph) = self.headphone_graph() else {
-            return;
-        };
-        if self.local_state.public_asset_directory().is_none() {
-            return;
-        }
-        self.headphones.saved_images.clear();
-        let assets = self.public_assets();
-        let scan = cx.background_executor().spawn(async move {
-            candidates
-                .into_iter()
-                .filter(|kind| {
-                    graph.view = kind.view;
-                    graph.deviation = kind.deviation;
-                    assets.has_saved_picture(&graph.url("webp"))
-                })
-                .collect()
-        });
-        self.headphones.saved_images_check = Some(cx.spawn(async move |app, cx| {
-            let saved = scan.await;
-            let _ = app.update(cx, |app, cx| {
-                app.headphones.saved_images = saved;
-                cx.notify();
-            });
-        }));
     }
 
     pub(super) fn headphone_graph_search_choices(
@@ -799,10 +731,6 @@ impl SpinoramaApp {
                 .unwrap_or(usize::MAX)
         });
         choices
-    }
-
-    pub(super) fn headphone_graph_is_saved(&self, kind: HeadphoneGraphKind) -> bool {
-        self.headphones.saved_images.contains(&kind)
     }
 
     pub(super) fn select_headphone_graph(
@@ -1837,9 +1765,6 @@ impl SpinoramaApp {
             .enumerate()
             .map(|(index, &kind)| {
                 let mut label = kind.label();
-                if self.headphones.saved_images.contains(&kind) {
-                    label.push_str(" · Saved image");
-                }
                 if kind == current && !current_available {
                     label.push_str(", unavailable");
                 }
@@ -1848,11 +1773,6 @@ impl SpinoramaApp {
             })
             .collect();
         let selected = kinds.iter().position(|&kind| kind == current).unwrap_or(0);
-        let candidates: Vec<_> = kinds
-            .iter()
-            .copied()
-            .filter(|&kind| kind != current || current_available)
-            .collect();
         let toggle = cx.entity().downgrade();
         let change = toggle.clone();
         let highlight = toggle.clone();
@@ -1878,7 +1798,6 @@ impl SpinoramaApp {
                                     app.menu_highlight = Some(selected);
                                     app.display_open = false;
                                     app.options_menu_open = None;
-                                    app.check_saved_headphone_images(candidates.clone(), cx);
                                 }
                                 cx.notify();
                             });
@@ -2157,16 +2076,7 @@ impl SpinoramaApp {
                 )
             });
         if section == Section::Summary || section == Section::Details {
-            return body
-                .child(measurement_info)
-                .when(section == Section::Summary, |el| {
-                    el.child(self.render_collection_buttons(
-                        "headphone",
-                        selection.name.clone(),
-                        headphone.price(),
-                        cx,
-                    ))
-                });
+            return body.child(measurement_info);
         }
         let plot = match &self.headphones.plot {
             Plot::Loading => div()
@@ -2179,40 +2089,6 @@ impl SpinoramaApp {
                 // HeadphoneDetail provides plot display options via the header's Display
                 // popover button; avoid duplicating an inline options wall above the chart.
                 self.render_interactive_headphone_plot(plot, &graph, compact, cx)
-            }
-            Plot::Picture(image) => {
-                let caption = if image.saved {
-                    "Saved measurement image"
-                } else {
-                    "Published measurement image"
-                };
-                div()
-                    .map(|el| {
-                        let title = format!(
-                            "{} · {} · {} · {} · {}",
-                            graph.name,
-                            current.label(),
-                            source_name(&graph.origin),
-                            graph.version,
-                            measurement_label
-                        );
-                        el.child(Self::picture_zoom_button(
-                            "headphone-picture-zoom",
-                            &title,
-                            image,
-                            cx,
-                        ))
-                    })
-                    .child(plot_picture(image.value.clone(), self.content_width))
-                    .child(
-                        div()
-                            .id("headphone-picture-source")
-                            .role(Role::Group)
-                            .aria_label(caption)
-                            .text_sm()
-                            .text_color(theme.text_secondary)
-                            .child(caption),
-                    )
             }
             Plot::Unavailable => {
                 let message = match is_public {
@@ -2850,98 +2726,6 @@ mod tests {
                 assert_eq!(app.page, Page::HeadphoneDetail)
             })
             .unwrap();
-    }
-
-    #[gpui::test]
-    async fn headphone_picker_labels_the_images_saved_for_each_measurement(
-        cx: &mut TestAppContext,
-    ) {
-        use crate::preferences::LocalState;
-        use sha2::{Digest, Sha256};
-
-        cx.set_global(gpui_ui_kit::theme::ThemeState::new());
-        cx.set_global(gpui_design::DesignSystemState::new());
-        let temporary = tempfile::tempdir().unwrap();
-        let local = LocalState::open(Some(temporary.path()));
-        let cache = local.public_asset_directory().unwrap();
-        std::fs::create_dir_all(&cache).unwrap();
-        let asset = |origin: &str, version: &str, deviation| {
-            let url = HeadphoneGraph {
-                name: "Acme Buds".into(),
-                origin: origin.into(),
-                version: version.into(),
-                view: GraphView::Reference,
-                deviation,
-            }
-            .url("webp");
-            cache.join(format!("{:x}.asset", Sha256::digest(url)))
-        };
-        let picture = image::RgbaImage::from_pixel(2, 2, image::Rgba([42, 90, 180, 255]));
-        for path in [
-            asset("Review B", "new", true),
-            asset("Review A", "old", false),
-        ] {
-            picture
-                .save_with_format(path, image::ImageFormat::Png)
-                .unwrap();
-        }
-        std::fs::write(asset("Review B", "new", false), b"RIFF\x00\x00\x00\x00WEBP").unwrap();
-        let window = cx.add_window(|_, cx| {
-            let mut catalog: serde_json::Value = serde_json::from_str(CATALOG).unwrap();
-            for version in ["new", "old"] {
-                catalog["Acme Buds"]["measurements"][version]["public_graphs"] = serde_json::json!({
-                    "reference": ["Frequency Response Compensated", "Target Deviation"]
-                });
-            }
-            let mut app = SpinoramaApp::with_local_state(local, cx);
-            app.headphones.catalog = Some(serde_json::from_value(catalog).unwrap());
-            app.headphones.load = LoadState::Loaded;
-            app.open_headphone("Acme Buds".into(), cx);
-            app
-        });
-        cx.simulate_window_resize(window.into(), size(px(390.0), px(844.0)));
-        let mut cx = VisualTestContext::from_window(window.into(), cx);
-        cx.run_until_parked();
-        let click = |cx: &mut VisualTestContext, selector: &'static str| {
-            let at = cx.debug_bounds(selector).expect(selector).center();
-            cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::default());
-            cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::default());
-            cx.run_until_parked();
-        };
-        let assert_labels = |cx: &mut VisualTestContext, saved: &str, missing: &str| {
-            if let Some(tree) = window
-                .update(cx, |_, window, _| window.debug_a11y_tree_json())
-                .unwrap()
-            {
-                assert!(tree.contains(&format!("{saved} · Saved image")), "{tree}");
-                assert!(
-                    !tree.contains(&format!("{missing} · Saved image")),
-                    "{tree}"
-                );
-            }
-        };
-        let frequency = "Reference · Frequency response";
-        let deviation = "Reference · Target deviation";
-        let picker = "headphone-graph-picker-trigger";
-        window
-            .update(&mut cx, |app, _, _| {
-                assert!(matches!(app.headphones.plot, Plot::Unavailable));
-            })
-            .unwrap();
-        click(&mut cx, picker);
-        assert_labels(&mut cx, deviation, frequency);
-        cx.simulate_keystrokes("down enter");
-        cx.run_until_parked();
-        window
-            .update(&mut cx, |app, _, _| {
-                assert!(matches!(&app.headphones.plot, Plot::Picture(image) if image.saved));
-            })
-            .unwrap();
-        click(&mut cx, "product-measurement-trigger");
-        cx.simulate_keystrokes("down enter");
-        cx.run_until_parked();
-        click(&mut cx, picker);
-        assert_labels(&mut cx, frequency, deviation);
     }
 
     #[gpui::test]

@@ -4,8 +4,6 @@ use super::SpinoramaApp;
 use crate::{
     api::{SpeakerPlots, contour_plot_data, parse_plot},
     catalog::MeasurementRef,
-    comparison::image_url,
-    public_assets::PlotImage,
     render::generic::{render_generic_bars, render_generic_polar, render_generic_subplots},
     types::{GraphRenderer, PlotData, apply_display_options, graph_for_measurement},
 };
@@ -31,7 +29,6 @@ enum Figure {
         raster: Arc<RenderImage>,
     },
     Surface(Arc<super::Surface3DData>),
-    Image(PlotImage),
     Unavailable,
 }
 
@@ -75,16 +72,11 @@ impl RenderOnce for SpeakerFigure {
         });
         let assets = app.public_assets();
         let def = graph_for_measurement(&self.graph);
-        let cache_url = image_url(
-            &self.measurement,
-            def.map_or(self.graph.as_str(), |d| d.picture_measurement()),
-        );
         let options = crate::types::GraphDisplayOptions {
             // Each thumbnail represents its named graph, including the separate Group Delay graph.
             group_delay: false,
             ..app.graph_defaults(&self.graph)
         };
-        let dark = cx.theme().variant.is_dark();
         let key = format!(
             "figure:{}:{}:{}:{}:{}",
             self.measurement.speaker,
@@ -123,13 +115,6 @@ impl RenderOnce for SpeakerFigure {
                                     let rgba =
                                         super::contour_views::preview_raster(&grid, colors, false)
                                             .ok_or("No measured contour")?;
-                                    if !restricted
-                                        && let Some(bytes) =
-                                            crate::render::raster_cache::encode_bgra_png(&rgba)
-                                    {
-                                        let _ = assets
-                                            .save_generated_picture(&cache_url, &bytes, false);
-                                    }
                                     return Ok(Figure::Contour {
                                         grid: Arc::new(grid),
                                         raster: Arc::new(RenderImage::new(vec![
@@ -148,13 +133,6 @@ impl RenderOnce for SpeakerFigure {
                                     let rgba =
                                         super::contour_views::preview_raster(&grid, colors, true)
                                             .ok_or("No measured contour")?;
-                                    if !restricted
-                                        && let Some(bytes) =
-                                            crate::render::raster_cache::encode_bgra_png(&rgba)
-                                    {
-                                        let _ = assets
-                                            .save_generated_picture(&cache_url, &bytes, false);
-                                    }
                                     return Ok(Figure::Globe {
                                         axes,
                                         raster: Arc::new(RenderImage::new(vec![
@@ -165,15 +143,6 @@ impl RenderOnce for SpeakerFigure {
                                 _ => {
                                     let plot = parse_plot(&value)?;
                                     if !plot.traces.is_empty() {
-                                        if !restricted
-                                            && let Some(bytes) =
-                                                crate::render::raster_cache::render_plot_raster(
-                                                    &plot, def, &options, dark, 900, 560,
-                                                )
-                                        {
-                                            let _ = assets
-                                                .save_generated_picture(&cache_url, &bytes, false);
-                                        }
                                         return Ok(Figure::Plot(def, Box::new(plot)));
                                     }
                                 }
@@ -181,11 +150,7 @@ impl RenderOnce for SpeakerFigure {
                         }
                         return Err("Graph data unavailable from API.".into());
                     }
-                    // Offline-only: read locally generated cached raster for unrestricted measurements.
-                    assets
-                        .read_cached_picture(&cache_url, restricted)
-                        .map(Figure::Image)
-                        .ok_or_else(|| "Offline image unavailable.".into())
+                    Err("Connect to load speaker measurements.".into())
                 },
                 cx,
             );
@@ -216,10 +181,6 @@ impl RenderOnce for SpeakerFigure {
             );
         div().child(match state.read(cx) {
             Figure::Loading { .. } => body.child(gpui_ui_kit::Spinner::new()),
-            Figure::Image(image) => body.child(
-                super::published_picture::plot_picture(image.value.clone(), width)
-                    .max_h(px(height)),
-            ),
             Figure::Contour { grid, raster } => {
                 let theme = cx.theme();
                 body.child(div().w(px(width)).h(px(height)).child(

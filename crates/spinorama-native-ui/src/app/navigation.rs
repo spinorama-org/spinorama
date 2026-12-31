@@ -234,7 +234,6 @@ const ROOTS: [NavigationItem; 4] = [BROWSE, HEADPHONES, COMPARE, EXPLORE];
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(super) enum SavedCategory {
     #[default]
-    Products,
     Views,
     Measurements,
     Eq,
@@ -1804,7 +1803,6 @@ impl SpinoramaApp {
 
     pub(super) fn render_saved(&mut self, cx: &mut Context<Self>) -> Div {
         let categories = [
-            (SavedCategory::Products, "saved-products", "Products"),
             (SavedCategory::Views, "saved-views-category", "Views"),
             (
                 SavedCategory::Measurements,
@@ -1850,7 +1848,6 @@ impl SpinoramaApp {
             .flex_col()
             .gap_4();
         let body = match self.saved_category {
-            SavedCategory::Products => body.child(self.render_collection_section(cx)),
             SavedCategory::Views => body
                 .child(self.render_saved_views(super::saved_views::SavedKind::Comparison, cx))
                 .child(self.render_saved_views(super::saved_views::SavedKind::Statistics, cx)),

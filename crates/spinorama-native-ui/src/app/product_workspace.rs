@@ -173,9 +173,6 @@ impl SpinoramaApp {
                 app.graph_dropdown_open = false;
                 app.close_display_panel();
                 app.graph_search = Some(String::new());
-                if app.page == Page::Speaker {
-                    app.check_saved_speaker_images(cx);
-                }
                 cx.notify();
             },
         )
@@ -204,13 +201,7 @@ impl SpinoramaApp {
             let choices: Vec<_> = self
                 .headphone_graph_search_choices()
                 .into_iter()
-                .map(|kind| {
-                    (
-                        kind.label(),
-                        Target::Headphone(kind),
-                        self.headphone_graph_is_saved(kind),
-                    )
-                })
+                .map(|kind| (kind.label(), Target::Headphone(kind)))
                 .collect();
             let label = self
                 .headphone_graph()
@@ -218,10 +209,6 @@ impl SpinoramaApp {
             (label, choices)
         } else {
             let measurement = self.selected_published_plot();
-            let saved = self
-                .speaker_saved_images
-                .as_ref()
-                .filter(|(source, _)| Some(source) == measurement.as_ref());
             let choices = self
                 .speaker_graph_choices()
                 .into_iter()
@@ -229,7 +216,6 @@ impl SpinoramaApp {
                     (
                         crate::types::GRAPH_CATALOG[index].label.into(),
                         Target::Speaker(index),
-                        saved.is_some_and(|(_, stored)| stored.contains(&index)),
                     )
                 })
                 .collect::<Vec<_>>();
@@ -240,7 +226,7 @@ impl SpinoramaApp {
         let query_lower = query.to_lowercase();
         let results: Vec<_> = choices
             .into_iter()
-            .filter(|(label, _, _)| {
+            .filter(|(label, _)| {
                 let label = label.to_lowercase();
                 query_lower
                     .split_whitespace()
@@ -305,31 +291,22 @@ impl SpinoramaApp {
                                 .description("Try another graph name."),
                         )
                     })
-                    .children(results.into_iter().enumerate().map(
-                        |(index, (label, target, saved))| {
-                            let label = if saved {
-                                format!("{label} · Saved image")
-                            } else {
-                                label
-                            };
-                            Self::plot_control_action(
-                                format!("graph-search-result-{index}"),
-                                Button::new(("graph-search-result", index), label.clone())
-                                    .full_width(true),
-                                label,
-                                cx,
-                                move |app, window, cx| {
-                                    app.close_graph_search(window, cx);
-                                    match target {
-                                        Target::Speaker(index) => app.show_speaker_graph(index, cx),
-                                        Target::Headphone(kind) => {
-                                            app.select_headphone_graph(kind, cx)
-                                        }
-                                    }
-                                },
-                            )
-                        },
-                    )),
+                    .children(results.into_iter().enumerate().map(|(index, (label, target))| {
+                        Self::plot_control_action(
+                            format!("graph-search-result-{index}"),
+                            Button::new(("graph-search-result", index), label.clone())
+                                .full_width(true),
+                            label,
+                            cx,
+                            move |app, window, cx| {
+                                app.close_graph_search(window, cx);
+                                match target {
+                                    Target::Speaker(index) => app.show_speaker_graph(index, cx),
+                                    Target::Headphone(kind) => app.select_headphone_graph(kind, cx),
+                                }
+                            },
+                        )
+                    })),
             )
     }
 

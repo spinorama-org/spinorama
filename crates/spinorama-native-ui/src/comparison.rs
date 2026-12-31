@@ -556,13 +556,6 @@ impl Request {
                 let (left, right) = tokio::join!(left, right);
                 #[cfg(target_family = "wasm")]
                 let (left, right) = (left.await, right.await);
-                cache_comparison_plots(
-                    assets,
-                    [a, b],
-                    self.graph,
-                    [left.as_ref().ok(), right.as_ref().ok()],
-                    pictures,
-                );
                 return match (left, right) {
                     (Ok(left), Ok(right)) if compatible(&left, &right, self.graph) => {
                         Ok(Comparison::Curves(Box::new([left, right])))
@@ -588,31 +581,6 @@ impl Request {
                         let (left, right) = tokio::join!(left, right);
                         #[cfg(target_family = "wasm")]
                         let (left, right) = (left.await, right.await);
-                        let colors = crate::app::contour_views::ContourColors {
-                            palette: pictures.display.contour_palette,
-                            bands: pictures.display.contour_bands,
-                        };
-                        let globe = def.renderer == GraphRenderer::Sphere;
-                        for (measurement, contour, restricted) in [
-                            (a, left.as_ref().ok(), pictures.restricted[0]),
-                            (b, right.as_ref().ok(), pictures.restricted[1]),
-                        ] {
-                            if restricted {
-                                continue;
-                            }
-                            if let Some(grid) = contour
-                                && let Some(rgba) =
-                                    crate::app::contour_views::preview_raster(grid, colors, globe)
-                                && let Some(bytes) =
-                                    crate::render::raster_cache::encode_bgra_png(&rgba)
-                            {
-                                let _ = assets.save_generated_picture(
-                                    &image_url(measurement, self.graph),
-                                    &bytes,
-                                    false,
-                                );
-                            }
-                        }
                         if left.is_ok() || right.is_ok() {
                             return Ok(Comparison::PairedData(Box::new([
                                 left.ok().map(PairedPlot::Contour),
@@ -629,13 +597,6 @@ impl Request {
                         let (left, right) = (left.await, right.await);
                         let left = left.ok().filter(|plot| !plot.traces.is_empty());
                         let right = right.ok().filter(|plot| !plot.traces.is_empty());
-                        cache_comparison_plots(
-                            assets,
-                            [a, b],
-                            self.graph,
-                            [left.as_ref(), right.as_ref()],
-                            pictures,
-                        );
                         if left.is_some() || right.is_some() {
                             return Ok(Comparison::PairedData(Box::new([
                                 left.map(|plot| PairedPlot::Polar(Box::new(plot))),
@@ -652,13 +613,6 @@ impl Request {
                         let (left, right) = (left.await, right.await);
                         let left = left.ok().filter(|plot| !plot.traces.is_empty());
                         let right = right.ok().filter(|plot| !plot.traces.is_empty());
-                        cache_comparison_plots(
-                            assets,
-                            [a, b],
-                            self.graph,
-                            [left.as_ref(), right.as_ref()],
-                            pictures,
-                        );
                         if left.is_some() || right.is_some() {
                             return Ok(Comparison::PairedData(Box::new([
                                 left.map(|plot| PairedPlot::Frequency(Box::new(plot))),
@@ -690,20 +644,9 @@ impl Request {
         {
             return Ok(Comparison::Pair(PairedPictures::SharedAxes(images)));
         }
-        let left =
-            match offline.read_cached_picture(&image_url(a, self.graph), pictures.restricted[0]) {
-                Some(img) => Ok(img),
-                None => {
-                    load_picture(&offline, a, self.graph, pictures, pictures.static_images[0]).await
-                }
-            };
+        let left = load_picture(&offline, a, self.graph, pictures, pictures.static_images[0]).await;
         let right =
-            match offline.read_cached_picture(&image_url(b, self.graph), pictures.restricted[1]) {
-                Some(img) => Ok(img),
-                None => {
-                    load_picture(&offline, b, self.graph, pictures, pictures.static_images[1]).await
-                }
-            };
+            load_picture(&offline, b, self.graph, pictures, pictures.static_images[1]).await;
         if left.is_err() && right.is_err() {
             Err(match pictures.presentation {
                 Presentation::Paired => "Connect to load the individual plot images.",
@@ -715,39 +658,6 @@ impl Request {
                 left.ok(),
                 right.ok(),
             ])))
-        }
-    }
-}
-
-fn cache_comparison_plots(
-    assets: &PublicAssets,
-    measurements: [&MeasurementRef; 2],
-    graph: &str,
-    plots: [Option<&PlotData>; 2],
-    pictures: PictureOptions,
-) {
-    let Some(def) = graph_for_name(graph) else {
-        return;
-    };
-    for index in 0..2 {
-        if pictures.restricted[index] {
-            continue;
-        }
-        if let Some(plot) = plots[index]
-            && let Some(bytes) = crate::render::raster_cache::render_plot_raster(
-                plot,
-                def,
-                &pictures.display,
-                pictures.dark,
-                900,
-                560,
-            )
-        {
-            let _ = assets.save_generated_picture(
-                &image_url(measurements[index], graph),
-                &bytes,
-                false,
-            );
         }
     }
 }
