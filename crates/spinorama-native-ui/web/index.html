@@ -12,8 +12,10 @@
         padding: 0;
         width: 100%;
         height: 100%;
+        height: 100dvh;
         background: #faf8ff;
         overflow: hidden;
+        overscroll-behavior: none;
         box-sizing: border-box;
       }
       body {
@@ -80,6 +82,24 @@
           }
         }).observe(document.documentElement, { attributes: true, attributeFilter: ['data-gpui-ready'] });
         setTimeout(() => { if (splash?.isConnected && document.querySelector('canvas')) done(); }, 15000);
+      }
+
+      // Keep the canvas sized to the visual viewport when mobile URL bars
+      // collapse or the software keyboard opens/closes.
+      if (window.visualViewport) {
+        const syncViewport = () => {
+          const vv = window.visualViewport;
+          const height = `${Math.round(vv.height)}px`;
+          if (document.body.style.height !== height) {
+            document.body.style.height = height;
+            window.dispatchEvent(new Event('resize'));
+          }
+          if (vv.offsetTop > 0) {
+            window.scrollTo(0, 0);
+          }
+        };
+        window.visualViewport.addEventListener('resize', syncViewport);
+        window.visualViewport.addEventListener('scroll', syncViewport);
       }
 
       // Prevent iOS/iPadOS Safari from hijacking 2-finger canvas pinches into
