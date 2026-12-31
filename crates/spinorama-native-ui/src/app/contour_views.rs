@@ -477,7 +477,6 @@ impl SpinoramaApp {
         self.contour_inspection.field.set(None);
         self.contour_inspection.touch = None;
         self.orbit_touches = Default::default();
-        self.camera_controls_open = false;
         self.options_menu_open = None;
         self.display_open = false;
         self.graph_dropdown_open = false;
@@ -893,29 +892,8 @@ impl SpinoramaApp {
         self.open_contour_values(ContourValuesAxis::Angle);
     }
 
-    /// Whether the 3D surface camera toggle fits inline on the top toolbar row.
-    pub(super) fn surface_camera_in_header(&self) -> bool {
-        let Some(view) = self.contour_view() else {
-            return false;
-        };
-        let render_failed = view == ContourView::Surface
-            && self
-                .surface_element
-                .as_ref()
-                .is_some_and(|element| element.render_failed());
-        let surface_sidebar = view == ContourView::Surface
-            && self.compact_contour_views()
-            && self.content_width >= 2.0 * 224.0;
-        const CAMERA_HEADER_WIDTH: f32 = 660.0;
-        view == ContourView::Surface
-            && !render_failed
-            && surface_sidebar
-            && self.has_full_plot_picker()
-            && self.content_width >= CAMERA_HEADER_WIDTH
-    }
-
-    /// Renders the single-row `[Horizontal|Vertical]` and `[2D|Polar|3D]`
-    /// directivity controls for the top graph options bar.
+    /// Renders the single-row `[2D|Polar|3D]` (or `[Measured|3D]`)
+    /// directivity view switcher for the top graph options bar.
     pub(super) fn render_directivity_toolbar_controls(
         &self,
         cx: &mut Context<Self>,
@@ -958,7 +936,7 @@ impl SpinoramaApp {
             .size(gpui_ui_kit::SelectSize::Sm)
             .aria_label("Directivity view");
             if tight_phone {
-                select.width(if globe { 84.0 } else { 72.0 })
+                select.width(if globe { 88.0 } else { 72.0 })
             } else {
                 select
             }
@@ -996,84 +974,13 @@ impl SpinoramaApp {
                 .into_any_element()
         };
 
-        let measurement = self.current_graph().measurement;
-        let renderer = self.current_graph().renderer;
-        let plane = |name: &str| {
-            if name.contains("Vertical") {
-                "Vertical"
-            } else {
-                "Horizontal"
-            }
-        };
-        let plane_control =
-            if measurement.contains("Horizontal") || measurement.contains("Vertical") {
-                let current = plane(measurement);
-                let other = if current == "Horizontal" {
-                    "Vertical"
-                } else {
-                    "Horizontal"
-                };
-                let alternate = measurement.replacen(current, other, 1);
-                let other_index = GRAPH_CATALOG
-                    .iter()
-                    .position(|graph| graph.measurement == alternate && graph.renderer == renderer);
-                other_index.map(|index| {
-                    let (current_label, other_label) = if tight_phone {
-                        if current == "Horizontal" {
-                            ("H", "V")
-                        } else {
-                            ("V", "H")
-                        }
-                    } else {
-                        (current, other)
-                    };
-                    let select = self
-                        .choose(
-                            "directivity-plane",
-                            None,
-                            self.selected_graph_index,
-                            [
-                                (self.selected_graph_index, current_label.into()),
-                                (index, other_label.into()),
-                            ]
-                            .into(),
-                            cx,
-                            |app, index, cx| {
-                                if app.selected_graph_index != index {
-                                    let probe = app.contour_inspection.point;
-                                    let view = app.contour_view();
-                                    app.show_speaker_graph(index, cx);
-                                    app.contour_inspection.point = probe;
-                                    if let Some(view) = view {
-                                        app.select_directivity_view(view, cx);
-                                    }
-                                }
-                            },
-                        )
-                        .size(gpui_ui_kit::SelectSize::Sm)
-                        .aria_label("Measurement plane");
-                    if tight_phone {
-                        select.width(56.0)
-                    } else {
-                        select
-                    }
-                })
-            } else {
-                None
-            };
-
-        let camera_controls = self.surface_camera_in_header().then(|| {
-            self.render_camera_toggle_row(super::directivity_controls::OrbitPlot::Surface, cx)
-        });
         Some(
             div()
                 .flex_none()
                 .flex()
                 .items_center()
                 .gap_1()
-                .children(plane_control)
-                .child(view_control)
-                .children(camera_controls),
+                .child(view_control),
         )
     }
 
@@ -1115,12 +1022,17 @@ impl SpinoramaApp {
             && !surface_sidebar
             && self.content_width >= 680.0
             && self.content_width > self.content_height;
-        let camera_in_header = self.surface_camera_in_header();
+        let full_bleed_surface = view == ContourView::Surface;
+        let inset_px = if full_bleed_surface {
+            self.viewport.side_margin
+        } else {
+            0.0
+        };
         let scale_font = 11.0 * display.text_size.scale();
         let scale_width = if surface_sidebar {
             inspection_width
         } else {
-            self.content_width
+            (self.content_width - 2.0 * inset_px).max(160.0)
         };
         let scale_layout = super::ColorbarLayout::new(
             display,
@@ -1135,14 +1047,8 @@ impl SpinoramaApp {
             (!surface_sidebar && !relative).then_some(ds.spacing.control_gap),
         );
         let header = if self.has_full_plot_picker() {
-            // Plane, mode, and Camera/Reset live on the top graph options bar;
-            // expanded directional/zoom buttons render in a dedicated row above
-            // the 3D surface so the top bar never overflows or shifts.
-            if camera_in_header && self.camera_controls_open {
-                self.render_camera_step_buttons(super::directivity_controls::OrbitPlot::Surface, cx)
-            } else {
-                div()
-            }
+            // Mode selection lives on the top graph options bar.
+            div()
         } else {
             let switch = div()
                 .flex()
@@ -1276,14 +1182,13 @@ impl SpinoramaApp {
                     0.0
                 };
                 let max_height = if surface_sidebar {
-                    // Reserve a row for the view selector above the surface.
-                    (self.content_height - 44.0).max(128.0)
+                    (self.content_height - 16.0).max(128.0)
                 } else {
-                    // Reserve one row for the probe controls below the surface.
-                    let controls_height = 30.0 + ds.spacing.control_gap;
-                    (self.content_height - 124.0 - legend_height - controls_height).max(160.0)
+                    // Reserve space below the 3D surface for probe readout, step buttons, and footer.
+                    let controls_height = 28.0 + ds.spacing.control_gap;
+                    (self.content_height - 84.0 - legend_height - controls_height).max(200.0)
                 };
-                let min_h = if surface_sidebar { 128.0 } else { 160.0 };
+                let min_h = if surface_sidebar { 128.0 } else { 200.0 };
                 let surface_aspect = if surface_sidebar {
                     super::frequency_panel::LANDSCAPE_SURFACE_3D_ASPECT
                 } else {
@@ -1292,13 +1197,10 @@ impl SpinoramaApp {
                         self.content_height,
                     )
                 };
-                let (surface_w, height) = spinorama_dsp::plot_style::fit_aspect_box(
-                    available_width,
-                    max_height,
-                    surface_aspect,
-                    min_h,
-                );
-                let surface_w = surface_w.max(available_width.min(200.0));
+                // Span the full available width with zero left/right margin so the 3D plot
+                // fills the screen horizontally instead of shrinking into a centered box.
+                let surface_w = available_width.max(200.0);
+                let height = (surface_w / surface_aspect).clamp(min_h, max_height);
                 let field = div()
                     .id("contour-surface-field")
                     .debug_selector(|| "contour-surface-field".into())
@@ -1309,7 +1211,7 @@ impl SpinoramaApp {
                     .child(if render_failed {
                         self.render_3d_fallback(view, cx)
                     } else {
-                        self.render_surface_3d_plot(!camera_in_header, cx)
+                        self.render_surface_3d_plot(cx)
                     });
                 let side_bar = side_surface_colorbar.then(|| {
                     let vertical_layout = super::ColorbarLayout::new(
@@ -1417,22 +1319,42 @@ impl SpinoramaApp {
                         div()
                             .w(px(inspection_width))
                             .flex_none()
+                            .when(inset_px > 0.0, |el| el.pr(px(inset_px)))
                             .flex()
                             .flex_col()
                             .gap(gap)
                             .child(reading)
                             .child(actions)
-                            .children(colorbar),
+                            .children(colorbar)
+                            .when(!self.chart_only, |el| {
+                                el.child(self.plot_attribution_footer(cx))
+                            }),
                     ),
             )
         } else {
             layout
                 .child(body)
-                .children(colorbar)
-                .child(reading)
-                .child(actions)
+                .children(colorbar.map(|bar| {
+                    div()
+                        .when(inset_px > 0.0, |el| el.px(px(inset_px)))
+                        .child(bar)
+                }))
+                .child(
+                    div()
+                        .when(inset_px > 0.0, |el| el.px(px(inset_px)))
+                        .child(reading),
+                )
+                .child(
+                    div()
+                        .when(inset_px > 0.0, |el| el.px(px(inset_px)))
+                        .child(actions),
+                )
                 .when(!self.chart_only, |el| {
-                    el.child(self.plot_attribution_footer(cx))
+                    el.child(
+                        div()
+                            .when(inset_px > 0.0, |el| el.px(px(inset_px)))
+                            .child(self.plot_attribution_footer(cx)),
+                    )
                 })
         }
     }
@@ -2037,22 +1959,23 @@ mod tests {
         cx.run_until_parked();
         let zoomed_landscape = distance(&mut cx);
         assert_eq!(camera_state(&mut cx).controls.azimuth, azimuth);
-        let view_switch = cx.debug_bounds("contour-show-surface").unwrap();
-        let camera_toggle = cx.debug_bounds("camera-controls").unwrap();
-        assert!(view_switch.top() < camera_toggle.bottom());
-        assert!(camera_toggle.top() < view_switch.bottom());
-        click(&mut cx, camera_toggle.center());
-        let bounds = cx.debug_bounds("surface-3d-view").unwrap();
-        for control in ["camera-left", "camera-zoom-in", "reset-camera-view"] {
-            assert!(cx.debug_bounds(control).unwrap().bottom() <= bounds.top());
-        }
-        let reset_camera = cx.debug_bounds("reset-camera-view").unwrap().center();
-        click(&mut cx, reset_camera);
+        // Redundant H/V plane dropdown and Camera/Reset view buttons are removed;
+        // camera orbit/zoom/reset remain available via touch, mouse, and keyboard.
+        assert!(cx.debug_bounds("directivity-plane").is_none());
+        assert!(cx.debug_bounds("camera-controls").is_none());
+        assert!(cx.debug_bounds("reset-camera-view").is_none());
+        cx.simulate_keystrokes("home");
+        cx.run_until_parked();
         assert!((zoomed_landscape * 1.5 - distance(&mut cx)).abs() < 0.00001);
         assert_frame(&mut cx);
-        click(&mut cx, camera_toggle.center());
         cx.simulate_window_resize(window.into(), size(px(390.0), px(844.0)));
         cx.run_until_parked();
+        // On portrait phone, the 3D surface fills full viewport width with no left/right margin.
+        let full_bleed = cx.debug_bounds("contour-surface-field").unwrap();
+        assert!(
+            f32::from(full_bleed.left()) <= 1.0 && f32::from(full_bleed.size.width) >= 388.0,
+            "3D surface should span full phone width: {full_bleed:?}"
+        );
         assert_eq!(distance(&mut cx), before_zoom);
         assert_eq!(read(&mut cx), (polar, reading));
         click(&mut cx, angle);

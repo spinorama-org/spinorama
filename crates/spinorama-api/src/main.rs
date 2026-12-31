@@ -74,6 +74,70 @@ const KNOWN_MEASUREMENTS: &[&str] = &[
     "SPL Vertical Radar",
 ];
 
+const OVERVIEW_MEASUREMENTS: &[&str] = &["spider", "eq_compare"];
+
+const FILTER_MEASUREMENTS: &[&str] = &[
+    "filters_eq",
+    "filters_auto_eq",
+    "filters_eq_full",
+    "filters_spin_noeq",
+    "filters_spin_auto",
+    "filters_on_noeq",
+    "filters_on_auto",
+    "filters_lw_noeq",
+    "filters_lw_auto",
+    "filters_pir_noeq",
+    "filters_pir_auto",
+    "filters_on_hist_fullrange",
+    "filters_on_hist_midrange",
+    "filters_lw_hist_fullrange",
+    "filters_lw_hist_midrange",
+    "filters_pir_hist_fullrange",
+    "filters_pir_hist_midrange",
+];
+
+fn is_known_speaker_graph(name: &str) -> bool {
+    KNOWN_MEASUREMENTS.contains(&name)
+        || OVERVIEW_MEASUREMENTS.contains(&name)
+        || FILTER_MEASUREMENTS.contains(&name)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn resolve_speaker_measurement_file(
+    store: &Store,
+    speaker_name: &str,
+    origin: &str,
+    upper_dir: &Path,
+    dir_data: &Path,
+    measurement_name: &str,
+    format: &str,
+    app: bool,
+) -> Option<PathBuf> {
+    let file_name = format!("{measurement_name}.{format}");
+    if OVERVIEW_MEASUREMENTS.contains(&measurement_name) {
+        if !app
+            && !store.picture_target_is_public(PictureTarget::Overview {
+                speaker: speaker_name,
+            })
+        {
+            return None;
+        }
+        return safe_path(upper_dir, &[&file_name]);
+    }
+    if FILTER_MEASUREMENTS.contains(&measurement_name) {
+        if !app
+            && !store.picture_target_is_public(PictureTarget::Filters {
+                speaker: speaker_name,
+                origin,
+            })
+        {
+            return None;
+        }
+        return safe_path(upper_dir, &[origin, "filters", &file_name]);
+    }
+    safe_path(dir_data, &[&file_name])
+}
+
 /// Filtered metadata store: speaker name -> serialized JSON record.
 /// Records are kept as text so the resident set stays close to the
 /// on-disk size instead of a fully materialized value tree.
@@ -973,7 +1037,7 @@ fn speaker_measurement_data(
     if let Some(stripped) = measurement_name.strip_suffix("_unmelted") {
         measurement_name = stripped.to_owned();
     }
-    if !KNOWN_MEASUREMENTS.contains(&measurement_name.as_str()) {
+    if !is_known_speaker_graph(measurement_name.as_str()) {
         return Response::error(&format!(
             "Version {measurement_name} is not known! Valid options are ({}).",
             KNOWN_MEASUREMENTS.join(", ")
@@ -984,8 +1048,16 @@ fn speaker_measurement_data(
             "Version {measurement_format} is not known! Only valid options is None or json."
         ));
     }
-    let file_name = format!("{measurement_name}.{measurement_format}");
-    let Some(measurement_file) = safe_path(&dir_data, &[&file_name]) else {
+    let Some(measurement_file) = resolve_speaker_measurement_file(
+        &state.speakers,
+        speaker_name,
+        origin,
+        &upper_dir,
+        &dir_data,
+        &measurement_name,
+        &measurement_format,
+        app,
+    ) else {
         return Response::error(&format!(
             "Speaker {speaker_name} does not have precomputed {measurement_name} in format {measurement_format} for origin {origin} and version {speaker_version}!"
         ));
@@ -2235,6 +2307,102 @@ mod tests {
         .map(|(k, v)| (k.to_owned(), v.to_owned()))
         .collect();
         assert!(PictureTarget::from_graph_query(&bad_overview).is_none());
+
+        // Overview and filter JSON files resolve to `<speaker>/` and `<speaker>/<origin>/filters/`
+        // with the same public/restricted access policy.
+        let upper = dir.join("Mixed Speaker");
+        let dir_asr = upper.join("ASR").join("asr");
+        let dir_eac = upper.join("ErinsAudioCorner").join("eac");
+        assert_eq!(
+            resolve_speaker_measurement_file(
+                &store,
+                "Mixed Speaker",
+                "ASR",
+                &upper,
+                &dir_asr,
+                "spider",
+                "json",
+                false,
+            ),
+            Some(upper.join("spider.json"))
+        );
+        assert_eq!(
+            resolve_speaker_measurement_file(
+                &store,
+                "Mixed Speaker",
+                "ASR",
+                &upper,
+                &dir_asr,
+                "filters_auto_eq",
+                "json",
+                false,
+            ),
+            Some(
+                upper
+                    .join("ASR")
+                    .join("filters")
+                    .join("filters_auto_eq.json")
+            )
+        );
+        assert_eq!(
+            resolve_speaker_measurement_file(
+                &store,
+                "Mixed Speaker",
+                "ErinsAudioCorner",
+                &upper,
+                &dir_eac,
+                "filters_auto_eq",
+                "json",
+                false,
+            ),
+            None
+        );
+        assert_eq!(
+            resolve_speaker_measurement_file(
+                &store,
+                "Mixed Speaker",
+                "ErinsAudioCorner",
+                &upper,
+                &dir_eac,
+                "filters_auto_eq",
+                "json",
+                true,
+            ),
+            Some(
+                upper
+                    .join("ErinsAudioCorner")
+                    .join("filters")
+                    .join("filters_auto_eq.json")
+            )
+        );
+        let restricted_upper = dir.join("Restricted Only");
+        let restricted_eac = restricted_upper.join("ErinsAudioCorner").join("eac");
+        assert_eq!(
+            resolve_speaker_measurement_file(
+                &store,
+                "Restricted Only",
+                "ErinsAudioCorner",
+                &restricted_upper,
+                &restricted_eac,
+                "spider",
+                "json",
+                false,
+            ),
+            None
+        );
+        assert_eq!(
+            resolve_speaker_measurement_file(
+                &store,
+                "Restricted Only",
+                "ErinsAudioCorner",
+                &restricted_upper,
+                &restricted_eac,
+                "spider",
+                "json",
+                true,
+            ),
+            Some(restricted_upper.join("spider.json"))
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

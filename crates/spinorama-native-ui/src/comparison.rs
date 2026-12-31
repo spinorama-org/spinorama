@@ -491,9 +491,20 @@ pub(crate) fn image_url(measurement: &MeasurementRef, graph: &str) -> String {
 
 pub(crate) fn figure_url(measurement: &MeasurementRef, graph: &str, extension: &str) -> String {
     use urlencoding::encode;
+    let speaker_name = asset_speaker(&measurement.speaker);
+    let speaker = encode(&speaker_name);
+    if matches!(graph, "spider" | "eq_compare") {
+        return format!("{SITE}speakers/{speaker}/{}.{extension}", encode(graph));
+    }
+    if graph.starts_with("filters_") {
+        return format!(
+            "{SITE}speakers/{speaker}/{}/filters/{}.{extension}",
+            encode(measurement.image_origin()),
+            encode(graph)
+        );
+    }
     format!(
-        "{SITE}speakers/{}/{}/{}/{}.{extension}",
-        encode(&asset_speaker(&measurement.speaker)),
+        "{SITE}speakers/{speaker}/{}/{}/{}.{extension}",
         encode(measurement.image_origin()),
         encode(&measurement.version),
         encode(graph)

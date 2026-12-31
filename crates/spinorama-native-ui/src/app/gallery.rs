@@ -429,6 +429,27 @@ impl SpinoramaApp {
             .insert(measurement.clone(), Inventory::Loading { _task: task });
     }
 
+    pub(super) fn gallery_inventory_names(
+        &self,
+        measurement: &MeasurementRef,
+    ) -> Option<&[String]> {
+        match self.gallery.inventories.get(measurement) {
+            Some(Inventory::Loaded(names)) => Some(names.as_slice()),
+            _ => None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_gallery_inventory(
+        &mut self,
+        measurement: MeasurementRef,
+        names: Vec<String>,
+    ) {
+        self.gallery
+            .inventories
+            .insert(measurement, Inventory::Loaded(names));
+    }
+
     pub(super) fn gallery_graphs(&self, measurement: &MeasurementRef) -> Vec<usize> {
         if self.online_requests {
             match self.gallery.inventories.get(measurement) {

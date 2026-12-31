@@ -274,9 +274,9 @@ impl SpinoramaApp {
         let controls = if self.supports_frequency_inspection() {
             "Use Inspect to choose a frequency. Open Values to read each visible curve and its unit."
         } else if graph.is_some_and(|graph| graph.renderer == GraphRenderer::Sphere) {
-            "Tap the measured globe or use the arrow keys to move the probe. The 3D estimate combines both measured planes at the selected frequency. Open Camera to rotate or zoom, and use Reset view to fit it again."
+            "Tap the measured globe or use the arrow keys to move the probe. The 3D estimate combines both measured planes at the selected frequency. Drag to rotate, pinch or scroll to zoom, and press Home to reset."
         } else if self.contour_view().is_some() {
-            "Use Map or Polar cut to inspect the response. The arrow keys and step buttons move the probe. In 3D, open Camera to rotate or zoom, or use Reset view to fit the surface."
+            "Use Map or Polar cut to inspect the response. The arrow keys and step buttons move the probe. In 3D, drag to rotate, pinch or scroll to zoom, and press Home to reset."
         } else {
             "Use the plot picker to switch graphs while keeping the same measurement version."
         };

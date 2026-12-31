@@ -6,10 +6,9 @@ use gpui::prelude::*;
 use gpui::{
     Context, Div, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, PinchEvent, Pixels, Point, PointerEvent, Role, ScrollDelta, Stateful, TouchPhase,
-    Window, canvas, div, point, px,
+    Window, canvas, point, px,
 };
-use gpui_design::DesignExt;
-use gpui_ui_kit::{Button, ButtonSize, ButtonVariant, theme::ThemeExt};
+use gpui_ui_kit::theme::ThemeExt;
 use serde::{Deserialize, Serialize};
 use std::{
     cell::{Cell, RefCell},
@@ -614,108 +613,6 @@ impl SpinoramaApp {
                     cx.notify();
                 }
             }))
-    }
-
-    pub(super) fn render_camera_toggle_row(&self, plot: OrbitPlot, cx: &mut Context<Self>) -> Div {
-        let gap = px(cx.design().spacing.control_gap);
-        let open = self.camera_controls_open;
-        let toggle = Self::plot_control(
-            "camera-controls",
-            Button::new("camera-controls", "Camera")
-                .size(ButtonSize::Sm)
-                .variant(ButtonVariant::Secondary),
-            if open {
-                "Hide camera controls"
-            } else {
-                "Show camera controls"
-            },
-            cx,
-            |app| app.camera_controls_open = !app.camera_controls_open,
-        )
-        .aria_expanded(open);
-        let reset = Self::plot_control(
-            "reset-camera-view",
-            Button::new("reset-camera-view", "Reset view")
-                .size(ButtonSize::Sm)
-                .variant(ButtonVariant::Secondary),
-            "Reset camera view",
-            cx,
-            move |app| app.adjust_camera(plot, CameraAction::Reset),
-        );
-        div().flex_none().flex().gap(gap).child(toggle).child(reset)
-    }
-
-    pub(super) fn render_camera_step_buttons(
-        &self,
-        plot: OrbitPlot,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let gap = px(cx.design().spacing.control_gap);
-        let step = ROTATION_STEP_DEGREES;
-        let steps = [
-            (
-                "camera-left",
-                "←",
-                "Rotate left",
-                CameraAction::Rotate(-step, 0.0),
-            ),
-            (
-                "camera-right",
-                "→",
-                "Rotate right",
-                CameraAction::Rotate(step, 0.0),
-            ),
-            ("camera-up", "↑", "Tilt up", CameraAction::Rotate(0.0, step)),
-            (
-                "camera-down",
-                "↓",
-                "Tilt down",
-                CameraAction::Rotate(0.0, -step),
-            ),
-            (
-                "camera-zoom-out",
-                "−",
-                "Zoom out",
-                CameraAction::Zoom(1.0 / ZOOM_STEP),
-            ),
-            (
-                "camera-zoom-in",
-                "+",
-                "Zoom in",
-                CameraAction::Zoom(ZOOM_STEP),
-            ),
-        ];
-        div()
-            .flex_none()
-            .max_w_full()
-            .flex()
-            .flex_wrap()
-            .gap(gap)
-            .children(steps.map(|(id, text, label, action)| {
-                Self::plot_control(
-                    id,
-                    Button::new(id, text)
-                        .size(ButtonSize::Md)
-                        .variant(ButtonVariant::Secondary),
-                    label,
-                    cx,
-                    move |app| app.adjust_camera(plot, action),
-                )
-            }))
-    }
-
-    pub(super) fn render_camera_controls(&self, plot: OrbitPlot, cx: &mut Context<Self>) -> Div {
-        let gap = px(cx.design().spacing.control_gap);
-        div()
-            .flex_none()
-            .max_w_full()
-            .flex()
-            .flex_wrap()
-            .gap(gap)
-            .child(self.render_camera_toggle_row(plot, cx))
-            .when(self.camera_controls_open, |el| {
-                el.child(self.render_camera_step_buttons(plot, cx))
-            })
     }
 }
 

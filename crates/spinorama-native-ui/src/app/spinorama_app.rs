@@ -257,7 +257,6 @@ pub struct SpinoramaApp {
     pub(super) surface_fit: OrbitFit,
     pub(super) sphere_fit: OrbitFit,
     pub(super) directivity_focus: FocusHandle,
-    pub(super) camera_controls_open: bool,
     pub(super) orbit_touches: OrbitTouches,
     pub(super) surface_element: Option<d3rs::gpu3d::Surface3DElement>,
     pub(super) sphere_element: Option<d3rs::gpu3d::Surface3DElement>,
@@ -584,7 +583,6 @@ impl SpinoramaApp {
             surface_fit: OrbitFit::default(),
             sphere_fit: OrbitFit::default(),
             directivity_focus: cx.focus_handle(),
-            camera_controls_open: false,
             orbit_touches: OrbitTouches::default(),
             surface_element: None,
             sphere_element: None,
@@ -806,12 +804,11 @@ impl SpinoramaApp {
             self.select_speaker_graph(index);
         }
         self.install_catalog_selection(&measurement);
-        if self.online_requests {
-            if self.page != Page::GraphGallery {
-                self.load_speaker_data(cx);
-            }
-        } else if graph.is_none() {
-            self.prefer_published_speaker_graph(cx);
+        if graph.is_none() {
+            self.select_preferred_speaker_graph();
+        }
+        if self.online_requests && self.page != Page::GraphGallery {
+            self.load_speaker_data(cx);
         }
     }
 
@@ -882,7 +879,6 @@ impl SpinoramaApp {
         self.contour_inspection = ContourInspection::default();
         self.surface_fit = OrbitFit::default();
         self.sphere_fit = OrbitFit::default();
-        self.camera_controls_open = false;
         self.cea2034_curves.clear();
         self.cea_plot = None;
         self.cea_annotation_cache.borrow_mut().take();
@@ -1586,7 +1582,7 @@ impl SpinoramaApp {
                     PlotSection::HorizontalSPL => self.render_directivity_plot("horizontal", cx),
                     PlotSection::VerticalSPL => self.render_directivity_plot("vertical", cx),
                     PlotSection::Contour => self.render_contour_plot(cx),
-                    PlotSection::Surface3D => self.render_surface_3d_plot(true, cx),
+                    PlotSection::Surface3D => self.render_surface_3d_plot(cx),
                     PlotSection::SurfaceSphere => self.render_sphere_plot(cx),
                     PlotSection::PolarContour => self.render_polar_contour_plot(cx),
                     PlotSection::FrequencyChart
@@ -1606,7 +1602,18 @@ impl SpinoramaApp {
         let fill = self.is_fill_section();
         let values_open = self.frequency_values_open() || self.contour_values_open();
 
-        let side_margin = self.viewport.side_margin;
+        let full_bleed_3d = matches!(
+            self.contour_view(),
+            Some(
+                super::contour_views::ContourView::Surface
+                    | super::contour_views::ContourView::Radiation
+            )
+        );
+        let side_margin = if full_bleed_3d {
+            0.0
+        } else {
+            self.viewport.side_margin
+        };
         let mut container = div()
             .id("content-scroll")
             .flex_1()
@@ -2012,8 +2019,19 @@ impl Render for SpinoramaApp {
             ds.spacing.card_padding,
             self.chart_only,
         );
+        let full_bleed_3d = matches!(
+            self.contour_view(),
+            Some(
+                super::contour_views::ContourView::Surface
+                    | super::contour_views::ContourView::Radiation
+            )
+        );
         self.viewport.side_margin = side_margin;
-        self.content_width = (content_w - side_margin * 2.0).max(200.0);
+        self.content_width = if full_bleed_3d {
+            content_w.max(200.0)
+        } else {
+            (content_w - side_margin * 2.0).max(200.0)
+        };
         self.content_height = (content_h - padding).max(0.0);
 
         let body = div()
@@ -2216,38 +2234,13 @@ mod frequency_layout_tests {
         }
         cx.simulate_window_resize(window.into(), size(px(320.0), px(640.0)));
         cx.run_until_parked();
-        let toggle = cx.debug_bounds("camera-controls").unwrap().center();
-        cx.simulate_click(toggle, Modifiers::default());
-        cx.run_until_parked();
-        let first_step = cx.debug_bounds("camera-left").unwrap();
-        let reset = cx.debug_bounds("reset-camera-view").unwrap();
-        assert!(
-            first_step.top() >= reset.bottom(),
-            "{first_step:?}, {reset:?}"
-        );
-        for control in [
-            "camera-left",
-            "camera-right",
-            "camera-up",
-            "camera-down",
-            "camera-zoom-out",
-            "camera-zoom-in",
-        ] {
-            let bounds = cx.debug_bounds(control).unwrap();
-            assert!(
-                bounds.top() == first_step.top()
-                    && bounds.left() >= px(0.0)
-                    && bounds.right() <= px(320.0),
-                "{control}: {bounds:?}"
-            );
-        }
+        assert!(cx.debug_bounds("camera-controls").is_none());
+        assert!(cx.debug_bounds("reset-camera-view").is_none());
         let fitted = camera(&mut cx);
-        let zoom = cx.debug_bounds("camera-zoom-in").unwrap().center();
-        cx.simulate_click(zoom, Modifiers::default());
+        cx.simulate_keystrokes("pageup");
         cx.run_until_parked();
         assert!((camera(&mut cx).2 * 1.25 - fitted.2).abs() < 1e-4);
-        let reset = cx.debug_bounds("reset-camera-view").unwrap().center();
-        cx.simulate_click(reset, Modifiers::default());
+        cx.simulate_keystrokes("home");
         cx.run_until_parked();
         assert_eq!(camera(&mut cx), fitted);
 

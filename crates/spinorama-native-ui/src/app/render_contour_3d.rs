@@ -120,11 +120,7 @@ pub(super) fn watch_surface(
 
 impl SpinoramaApp {
     /// Render 3D surface plot - SPL as a function of frequency and angle
-    pub(super) fn render_surface_3d_plot(
-        &mut self,
-        show_camera_controls: bool,
-        cx: &mut Context<Self>,
-    ) -> Div {
+    pub(super) fn render_surface_3d_plot(&mut self, cx: &mut Context<Self>) -> Div {
         let theme = cx.theme();
         let ds = cx.design();
         let s = self.font_scale();
@@ -345,11 +341,6 @@ impl SpinoramaApp {
                             self.selected_speaker.as_deref().unwrap_or("Unknown")
                         )),
                 )
-                .when(show_camera_controls, |el| {
-                    el.child(div().w_full().child(
-                        self.render_camera_controls(directivity_controls::OrbitPlot::Surface, cx),
-                    ))
-                })
                 .child(render_surface_3d_with_colorbar(
                     surface_view,
                     (standalone_w, standalone_h),
@@ -364,19 +355,16 @@ impl SpinoramaApp {
             .flex()
             .flex_col()
             .gap(px(ds.spacing.control_gap))
-            .when(show_camera_controls, |el| {
-                el.child(self.render_camera_controls(directivity_controls::OrbitPlot::Surface, cx))
-            })
             .child(surface_view)
     }
 }
 
 pub(super) fn surface_frame_points(mesh_x: [f32; 2]) -> impl Iterator<Item = [f32; 3]> {
     // The Cartesian renderer uses x/z in [-1, 1] and y in [-0.5, 0.5].
-    // Ticks extend 0.15 units past the grid. Titles project a little farther out.
+    // Ticks extend past the grid and titles project slightly farther out.
     const TICK_EDGE: f32 = 1.12;
-    const TITLE_EDGE: f32 = 1.24;
-    const ANGLE_TITLE_EDGE: f32 = 1.18;
+    const TITLE_EDGE: f32 = 1.22;
+    const ANGLE_TITLE_EDGE: f32 = 1.16;
     let left = mesh_x[0].min(-TICK_EDGE);
     let right = mesh_x[1].max(TICK_EDGE);
     let corners = [left, right].into_iter().flat_map(|x| {

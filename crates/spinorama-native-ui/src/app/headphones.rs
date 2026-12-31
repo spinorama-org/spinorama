@@ -348,9 +348,10 @@ impl Headphones {
         }
     }
 
-    /// Whether the selected measurement is licence-restricted
-    /// (`public_api = false`).
-    pub(super) fn active_attribution(&self) -> Option<(String, Option<String>)> {
+    /// Active measurement `(origin, review_url, license)` for plot footers and data exports.
+    pub(super) fn active_attribution_details(
+        &self,
+    ) -> Option<(String, Option<String>, Option<String>)> {
         let catalog = self.catalog.as_ref()?;
         let hp = catalog.0.get(&self.selection.name)?;
         let version = if self.selection.version.is_empty() {
@@ -359,8 +360,23 @@ impl Headphones {
             self.selection.version.as_str()
         };
         let m = hp.measurements.get(version)?;
+        let review_links = m
+            .review
+            .as_deref()
+            .filter(|url| !url.is_empty())
+            .map(|url| ("", url))
+            .into_iter()
+            .chain(
+                m.reviews
+                    .iter()
+                    .flatten()
+                    .map(|(k, v)| (k.as_str(), v.as_str())),
+            );
+        let review_url =
+            super::plot_preferences::matching_review_url(&m.origin, version, review_links);
         Some((
             crate::catalog::origin_label(&m.origin, version, false).to_owned(),
+            review_url,
             m.license.clone(),
         ))
     }

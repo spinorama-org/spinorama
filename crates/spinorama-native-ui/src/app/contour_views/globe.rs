@@ -92,33 +92,56 @@ fn globe_overlay_canvas(
                     let (sin, cos) = angle.to_radians().sin_cos();
                     center + point(px(distance * cos), px(-distance * sin))
                 };
-                for angle in [-90.0_f32, 0.0, 90.0, 180.0] {
+                // Draw radial angle spokes every 30° around the globe; label all 12
+                // angles on full/large globes and cardinal 90° angles on small cards.
+                let all_angles: [f32; 12] = [
+                    -150.0, -120.0, -90.0, -60.0, -30.0, 0.0, 30.0, 60.0, 90.0, 120.0, 150.0, 180.0,
+                ];
+                let show_all_labels = radius >= 95.0;
+                for angle in all_angles {
+                    let deg = angle as i32;
+                    let cardinal = matches!(deg, -90 | 0 | 90 | 180);
                     if show_grid {
-                        let mut line = PathBuilder::stroke(px(1.0));
+                        let stroke = if cardinal { 1.0 } else { 0.75 };
+                        let mut line = PathBuilder::stroke(px(stroke));
                         line.move_to(center);
                         line.line_to(at(radius, angle));
                         if let Ok(path) = line.build() {
                             window.paint_path(path, grid_color);
                         }
                     }
-                    let label = match angle {
-                        -90.0 => "−90°",
-                        0.0 => "0°",
-                        90.0 => "90°",
-                        _ => "±180°",
-                    };
-                    let margin = if angle == 180.0 { 1.55 } else { 1.15 };
-                    let p = at(radius + label_size * margin, angle);
-                    paint_chart_text_at(
-                        window,
-                        cx,
-                        label,
-                        p.x.into(),
-                        p.y.into(),
-                        &text,
-                        HorizontalTextAnchor::Middle,
-                        VerticalTextAnchor::Middle,
-                    );
+                    if cardinal || show_all_labels {
+                        let label = match deg {
+                            -150 => "−150°",
+                            -120 => "−120°",
+                            -90 => "−90°",
+                            -60 => "−60°",
+                            -30 => "−30°",
+                            0 => "0°",
+                            30 => "30°",
+                            60 => "60°",
+                            90 => "90°",
+                            120 => "120°",
+                            150 => "150°",
+                            _ => "±180°",
+                        };
+                        let margin = match deg {
+                            180 => 1.55,
+                            -150 | 150 | -120 | 120 => 1.45,
+                            _ => 1.18,
+                        };
+                        let p = at(radius + label_size * margin, angle);
+                        paint_chart_text_at(
+                            window,
+                            cx,
+                            label,
+                            p.x.into(),
+                            p.y.into(),
+                            &text,
+                            HorizontalTextAnchor::Middle,
+                            VerticalTextAnchor::Middle,
+                        );
+                    }
                 }
                 let mut last_radius = -label_size * 2.0;
                 let frequencies = [100.0_f64, 1000.0, 10_000.0]
@@ -274,7 +297,7 @@ impl SpinoramaApp {
         let theme = cx.theme();
         let display = self.speaker_display();
         let label_size = 11.0 * display.text_size.scale();
-        let gutter = label_size * 2.4;
+        let gutter = label_size * 2.8;
         let diameter = (size - 2.0 * gutter).max(32.0);
         let image = self.cached_contour_texture(Projection::Globe, colors, |grid| {
             Some(raster(grid, axes, colors))
@@ -328,5 +351,44 @@ mod tests {
         assert!((globe_sample(&grid, axes, lower).unwrap().0 + 42.375).abs() < 1e-9);
         let unmeasured = pick(axes, 0.25, 0.5, 0.0);
         assert!(globe_sample(&grid, axes, unmeasured).is_none());
+    }
+
+    #[test]
+    fn globe_bands_quantizes_colors_to_3db_steps() {
+        let grid = ContourPlotData {
+            freq: vec![100.0, 1000.0, 10_000.0],
+            angles: vec![-180.0, -90.0, 0.0, 90.0, 180.0],
+            spl: vec![
+                -28.0, -24.0, -20.0, -15.0, -10.0, -5.0, 0.0, 2.0, -3.0, -12.0, -18.0, -22.0,
+                -28.0, -24.0, -20.0,
+            ],
+            freq_count: 3,
+            angle_count: 5,
+        };
+        let axes = ContourAxes::from_grid(&grid).unwrap();
+        let palette = |img: &image::RgbaImage| -> usize {
+            img.pixels()
+                .filter(|p| p[3] == 255)
+                .collect::<std::collections::HashSet<_>>()
+                .len()
+        };
+        let smooth = raster(
+            &grid,
+            axes,
+            ContourColors {
+                palette: crate::types::Colormap::Spinorama,
+                bands: false,
+            },
+        );
+        let banded = raster(
+            &grid,
+            axes,
+            ContourColors {
+                palette: crate::types::Colormap::Spinorama,
+                bands: true,
+            },
+        );
+        assert!(palette(&smooth) > super::super::CONTOUR_BAND_COUNT as usize);
+        assert!((2..=super::super::CONTOUR_BAND_COUNT as usize).contains(&palette(&banded)));
     }
 }

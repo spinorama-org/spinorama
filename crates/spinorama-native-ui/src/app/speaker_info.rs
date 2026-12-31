@@ -797,12 +797,17 @@ impl SpinoramaApp {
                     .into_iter()
                     .filter(|(graph, _)| *graph != "eq_compare" || count > 1)
                     .map(|(graph, label)| {
+                        let figure_width = if graph == "filters_auto_eq" {
+                            panel_width
+                        } else {
+                            width
+                        };
                         super::speaker_figure::SpeakerFigure::new(
                             cx.entity().clone(),
                             reference.clone(),
                             graph,
                             label,
-                            width,
+                            figure_width,
                         )
                     }),
             ),

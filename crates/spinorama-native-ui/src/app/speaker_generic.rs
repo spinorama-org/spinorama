@@ -415,7 +415,7 @@ impl SpinoramaApp {
                 } else {
                     match def.renderer {
                         GraphRenderer::Contour => self.render_contour_plot(cx),
-                        GraphRenderer::Surface3d => self.render_surface_3d_plot(true, cx),
+                        GraphRenderer::Surface3d => self.render_surface_3d_plot(cx),
                         GraphRenderer::Sphere => match self.contour_axes() {
                             Some(axes) => self.render_measured_globe_fallback(axes, cx),
                             None => self.render_error("No measured globe is available.", cx),
@@ -826,10 +826,13 @@ impl SpinoramaApp {
         let (current, order) = if native {
             (self.speaker_graph_index(), self.speaker_graph_choices())
         } else {
-            (
-                Some(self.selected_graph_index),
-                (0..GRAPH_CATALOG.len()).collect(),
-            )
+            let mut order = self.ordered_speaker_graphs();
+            if self.selected_graph_index < GRAPH_CATALOG.len()
+                && !order.contains(&self.selected_graph_index)
+            {
+                order.insert(0, self.selected_graph_index);
+            }
+            (Some(self.selected_graph_index), order)
         };
         let current_position = current.and_then(|index| order.iter().position(|&i| i == index));
         let options = order
@@ -878,14 +881,18 @@ impl SpinoramaApp {
                 });
             });
         // Size the Select explicitly on narrow phones so its trigger never
-        // overflows onto the adjacent directivity dropdowns or gear icon.
+        // overflows onto the adjacent directivity mode selector or gear icon.
         let fixed_phone_width = if self.content_width < 500.0 {
             let reserved = if self.contour_view().is_some() {
-                188.0
+                if self.current_graph().renderer == GraphRenderer::Sphere {
+                    148.0
+                } else {
+                    132.0
+                }
             } else {
                 56.0
             };
-            let picker_w = (self.content_width - reserved).clamp(96.0, 320.0);
+            let picker_w = (self.content_width - reserved).clamp(112.0, 320.0);
             picker = picker.width(picker_w);
             Some(picker_w)
         } else {
@@ -945,15 +952,24 @@ impl SpinoramaApp {
 
     pub(super) fn render_error(&self, error: &str, cx: &mut Context<Self>) -> Div {
         div()
+            .w_full()
+            .min_w_0()
             .h_full()
             .flex()
             .items_center()
             .justify_center()
             .p(px(cx.design().spacing.card_padding))
             .child(
-                gpui_ui_kit::Alert::new("speaker-data-error", error.to_owned())
-                    .title("Couldn’t load speaker data")
-                    .variant(gpui_ui_kit::AlertVariant::Error),
+                div()
+                    .w_full()
+                    .max_w(px(560.0))
+                    .min_w_0()
+                    .overflow_hidden()
+                    .child(
+                        gpui_ui_kit::Alert::new("speaker-data-error", error.to_owned())
+                            .title("Couldn’t load speaker data")
+                            .variant(gpui_ui_kit::AlertVariant::Error),
+                    ),
             )
     }
 }

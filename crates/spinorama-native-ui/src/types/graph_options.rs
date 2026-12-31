@@ -991,13 +991,14 @@ pub fn menus_for(kind: OptionMenuKind, has_phase: bool) -> Vec<OptionMenu> {
         }
         OptionMenuKind::GenericPolar => vec![M::Legend, M::Palette],
         OptionMenuKind::GenericBar => vec![M::Grid, M::Legend, M::Palette],
-        OptionMenuKind::Contour => vec![M::Colorscale, M::Colorbar],
+        OptionMenuKind::Contour => vec![M::Colorscale, M::Colorbar, M::ContourBands],
         OptionMenuKind::PolarContour => vec![M::Colorscale, M::Colorbar],
-        OptionMenuKind::Globe => vec![M::Colorscale, M::Colorbar, M::Grid, M::ContourBands],
+        OptionMenuKind::Globe => vec![M::Colorscale, M::Colorbar, M::ContourBands, M::Grid],
         OptionMenuKind::ContourCut => vec![M::Colorscale, M::Grid],
         OptionMenuKind::Surface => vec![
             M::Colorscale,
             M::Colorbar,
+            M::ContourBands,
             M::Wireframe,
             M::Isolines,
             M::SurfaceGrid,
@@ -1006,6 +1007,7 @@ pub fn menus_for(kind: OptionMenuKind, has_phase: bool) -> Vec<OptionMenu> {
         OptionMenuKind::Sphere => vec![
             M::Colorscale,
             M::Colorbar,
+            M::ContourBands,
             M::Wireframe,
             M::Isolines,
             M::Opacity,
@@ -1239,9 +1241,16 @@ mod tests {
         );
         assert_eq!(
             menus_for(OptionMenuKind::Contour, false),
-            vec![OptionMenu::Colorscale, OptionMenu::Colorbar],
-            "contours render as a raster: no render-mode menu"
+            vec![
+                OptionMenu::Colorscale,
+                OptionMenu::Colorbar,
+                OptionMenu::ContourBands
+            ],
+            "contours render as a raster with 3 dB bands option"
         );
+        assert!(menus_for(OptionMenuKind::Globe, false).contains(&OptionMenu::ContourBands));
+        assert!(menus_for(OptionMenuKind::Surface, false).contains(&OptionMenu::ContourBands));
+        assert!(menus_for(OptionMenuKind::Sphere, false).contains(&OptionMenu::ContourBands));
         assert_eq!(
             menus_for(OptionMenuKind::PolarContour, false),
             vec![OptionMenu::Colorscale, OptionMenu::Colorbar]

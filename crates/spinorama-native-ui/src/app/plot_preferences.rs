@@ -105,55 +105,207 @@ impl SpinoramaApp {
             .map(str::to_owned);
         (line1, line2)
     }
+}
 
-    /// Active measurement `(source, license)` for plot footers and data exports.
-    pub(super) fn current_attribution(&self) -> (Option<String>, String) {
-        const DEFAULT_LICENSE: &str = "CC BY-NC-SA 4.0";
+const DEFAULT_LICENSE: &str = "CC BY-NC-SA 4.0";
+const DEFAULT_LICENSE_URL: &str = "https://creativecommons.org/licenses/by-nc-sa/4.0/";
+
+pub(super) fn matching_review_url<'a>(
+    origin: &str,
+    version: &str,
+    links: impl Iterator<Item = (&'a str, &'a str)>,
+) -> Option<String> {
+    let valid_url = |raw: &str| {
+        reqwest::Url::parse(raw)
+            .ok()
+            .filter(|url| matches!(url.scheme(), "http" | "https"))
+            .map(|url| url.to_string())
+    };
+    let origin_lc = origin.to_ascii_lowercase();
+    let stripped_origin = origin_lc.strip_prefix("vendors-").unwrap_or(&origin_lc);
+    let version_stem = version
+        .split(['-', '_'])
+        .next()
+        .unwrap_or(version)
+        .to_ascii_lowercase();
+    let mut candidates = Vec::new();
+    for (key, url) in links {
+        if let Some(parsed) = valid_url(url) {
+            if key.is_empty() {
+                return Some(parsed);
+            }
+            candidates.push((key.to_ascii_lowercase(), parsed));
+        }
+    }
+    let matches_origin = |key: &str| -> bool {
+        if origin_lc == "asr" {
+            key == "asr"
+        } else if origin_lc == "erinsaudiocorner" {
+            key == "eac" || key == "erinsaudiocorner"
+        } else if origin_lc.starts_with("vendors-") {
+            key == "vendor" || key == "white_paper" || key == stripped_origin
+        } else {
+            key == origin_lc
+                || key == stripped_origin
+                || (!version_stem.is_empty() && key == version_stem)
+        }
+    };
+    candidates
+        .into_iter()
+        .find_map(|(key, url)| matches_origin(&key).then_some(url))
+}
+
+fn attribution_license_url(raw: Option<&str>) -> Option<String> {
+    if let Some(raw) = raw
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("unknown"))
+    {
+        if let Ok(url) = reqwest::Url::parse(raw)
+            && matches!(url.scheme(), "http" | "https")
+            && url.host_str().is_some()
+        {
+            return Some(url.to_string());
+        }
+        if raw.to_ascii_uppercase().contains("CC BY-NC-SA") {
+            return Some(DEFAULT_LICENSE_URL.to_owned());
+        }
+        return None;
+    }
+    Some(DEFAULT_LICENSE_URL.to_owned())
+}
+
+pub(super) struct PlotAttribution {
+    pub(super) origin: Option<String>,
+    pub(super) review_url: Option<String>,
+    pub(super) license_url: Option<String>,
+    pub(super) license_text: String,
+}
+
+impl SpinoramaApp {
+    pub(super) fn current_attribution_details(&self) -> PlotAttribution {
         if self.page == Page::HeadphoneDetail {
-            return match self.headphones.active_attribution() {
-                Some((origin, license)) => {
-                    let license = license
+            return match self.headphones.active_attribution_details() {
+                Some((origin, review_url, license)) => {
+                    let license_url = attribution_license_url(license.as_deref());
+                    let license_text = license
                         .as_deref()
                         .map(str::trim)
                         .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("unknown"))
                         .unwrap_or(DEFAULT_LICENSE)
                         .to_owned();
-                    (Some(origin), license)
+                    PlotAttribution {
+                        origin: Some(origin),
+                        review_url,
+                        license_url,
+                        license_text,
+                    }
                 }
-                None => (None, DEFAULT_LICENSE.to_owned()),
+                None => PlotAttribution {
+                    origin: None,
+                    review_url: None,
+                    license_url: Some(DEFAULT_LICENSE_URL.to_owned()),
+                    license_text: DEFAULT_LICENSE.to_owned(),
+                },
             };
         }
         if let Some(catalog) = self.browse_catalog()
             && let Some(selected) = self.current_catalog_measurement(catalog)
         {
             let origin = crate::catalog::origin_label(&selected.origin, &selected.version, false);
-            let license = catalog
-                .measurement_summary(&selected.speaker, Some(&selected.version))
-                .and_then(|d| d.license())
+            let summary = catalog.measurement_summary(&selected.speaker, Some(&selected.version));
+            let review_url = summary.and_then(|d| {
+                matching_review_url(&selected.origin, &selected.version, d.review_links())
+            });
+            let raw_license = summary.and_then(|d| d.license());
+            let license_url = attribution_license_url(raw_license);
+            let license_text = raw_license
                 .map(str::trim)
                 .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("unknown"))
-                .unwrap_or(DEFAULT_LICENSE);
-            return (Some(origin.to_owned()), license.to_owned());
+                .unwrap_or(DEFAULT_LICENSE)
+                .to_owned();
+            return PlotAttribution {
+                origin: Some(origin.to_owned()),
+                review_url,
+                license_url,
+                license_text,
+            };
         }
-        (None, DEFAULT_LICENSE.to_owned())
+        PlotAttribution {
+            origin: None,
+            review_url: None,
+            license_url: Some(DEFAULT_LICENSE_URL.to_owned()),
+            license_text: DEFAULT_LICENSE.to_owned(),
+        }
     }
 
-    /// Compact attribution footer rendered below interactive plots.
+    /// Active measurement `(source, license)` for data exports.
+    pub(super) fn current_attribution(&self) -> (Option<String>, String) {
+        let details = self.current_attribution_details();
+        (details.origin, details.license_text)
+    }
+
+    /// Compact attribution footer rendered below interactive plots:
+    /// `Data <Origin> - License` with clickable review and license links.
     pub(super) fn plot_attribution_footer(&self, cx: &gpui::App) -> Div {
-        let (source, license) = self.current_attribution();
-        let text = match source {
-            Some(origin) if !origin.is_empty() => {
-                format!("Data: spinorama.org · {origin} · {license}")
-            }
-            _ => format!("Data: spinorama.org · {license}"),
+        let theme = cx.theme();
+        let details = self.current_attribution_details();
+        let source_label = details
+            .origin
+            .filter(|origin| !origin.is_empty())
+            .unwrap_or_else(|| "spinorama.org".to_owned());
+        let source_el: gpui::AnyElement = if let Some(url) = details.review_url {
+            let aria = format!("Open {source_label} review");
+            div()
+                .id("plot-attribution-source")
+                .debug_selector(|| "plot-attribution-source".into())
+                .role(gpui::Role::Link)
+                .aria_label(aria)
+                .text_color(theme.accent)
+                .underline()
+                .cursor_pointer()
+                .on_click(move |_, _, cx| crate::links::open_website(&url, cx))
+                .child(source_label)
+                .into_any_element()
+        } else {
+            div()
+                .id("plot-attribution-source")
+                .debug_selector(|| "plot-attribution-source".into())
+                .child(source_label)
+                .into_any_element()
+        };
+        let license_el: gpui::AnyElement = if let Some(url) = details.license_url {
+            div()
+                .id("plot-attribution-license")
+                .debug_selector(|| "plot-attribution-license".into())
+                .role(gpui::Role::Link)
+                .aria_label("Open measurement license")
+                .text_color(theme.accent)
+                .underline()
+                .cursor_pointer()
+                .on_click(move |_, _, cx| crate::links::open_website(&url, cx))
+                .child("License")
+                .into_any_element()
+        } else {
+            div()
+                .id("plot-attribution-license")
+                .debug_selector(|| "plot-attribution-license".into())
+                .child("License")
+                .into_any_element()
         };
         div()
+            .debug_selector(|| "plot-attribution-footer".into())
             .w_full()
             .px_2()
             .py(gpui::px(2.0))
+            .flex()
+            .flex_wrap()
+            .items_center()
             .text_xs()
-            .text_color(cx.theme().text_muted)
-            .child(text)
+            .text_color(theme.text_muted)
+            .child("Data ")
+            .child(source_el)
+            .child(" - ")
+            .child(license_el)
     }
 
     /// Unified graph actions dropdown (Compare, Export, Gallery, Pin, Inspect, Chart notes)
@@ -467,7 +619,6 @@ impl SpinoramaApp {
         self.contour_inspection = Default::default();
         self.surface_fit = Default::default();
         self.sphere_fit = Default::default();
-        self.camera_controls_open = false;
         self.orbit_touches = Default::default();
         self.close_display_panel();
         self.reset_plot_controls();
@@ -484,6 +635,11 @@ impl SpinoramaApp {
         self.page == Page::Speaker && !self.chart_only && self.selected_version.is_some()
     }
 
+    pub(super) fn is_details_only_graph(graph: &crate::types::GraphDef) -> bool {
+        matches!(graph.measurement, "spider" | "eq_compare")
+            || graph.measurement.starts_with("filters_")
+    }
+
     pub(super) fn ordered_speaker_graphs(&self) -> Vec<usize> {
         let mut order: Vec<_> = self
             .local_state
@@ -491,9 +647,17 @@ impl SpinoramaApp {
             .pinned_graphs
             .iter()
             .filter_map(GraphPin::index)
+            .filter(|&index| {
+                let graph = &GRAPH_CATALOG[index];
+                PlotFamily::for_graph(graph) != PlotFamily::Headphone
+                    && !Self::is_details_only_graph(graph)
+            })
             .collect();
         for (index, graph) in GRAPH_CATALOG.iter().enumerate() {
-            if PlotFamily::for_graph(graph) != PlotFamily::Headphone && !order.contains(&index) {
+            if PlotFamily::for_graph(graph) != PlotFamily::Headphone
+                && !Self::is_details_only_graph(graph)
+                && !order.contains(&index)
+            {
                 order.push(index);
             }
         }
@@ -515,14 +679,40 @@ impl SpinoramaApp {
         order
     }
 
+    pub(super) fn available_speaker_graphs(&self, measurement: &MeasurementRef) -> Vec<usize> {
+        if self.online_requests
+            && let Some(names) = self.gallery_inventory_names(measurement)
+        {
+            let mut order = self.ordered_speaker_graphs();
+            order.retain(|&index| {
+                let graph = &GRAPH_CATALOG[index];
+                names.iter().any(|name| {
+                    name == graph.measurement
+                        || (graph.measurement == "Early Reflections" && name == "CEA2034")
+                })
+            });
+            return order;
+        }
+        let catalog = self.browse_catalog();
+        if self.online_requests
+            && let Some(images) = catalog.and_then(|c| c.plot_images(measurement))
+            && images.is_empty()
+            && catalog.is_some_and(|c| {
+                c.measurement_is_restricted(&measurement.speaker, &measurement.version)
+            })
+        {
+            // Restricted measurements omit public plot_images; fall back to the
+            // standard speaker graph set until live inventory is loaded.
+            return self.ordered_speaker_graphs();
+        }
+        self.speaker_image_graphs(measurement)
+    }
+
     pub(super) fn speaker_graph_choices(&self) -> Vec<usize> {
-        let Some(measurement) = self
-            .selected_published_plot()
-            .filter(|_| !self.online_requests)
-        else {
+        let Some(measurement) = self.selected_published_plot() else {
             return self.ordered_speaker_graphs();
         };
-        let mut order = self.speaker_image_graphs(&measurement);
+        let mut order = self.available_speaker_graphs(&measurement);
         if let Some(current) = self.speaker_graph_index()
             && !order.contains(&current)
         {
@@ -531,19 +721,27 @@ impl SpinoramaApp {
         order
     }
 
-    pub(super) fn prefer_published_speaker_graph(&mut self, cx: &mut Context<Self>) {
-        if let Some(measurement) = self
-            .selected_published_plot()
-            .filter(|_| !self.online_requests)
+    pub(super) fn select_preferred_speaker_graph(&mut self) -> bool {
+        let Some(measurement) = self.selected_published_plot() else {
+            return false;
+        };
+        let order = self.available_speaker_graphs(&measurement);
+        if let Some(&first) = order.first()
+            && self
+                .speaker_graph_index()
+                .is_none_or(|current| !order.contains(&current))
         {
-            let order = self.speaker_image_graphs(&measurement);
-            if let Some(&first) = order.first()
-                && self
-                    .speaker_graph_index()
-                    .is_none_or(|current| !order.contains(&current))
-            {
-                self.show_speaker_graph(first, cx);
+            return self.select_speaker_graph(first);
+        }
+        false
+    }
+
+    pub(super) fn prefer_published_speaker_graph(&mut self, cx: &mut Context<Self>) {
+        if self.select_preferred_speaker_graph() {
+            if self.online_requests && self.page != Page::GraphGallery {
+                self.load_speaker_data(cx);
             }
+            cx.notify();
         }
     }
 
@@ -1216,6 +1414,164 @@ mod tests {
                     app.plot_defaults(PlotFamily::Spinorama).smooth,
                     SmoothOption::Oct6
                 );
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    async fn speaker_graph_dropdown_omits_details_only_and_missing_graphs(cx: &mut TestAppContext) {
+        cx.set_global(ThemeState::new());
+        cx.set_global(gpui_design::DesignSystemState::new());
+        let catalog = crate::catalog::Catalog::parse(
+            br#"{
+                "Moondrop MM3A": {
+                    "brand": "Moondrop",
+                    "default_measurement": "asr",
+                    "measurements": {
+                        "asr": {
+                            "origin": "ASR",
+                            "plot_images": {
+                                "reference": [
+                                    "CEA2034",
+                                    "On Axis",
+                                    "SPL Horizontal Contour",
+                                    "SPL Horizontal Contour 3D"
+                                ],
+                                "eq": []
+                            }
+                        },
+                        "eac": {
+                            "origin": "ErinsAudioCorner",
+                            "public_api": false,
+                            "plot_images": { "reference": [], "eq": [] }
+                        }
+                    }
+                }
+            }"#,
+        )
+        .unwrap();
+        let window = cx.add_window(|_, cx| {
+            let mut app = SpinoramaApp::new_offline(cx);
+            app.catalog = Some(catalog);
+            app.page = Page::Speaker;
+            app.selected_speaker = Some("Moondrop MM3A".into());
+            app.selected_version = Some("asr".into());
+            app.current_section = PlotSection::CEA2034;
+            app
+        });
+        window
+            .update(cx, |app, _, _| {
+                app.online_requests = true;
+                // Base speaker list never includes Details/EQ-only spider, eq_compare, or filters_*.
+                for index in app.ordered_speaker_graphs() {
+                    let m = GRAPH_CATALOG[index].measurement;
+                    assert!(
+                        m != "spider" && m != "eq_compare" && !m.starts_with("filters_"),
+                        "unexpected details-only graph in speaker list: {m}"
+                    );
+                }
+
+                // Online public measurement filters to existing plot_images (omitting Group Delay, etc.).
+                let labels: Vec<&str> = app
+                    .speaker_graph_choices()
+                    .into_iter()
+                    .map(|i| GRAPH_CATALOG[i].label)
+                    .collect();
+                assert_eq!(
+                    labels,
+                    vec![
+                        "CEA2034 (Spinorama)",
+                        "On Axis",
+                        "SPL Horizontal Contour",
+                        "SPL Horizontal Contour 3D",
+                    ]
+                );
+
+                // Restricted measurement with empty public plot_images falls back to standard speaker
+                // graphs rather than an empty dropdown, while still omitting details-only graphs.
+                app.selected_version = Some("eac".into());
+                let restricted_choices = app.speaker_graph_choices();
+                assert_eq!(restricted_choices.len(), app.ordered_speaker_graphs().len());
+                assert!(
+                    restricted_choices
+                        .iter()
+                        .all(|&i| { !SpinoramaApp::is_details_only_graph(&GRAPH_CATALOG[i]) })
+                );
+
+                // When live API inventory is loaded, dropdown narrows to that exact inventory.
+                let eac_ref = app.selected_published_plot().unwrap();
+                app.set_gallery_inventory(eac_ref, vec!["CEA2034".into(), "On Axis".into()]);
+                let live_labels: Vec<&str> = app
+                    .speaker_graph_choices()
+                    .into_iter()
+                    .map(|i| GRAPH_CATALOG[i].label)
+                    .collect();
+                assert_eq!(
+                    live_labels,
+                    vec!["CEA2034 (Spinorama)", "On Axis", "Early Reflections"]
+                );
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    async fn attribution_footer_links_origin_review_and_license_without_raw_urls(
+        cx: &mut TestAppContext,
+    ) {
+        cx.set_global(ThemeState::new());
+        cx.set_global(gpui_design::DesignSystemState::new());
+        let catalog = crate::catalog::Catalog::parse(
+            br#"{
+                "Moondrop MM3A": {
+                    "brand": "Moondrop",
+                    "default_measurement": "asr",
+                    "measurements": {
+                        "asr": {
+                            "origin": "ASR",
+                            "reviews": {
+                                "asr": "https://www.audiosciencereview.com/forum/index.php?threads/moondrop-mm3a.74378/",
+                                "cuc": "https://youtu.be/1JHwAFE459Q"
+                            },
+                            "license": "https://www.spinorama.org/speakers/Moondrop%20MM3A/ASR/asr/measurement-license.txt"
+                        },
+                        "vendor": {
+                            "origin": "Vendors-Moondrop",
+                            "reviews": {
+                                "asr": "https://www.audiosciencereview.com/forum/index.php?threads/moondrop-mm3a.74378/"
+                            }
+                        }
+                    }
+                }
+            }"#,
+        )
+        .unwrap();
+        let window = cx.add_window(|_, cx| {
+            let mut app = SpinoramaApp::new_offline(cx);
+            app.catalog = Some(catalog);
+            app.page = Page::Speaker;
+            app.selected_speaker = Some("Moondrop MM3A".into());
+            app.selected_version = Some("asr".into());
+            app
+        });
+        window
+            .update(cx, |app, _, _| {
+                let asr = app.current_attribution_details();
+                assert_eq!(asr.origin.as_deref(), Some("Audio Science Review"));
+                assert_eq!(
+                    asr.review_url.as_deref(),
+                    Some("https://www.audiosciencereview.com/forum/index.php?threads/moondrop-mm3a.74378/")
+                );
+                assert_eq!(
+                    asr.license_url.as_deref(),
+                    Some("https://www.spinorama.org/speakers/Moondrop%20MM3A/ASR/asr/measurement-license.txt")
+                );
+
+                // Vendor measurement does not borrow ASR's review link and falls back to CC license URL.
+                app.selected_version = Some("vendor".into());
+                let vendor = app.current_attribution_details();
+                assert_eq!(vendor.origin.as_deref(), Some("Moondrop"));
+                assert_eq!(vendor.review_url, None);
+                assert_eq!(vendor.license_url.as_deref(), Some(DEFAULT_LICENSE_URL));
             })
             .unwrap();
     }

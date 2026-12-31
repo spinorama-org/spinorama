@@ -859,40 +859,58 @@ impl SpinoramaApp {
                     )
                 })
             });
-        let menus = [
-            OptionMenu::Legend,
-            OptionMenu::LegendLabels,
-            OptionMenu::PairedArrangement,
-            OptionMenu::TextSize,
-            OptionMenu::LineWidth,
-            OptionMenu::Palette,
-            OptionMenu::Smooth,
-            OptionMenu::SplRange,
-        ]
-        .into_iter()
-        .filter(|&menu| match menu {
-            OptionMenu::LegendLabels => {
-                target == DisplayTarget::Compare
-                    && options.legend
-                    && !group_delay
-                    && self.comparison_has_legend_aliases()
-            }
-            OptionMenu::PairedArrangement => {
-                target == DisplayTarget::Compare && self.compare.uses_paired_charts()
-            }
-            OptionMenu::LineWidth => has_strokes,
-            OptionMenu::Smooth => !statistics,
-            OptionMenu::SplRange => {
-                !statistics
-                    && (target != DisplayTarget::Compare
-                        || (!self.compare.difference_open && !group_delay))
-            }
-            _ => true,
-        })
-        .collect::<Vec<_>>();
+        let contour_family = matches!(target, DisplayTarget::Compare | DisplayTarget::Similar)
+            && self.display_preferences(target).0 == PlotFamily::Contour;
+        let menus = if contour_family {
+            vec![
+                OptionMenu::Colorscale,
+                OptionMenu::PairedArrangement,
+                OptionMenu::TextSize,
+            ]
+            .into_iter()
+            .filter(|&menu| match menu {
+                OptionMenu::PairedArrangement => {
+                    target == DisplayTarget::Compare && self.compare.uses_paired_charts()
+                }
+                _ => true,
+            })
+            .collect::<Vec<_>>()
+        } else {
+            [
+                OptionMenu::Legend,
+                OptionMenu::LegendLabels,
+                OptionMenu::PairedArrangement,
+                OptionMenu::TextSize,
+                OptionMenu::LineWidth,
+                OptionMenu::Palette,
+                OptionMenu::Smooth,
+                OptionMenu::SplRange,
+            ]
+            .into_iter()
+            .filter(|&menu| match menu {
+                OptionMenu::LegendLabels => {
+                    target == DisplayTarget::Compare
+                        && options.legend
+                        && !group_delay
+                        && self.comparison_has_legend_aliases()
+                }
+                OptionMenu::PairedArrangement => {
+                    target == DisplayTarget::Compare && self.compare.uses_paired_charts()
+                }
+                OptionMenu::LineWidth => has_strokes,
+                OptionMenu::Smooth => !statistics,
+                OptionMenu::SplRange => {
+                    !statistics
+                        && (target != DisplayTarget::Compare
+                            || (!self.compare.difference_open && !group_delay))
+                }
+                _ => true,
+            })
+            .collect::<Vec<_>>()
+        };
         let id = format!("{prefix}-display-panel");
         let show_overlay_toggles =
-            matches!(target, DisplayTarget::Compare | DisplayTarget::Similar);
+            !contour_family && matches!(target, DisplayTarget::Compare | DisplayTarget::Similar);
         let controls = div()
             .id(format!("{prefix}-display-controls"))
             .min_h_0()
@@ -900,6 +918,17 @@ impl SpinoramaApp {
             .flex()
             .flex_col()
             .gap_2()
+            .when(contour_family, |el| {
+                el.child(
+                    div()
+                        .flex()
+                        .flex_shrink_0()
+                        .flex_wrap()
+                        .gap_2()
+                        .child(self.render_option_toggle(OptionMenu::Colorbar, cx))
+                        .child(self.render_option_toggle(OptionMenu::ContourBands, cx)),
+                )
+            })
             .when(show_overlay_toggles, |el| {
                 el.child(
                     div()
@@ -918,7 +947,7 @@ impl SpinoramaApp {
                     .flex_shrink_0()
                     .gap_2()
                     .child(self.render_option_toggle(OptionMenu::Grid, cx))
-                    .when(!statistics, |el| {
+                    .when(!statistics && !contour_family, |el| {
                         el.child(self.render_option_toggle(OptionMenu::Markers, cx))
                     }),
             )
@@ -1234,16 +1263,6 @@ impl SpinoramaApp {
             && let Some(legend) = menus.iter().position(|&menu| menu == OptionMenu::Legend)
         {
             menus.insert(legend + 1, OptionMenu::LegendLabels);
-        }
-        if matches!(
-            self.contour_view(),
-            Some(
-                contour_views::ContourView::Map
-                    | contour_views::ContourView::Surface
-                    | contour_views::ContourView::Radiation
-            )
-        ) {
-            menus.insert(2, OptionMenu::ContourBands);
         }
         if kind == OptionMenuKind::GenericFreq {
             if group_delay_available {

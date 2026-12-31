@@ -624,17 +624,17 @@ impl SpinoramaApp {
                     .text_size(px(ds.typography.small_size * s))
                     .text_color(theme.text_muted)
                     .child(range_info),
-            )
-            .child(self.render_camera_controls(OrbitPlot::Globe, cx));
+            );
         // In short, wide windows, keep inspection controls beside the globe.
         // Reserve at least as much width for the scene as for the controls.
         const CONTROLS_WIDTH: f32 = 260.0;
         let side_controls = self.compact_contour_views()
             && self.content_width >= CONTROLS_WIDTH * 2.0 + ds.spacing.control_gap;
+        let inset_px = self.viewport.side_margin;
         let scale_width = if side_controls {
             self.content_width - CONTROLS_WIDTH - ds.spacing.control_gap
         } else {
-            self.content_width
+            (self.content_width - 2.0 * inset_px).max(160.0)
         };
         let colorbar = display.colorbar.then(|| {
             div()
@@ -647,6 +647,7 @@ impl SpinoramaApp {
                     "SPL color scale, minus 30 to plus 3 decibels"
                 })
                 .flex_none()
+                .when(!side_controls && inset_px > 0.0, |el| el.px(px(inset_px)))
                 .child(render_contour_colorbar(
                     ColorbarLayout::new(
                         display,
@@ -677,11 +678,22 @@ impl SpinoramaApp {
                         .child(surface_view)
                         .children(colorbar),
                 )
-                .child(controls.flex_col().w(px(CONTROLS_WIDTH)).gap_1())
+                .child(
+                    controls
+                        .flex_col()
+                        .w(px(CONTROLS_WIDTH))
+                        .when(inset_px > 0.0, |el| el.pr(px(inset_px)))
+                        .gap_1(),
+                )
         } else {
             layout
                 .flex_col()
-                .child(controls.flex_wrap().items_center())
+                .child(
+                    controls
+                        .flex_wrap()
+                        .items_center()
+                        .when(inset_px > 0.0, |el| el.px(px(inset_px))),
+                )
                 .child(surface_view)
                 .children(colorbar)
         }

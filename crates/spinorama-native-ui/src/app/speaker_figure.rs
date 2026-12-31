@@ -62,16 +62,28 @@ impl SpeakerFigure {
 impl RenderOnce for SpeakerFigure {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let app = self.app.read(cx);
-        let (width, height) = super::gallery::figure_size(
-            self.width,
-            (app.content_height - super::navigation::TOOLBAR_HEIGHT).max(1.),
-        );
+        let def = graph_for_measurement(&self.graph);
+        let (width, height) = match def.map(|d| d.renderer) {
+            Some(GraphRenderer::Subplot) => {
+                let width = self.width.max(1.);
+                let height = (width * 1.64).clamp(480., 1400.);
+                (width, height)
+            }
+            Some(GraphRenderer::PolarChart) => {
+                let width = self.width.max(1.);
+                let height = width.min(460.);
+                (width, height)
+            }
+            _ => super::gallery::figure_size(
+                self.width,
+                (app.content_height - super::navigation::TOOLBAR_HEIGHT).max(1.),
+            ),
+        };
         let public = app.has_public_figure_source(&self.measurement);
         let restricted = app.browse_catalog().is_some_and(|catalog| {
             catalog.measurement_is_restricted(&self.measurement.speaker, &self.measurement.version)
         });
         let assets = app.public_assets();
-        let def = graph_for_measurement(&self.graph);
         let options = crate::types::GraphDisplayOptions {
             // Each thumbnail represents its named graph, including the separate Group Delay graph.
             group_delay: false,
@@ -254,7 +266,17 @@ pub(super) fn plot_preview(
             render_generic_bars(&plot, &hidden, width, height, &theme, options.grid)
         }
         GraphRenderer::PolarChart => {
-            render_generic_polar(&plot, &hidden, width.min(height), &theme, Some(&options))
+            div()
+                .w(px(width))
+                .flex()
+                .justify_center()
+                .child(render_generic_polar(
+                    &plot,
+                    &hidden,
+                    width.min(height),
+                    &theme,
+                    Some(&options),
+                ))
         }
         _ => render_generic_subplots(&plot, def, &hidden, width, height, &theme, &options),
     }
