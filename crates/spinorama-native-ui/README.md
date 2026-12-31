@@ -657,13 +657,12 @@ Match the `wasm-bindgen` CLI to the library version in `Cargo.lock`. Run these
 commands from the repository root.
 
 ```sh
-cargo +nightly --config crates/spinorama-native-ui/wasm-target.toml \
-  build -Z build-std=std,panic_abort --release --locked --target wasm32-unknown-unknown \
-  -p spinorama-native-ui --bin spinorama
-wasm-bindgen --target web --out-dir build/native/wasm \
-  target/wasm32-unknown-unknown/release/spinorama.wasm
-cp crates/spinorama-native-ui/index.html build/native/wasm/index.html
+just build-wasm
 ```
+
+This builds `wasm-release`, runs `wasm-bindgen` and `wasm-opt`, stages the deferred fonts,
+hashes the JS/WASM filenames, and renders `crates/spinorama-native-ui/web/index.html` into
+`build/wasm/index.html`.
 
 Serve `build/native/wasm` and open `index.html` in a browser with WebGPU.
 Serve the files with

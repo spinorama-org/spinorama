@@ -21,7 +21,7 @@ jobs:
           persist-credentials: false
       - run: rustup default 1.100.0
       - uses: Swatinem/rust-cache@v2
-      - run: cargo test --locked -p spinorama-native-ui --lib
+      - run: cargo test --locked -p spinorama-native-ui
       - run: cargo clippy --locked -p spinorama-native-ui --all-targets --features capture-bench -- -D warnings
 
   visual:

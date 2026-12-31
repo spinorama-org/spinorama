@@ -47,10 +47,13 @@ const MIME = {
 };
 
 const VIEWPORTS = [
-  { name: "desktop-1440", width: 1440, height: 900, scale: 1 },
-  { name: "desktop-2560", width: 2560, height: 1440, scale: 1 },
-  { name: "tablet-1024", width: 1024, height: 768, scale: 2 },
-  { name: "phone-390", width: 390, height: 844, scale: 2 },
+  { name: "desktop-1440", width: 1440, height: 900, scale: 1, colorScheme: "light" },
+  { name: "desktop-2560", width: 2560, height: 1440, scale: 1, colorScheme: "light" },
+  { name: "tablet-1024", width: 1024, height: 768, scale: 2, colorScheme: "light" },
+  { name: "phone-390", width: 390, height: 844, scale: 2, colorScheme: "light" },
+  { name: "phone-390-dark", width: 390, height: 844, scale: 2, colorScheme: "dark" },
+  { name: "phone-small-320", width: 320, height: 568, scale: 2, colorScheme: "light" },
+  { name: "phone-landscape-780", width: 780, height: 360, scale: 2, colorScheme: "light" },
 ];
 
 const server = http.createServer((req, res) => {
@@ -83,20 +86,25 @@ const failures = [];
 
 let browser;
 try {
+  const launchArgs = [
+    "--enable-unsafe-webgpu",
+    "--enable-features=Vulkan,WebGPU",
+  ];
+  if (process.platform === "darwin") {
+    launchArgs.push("--use-angle=metal");
+  }
   browser = await chromium.launch({
     headless: true,
-    args: [
-      "--enable-unsafe-webgpu",
-      "--use-angle=metal",
-      "--enable-features=Vulkan,WebGPU",
-    ],
+    args: launchArgs,
   });
 
   for (const vp of VIEWPORTS) {
-    const page = await browser.newPage({
+    const context = await browser.newContext({
       viewport: { width: vp.width, height: vp.height },
       deviceScaleFactor: vp.scale,
+      colorScheme: vp.colorScheme,
     });
+    const page = await context.newPage();
     const pageErrors = [];
     const failedUrls = [];
     page.on("pageerror", (err) => pageErrors.push(err.message));
@@ -135,13 +143,44 @@ try {
       failedUrls,
     });
 
-    if (!status.ready || !status.hasCanvas || status.error || pageErrors.length > 0) {
+    if (
+      !status.ready ||
+      !status.hasCanvas ||
+      status.error ||
+      pageErrors.length > 0 ||
+      failedUrls.length > 0
+    ) {
       failures.push(
-        `${vp.name}: ready=${status.ready} canvas=${status.hasCanvas} error=${status.error} pageErrors=${JSON.stringify(pageErrors)}`,
+        `${vp.name}: ready=${status.ready} canvas=${status.hasCanvas} error=${status.error} pageErrors=${JSON.stringify(pageErrors)} failedUrls=${JSON.stringify(failedUrls)}`,
       );
     }
-    await page.close();
+    await context.close();
   }
+
+  // Verify direct /app/ load without WebGPU falls back cleanly instead of hanging.
+  const noGpuContext = await browser.newContext({
+    viewport: { width: 390, height: 844 },
+    deviceScaleFactor: 2,
+  });
+  const noGpuPage = await noGpuContext.newPage();
+  await noGpuPage.addInitScript(() => {
+    Object.defineProperty(navigator, "gpu", { value: undefined, configurable: true });
+  });
+  await noGpuPage.goto(`${baseUrl}?open=/speakers/KEF%20R3`, { waitUntil: "domcontentloaded" });
+  await noGpuPage.waitForFunction(
+    () =>
+      Boolean(document.querySelector("#gpui-status.error")) ||
+      window.location.search.includes("static=1"),
+    { timeout: 10000 },
+  );
+  const noGpuStatus = await noGpuPage.evaluate(() => ({
+    href: window.location.href,
+    hasFallbackLink: Boolean(document.querySelector("#gpui-status a[href*='static=1']")),
+  }));
+  if (!noGpuStatus.href.includes("static=1") && !noGpuStatus.hasFallbackLink) {
+    failures.push(`no-webgpu: expected static fallback redirect or link, got ${JSON.stringify(noGpuStatus)}`);
+  }
+  await noGpuContext.close();
 } finally {
   if (browser) await browser.close();
   server.close();

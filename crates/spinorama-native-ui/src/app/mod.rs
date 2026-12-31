@@ -131,6 +131,8 @@ mod headphone_target;
 mod headphones;
 mod history;
 mod icons;
+#[cfg(test)]
+mod layout_invariants;
 mod link_screen;
 mod local_measurement;
 mod measurement_picker;
@@ -152,6 +154,8 @@ mod speaker_filters;
 mod speaker_info;
 mod spinorama_app;
 mod stat_chart;
+#[cfg(test)]
+mod test_harness;
 mod text_input;
 
 #[cfg(any(target_os = "android", target_os = "ios"))]

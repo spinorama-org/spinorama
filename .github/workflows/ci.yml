@@ -57,6 +57,18 @@ jobs:
           RUSTUP_TOOLCHAIN: nightly
           CARGO_UNSTABLE_BUILD_STD: std,panic_abort
         run: cargo check --locked -p spinorama-native-ui --bin spinorama --target wasm32-unknown-unknown
+      - name: Validate web/index.html inline module script syntax
+        run: |
+          python3 -c '
+          import pathlib, re, subprocess, tempfile
+          html = pathlib.Path("crates/spinorama-native-ui/web/index.html").read_text(encoding="utf-8")
+          m = re.search(r"<script\s+type=\"module\">(.*?)</script>", html, re.S)
+          assert m, "missing inline module script in web/index.html"
+          with tempfile.NamedTemporaryFile("w", suffix=".mjs", delete=False) as f:
+              f.write(m.group(1))
+              path = f.name
+          subprocess.check_call(["node", "--check", path])
+          '
 
   configs-and-scripts:
     runs-on: ubuntu-24.04

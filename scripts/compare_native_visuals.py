@@ -9,6 +9,30 @@ from PIL import Image, ImageChops, ImageOps
 GOLDENS = Path(__file__).resolve().parents[1] / "crates/spinorama-native-ui/tests/visuals"
 SCREENS = ("ranking", "gallery", "full", "paired")
 VIEWPORTS = {"phone": (390, 844), "desktop": (1440, 720)}
+TILE_SIZE = 32
+MAX_FRAME_DIFF = 0.003
+MAX_TILE_DIFF = 0.15
+
+
+def max_tile_changed_fraction(changed, size):
+    """Return the highest changed-pixel fraction across 32x32 tiles.
+
+    A whole-frame 0.3% budget allows ~3,100 changed pixels on 1440x720, which can
+    hide a clipped axis label or broken icon. Checking tiles catches localized breaks.
+    """
+    width, height = size
+    worst = 0.0
+    for y in range(0, height, TILE_SIZE):
+        y2 = min(y + TILE_SIZE, height)
+        for x in range(0, width, TILE_SIZE):
+            x2 = min(x + TILE_SIZE, width)
+            tile = changed.crop((x, y, x2, y2))
+            area = (x2 - x) * (y2 - y)
+            if area > 0:
+                frac = tile.histogram()[255] / area
+                if frac > worst:
+                    worst = frac
+    return worst
 
 
 def compare(directory, *, matrix=False, approve=False):
@@ -33,12 +57,15 @@ def compare(directory, *, matrix=False, approve=False):
                     expected = expected.convert("RGB")
                 channels = ImageChops.difference(expected, actual).split()
                 delta = ImageChops.lighter(ImageChops.lighter(*channels[:2]), channels[2])
-                # Allow minor antialiasing. Large spatial changes such as a clipped legend fail.
+                # Allow minor antialiasing. Large spatial or localized tile changes fail.
                 changed = delta.point(lambda value: 255 if value > 24 else 0)
                 fraction = changed.histogram()[255] / (size[0] * size[1])
-                results[str(key)] = fraction
-                if fraction > 0.003:
-                    failures.append(f"{key} ({fraction:.2%} of pixels)")
+                tile_max = max_tile_changed_fraction(changed, size)
+                results[str(key)] = {"frame": fraction, "tile_max": tile_max}
+                if fraction > MAX_FRAME_DIFF or tile_max > MAX_TILE_DIFF:
+                    failures.append(
+                        f"{key} ({fraction:.2%} frame, {tile_max:.1%} worst {TILE_SIZE}px tile)"
+                    )
                     evidence = directory / "differences" / key.with_suffix("")
                     evidence.mkdir(parents=True, exist_ok=True)
                     expected.save(evidence / "baseline.png")
