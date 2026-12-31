@@ -257,6 +257,94 @@
       color: var(--text);
       text-decoration: underline;
     }
+    .news-box {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      box-shadow: var(--shadow);
+      margin: 0 0 36px;
+      overflow: hidden;
+    }
+    .news-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 14px 24px;
+      border-bottom: 1px solid var(--border);
+      background: var(--surface-hover);
+    }
+    .news-header-left {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .news-header h2 {
+      margin: 0;
+      font-size: 0.9rem;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--text);
+    }
+    .news-hint {
+      font-size: 0.82rem;
+      color: var(--muted);
+    }
+    .news-feed {
+      max-height: 220px;
+      overflow-y: auto;
+      overscroll-behavior: contain;
+      scrollbar-width: thin;
+      scrollbar-color: var(--border) transparent;
+    }
+    .news-feed:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: -2px;
+    }
+    .news-item {
+      padding: 20px 24px;
+      border-bottom: 1px solid var(--border);
+    }
+    .news-item:last-child {
+      border-bottom: 0;
+    }
+    .news-meta {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-bottom: 6px;
+    }
+    .news-date {
+      font-size: 0.84rem;
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+      color: var(--muted);
+    }
+    .news-title {
+      margin: 0 0 6px;
+      font-size: 1.18rem;
+      font-weight: 700;
+      letter-spacing: -0.015em;
+    }
+    .news-body {
+      margin: 0 0 12px;
+      color: var(--muted);
+      font-size: 0.95rem;
+    }
+    .news-links {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 14px;
+      font-size: 0.9rem;
+    }
+    @media (max-width: 780px) {
+      .news-header { padding: 12px 18px; }
+      .news-item { padding: 16px 18px; }
+      .news-feed { max-height: 260px; }
+    }
     footer {
       margin-top: 56px;
       text-align: center;
@@ -279,6 +367,61 @@
     url_audio_plugins = f"https://sotf{sub}.spinorama.org/audio-plugins"
     url_sonium = f"https://sonium{sub}.spinorama.org/"
     url_gpui = f"https://gpui-toolkit{sub}.spinorama.org/"
+    testflight_url = "https://testflight.apple.com/join/prXxpx6B"
+    news_items = [
+        {
+            "date": "2026-12-31",
+            "tag": "Release",
+            "title": "Spinorama 0.2.5 released — Desktop, Mobile & WebGPU",
+            "body": (
+                "Spinorama 0.2.5 brings a redesigned mobile and desktop GPUI interface, "
+                "edge-to-edge 3D directivity surfaces, 30° globe grids with 3 dB bands, "
+                "restored Details spider and EQ filter plots, clickable review and license "
+                "attribution, and Brotli-compressed WebGPU delivery. Now open on iOS via TestFlight."
+            ),
+            "links": [
+                ("Launch Web App →", f"{url_spinorama}app/", True),
+                ("iOS TestFlight ↗", testflight_url, False),
+                ("GitHub Release ↗", "https://github.com/spinorama-org/spinorama/releases/tag/v0.2.5", False),
+            ],
+        },
+        {
+            "date": "2026-12-25",
+            "tag": "Release",
+            "title": "Spinorama 0.2.4",
+            "body": (
+                "Upgraded GPUI and WebGPU rendering, interactive multi-speaker directivity "
+                "comparisons, and unified native packaging for macOS, Linux, Windows, iOS, and Android."
+            ),
+            "links": [
+                ("Release v0.2.4 ↗", "https://github.com/spinorama-org/spinorama/releases/tag/v0.2.4", False),
+            ],
+        },
+        {
+            "date": "2026-12-15",
+            "tag": "Release",
+            "title": "Spinorama 0.2.3",
+            "body": (
+                "Launched the GPUI WebGPU web preview alongside native desktop and mobile builds, "
+                "with interactive 3D directivity contours and globes."
+            ),
+            "links": [
+                ("Release v0.2.3 ↗", "https://github.com/spinorama-org/spinorama/releases/tag/v0.2.3", False),
+            ],
+        },
+        {
+            "date": "2026-12-10",
+            "tag": "Release",
+            "title": "Spinorama 0.2.2",
+            "body": (
+                "Public native Rust application release featuring offline speaker and headphone "
+                "catalog browsing, local AutoEQ optimization, and parametric EQ export."
+            ),
+            "links": [
+                ("Release v0.2.2 ↗", "https://github.com/spinorama-org/spinorama/releases/tag/v0.2.2", False),
+            ],
+        },
+    ]
   %>
   <main class="wrap">
     <header>
@@ -296,6 +439,35 @@
         native Rust interfaces, and developer tools.
       </p>
     </header>
+
+    <section class="news-box" aria-labelledby="news-heading">
+      <div class="news-header">
+        <div class="news-header-left">
+          <h2 id="news-heading">News</h2>
+          <span class="pill">Latest</span>
+        </div>
+        <span class="news-hint">Scroll for older updates &darr;</span>
+      </div>
+      <div class="news-feed" tabindex="0" role="region" aria-label="News archive">
+        % for item in news_items:
+        <article class="news-item">
+          <div class="news-meta">
+            <time class="news-date" datetime="${item['date']}">${item['date']}</time>
+            <span class="pill">${item['tag']}</span>
+          </div>
+          <h3 class="news-title">${item['title']}</h3>
+          <p class="news-body">${item['body']}</p>
+          % if item['links']:
+          <div class="news-links">
+            % for label, href, primary in item['links']:
+            <a class="${'btn-primary' if primary else 'link-subtle'}" href="${href}"${' rel="noopener noreferrer"' if href.startswith('https://testflight.') else ''}>${label}</a>
+            % endfor
+          </div>
+          % endif
+        </article>
+        % endfor
+      </div>
+    </section>
 
     <section class="grid" aria-label="Projects">
       <article class="card">
