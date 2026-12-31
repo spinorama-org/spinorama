@@ -4863,8 +4863,6 @@ impl SpinoramaApp {
         self.frequency_inspection.reset_view();
         self.contour_inspection.clear_point();
         self.freq_spl_zoom.reset();
-        self.spl_contour_zoom.reset();
-        self.directivity_contour_zoom.reset();
     }
 }
 

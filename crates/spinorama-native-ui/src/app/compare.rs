@@ -3271,49 +3271,6 @@ pub(super) fn paired_data_views(
         ))
 }
 
-fn render_paired_colorbar(
-    options: GraphDisplayOptions,
-    bar_width: f32,
-    theme: &gpui_ui_kit::theme::Theme,
-) -> Div {
-    let color_scale = options.contour_palette.color_scale();
-    let steps = 44usize;
-    let bar_width = bar_width.clamp(120.0, 320.0);
-    let label_size = (10.0 * options.text_size.scale()).clamp(9.0, 14.0);
-    div()
-        .flex()
-        .flex_col()
-        .items_center()
-        .gap_1()
-        .child(
-            div()
-                .flex()
-                .w(px(bar_width))
-                .h(px(10.0))
-                .rounded_sm()
-                .overflow_hidden()
-                .border_1()
-                .border_color(theme.border)
-                .children((0..steps).map(|i| {
-                    let t = i as f64 / (steps - 1) as f64;
-                    let color = color_scale(t).to_rgba();
-                    div().flex_1().h_full().bg(color)
-                })),
-        )
-        .child(
-            div()
-                .w(px(bar_width))
-                .flex()
-                .justify_between()
-                .text_size(px(label_size))
-                .text_color(theme.text_secondary)
-                .child("-30 dB")
-                .child("-15 dB")
-                .child("0 dB")
-                .child("+3 dB"),
-        )
-}
-
 fn render_paired_contour_2d(
     grid: &crate::api::ContourPlotData,
     width: f32,
@@ -3321,12 +3278,6 @@ fn render_paired_contour_2d(
     options: GraphDisplayOptions,
     theme: &gpui_ui_kit::theme::Theme,
 ) -> Div {
-    if grid.freq_count == 0 || grid.angle_count == 0 {
-        return div()
-            .text_sm()
-            .text_color(theme.text_secondary)
-            .child("No contour data available for this measurement.");
-    }
     let colors = ContourColors {
         palette: options.contour_palette,
         bands: options.contour_bands,
@@ -3337,126 +3288,8 @@ fn render_paired_contour_2d(
             .text_color(theme.text_secondary)
             .child("No contour data available for this measurement.");
     };
-    let image = Arc::new(RenderImage::new(vec![image::Frame::new(rgba)]));
-    let axis_theme = ChartTheme::from_theme(theme);
-    let scale = options.text_size.scale();
-    let label_sz = (10.5 * scale).clamp(9.0, 14.0);
-    let title_sz = (11.5 * scale).clamp(10.0, 15.0);
-
-    let freq_min = grid
-        .freq
-        .iter()
-        .copied()
-        .fold(f64::INFINITY, f64::min)
-        .max(20.0);
-    let freq_max = grid
-        .freq
-        .iter()
-        .copied()
-        .fold(f64::NEG_INFINITY, f64::max)
-        .min(20_000.0);
-    let log_freq_min = freq_min.ln();
-    let log_freq_max = freq_max.max(freq_min * 1.01).ln();
-
-    let angle_min = grid.angles.iter().copied().fold(f64::INFINITY, f64::min);
-    let angle_max = grid
-        .angles
-        .iter()
-        .copied()
-        .fold(f64::NEG_INFINITY, f64::max);
-
-    let freq_ticks: Vec<f64> = [
-        20.0_f64, 50.0, 100.0, 200.0, 500.0, 1000.0, 2000.0, 5000.0, 10_000.0, 20_000.0,
-    ]
-    .into_iter()
-    .filter(|&f| f >= freq_min * 0.99 && f <= freq_max * 1.01)
-    .map(f64::ln)
-    .collect();
-    let angle_ticks: Vec<f64> = (-180..=180)
-        .step_by(60)
-        .map(f64::from)
-        .filter(|&a| a >= angle_min && a <= angle_max)
-        .collect();
-
-    let y_axis = AxisConfig::left()
-        .with_tick_values(angle_ticks)
-        .with_formatter(|a| format!("{a:.0}°"))
-        .with_title("Angle (°)")
-        .with_label_font_size(label_sz)
-        .with_title_font_size(title_sz);
-    let x_axis = AxisConfig::bottom()
-        .with_tick_values(freq_ticks)
-        .with_formatter(|log_f| {
-            let f = log_f.exp();
-            if f >= 1000.0 {
-                format!("{:.0}k", f / 1000.0)
-            } else {
-                format!("{f:.0}")
-            }
-        })
-        .with_title("Frequency (Hz)")
-        .with_label_font_size(label_sz)
-        .with_title_font_size(title_sz);
-
-    let colorbar_h = if options.colorbar { 30.0 } else { 0.0 };
-    let y_axis_w = y_axis.total_size();
-    let x_axis_h = x_axis.total_size();
-    let max_field_w = (width - y_axis_w).max(120.0);
-    let max_field_h = (height - x_axis_h - colorbar_h - 8.0).max(120.0);
-    let (field_w, field_h) = spinorama_dsp::plot_style::fit_aspect_box(
-        max_field_w,
-        max_field_h,
-        spinorama_dsp::plot_style::FREQ_PLOT_ASPECT,
-        120.0,
-    );
-
-    let x_scale = LinearScale::new()
-        .domain(log_freq_min, log_freq_max)
-        .range(0.0, f64::from(field_w));
-    let y_scale = LinearScale::new()
-        .domain(angle_min, angle_max)
-        .range(f64::from(field_h), 0.0);
-
-    div()
-        .w_full()
-        .flex()
-        .flex_col()
-        .items_center()
-        .gap_1()
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .child(
-                    div()
-                        .flex()
-                        .items_start()
-                        .child(render_axis(&y_scale, &y_axis, field_h, &axis_theme))
-                        .child(
-                            div()
-                                .w(px(field_w))
-                                .h(px(field_h))
-                                .border_1()
-                                .border_color(theme.border)
-                                .overflow_hidden()
-                                .child(
-                                    img(image)
-                                        .w(px(field_w))
-                                        .h(px(field_h))
-                                        .object_fit(ObjectFit::Fill),
-                                ),
-                        ),
-                )
-                .child(div().pl(px(y_axis_w)).child(render_axis(
-                    &x_scale,
-                    &x_axis,
-                    field_w,
-                    &axis_theme,
-                ))),
-        )
-        .when(options.colorbar, |el| {
-            el.child(render_paired_colorbar(options, field_w * 0.75, theme))
-        })
+    let raster = Arc::new(RenderImage::new(vec![image::Frame::new(rgba)]));
+    super::render_contour_2d_preview(grid, raster, options, (width, height), theme)
 }
 
 fn render_paired_globe(
@@ -3470,143 +3303,20 @@ fn render_paired_globe(
         palette: options.contour_palette,
         bands: options.contour_bands,
     };
+    let Some(axes) = contour_views::ContourAxes::from_grid(grid) else {
+        return div()
+            .text_sm()
+            .text_color(theme.text_secondary)
+            .child("No globe data available for this measurement.");
+    };
     let Some(rgba) = contour_views::preview_raster(grid, colors, true) else {
         return div()
             .text_sm()
             .text_color(theme.text_secondary)
             .child("No globe data available for this measurement.");
     };
-    let image = Arc::new(RenderImage::new(vec![image::Frame::new(rgba)]));
-    let colorbar_h = if options.colorbar { 30.0 } else { 0.0 };
-    let label_margin = 20.0;
-    let size = width.min(height - colorbar_h - 8.0).max(140.0);
-    let disc = (size - 2.0 * label_margin).max(100.0);
-    let label_size = (10.0 * options.text_size.scale()).clamp(9.0, 13.0);
-    let grid_color = Hsla::from(theme.border);
-
-    let freq_min = grid
-        .freq
-        .iter()
-        .copied()
-        .fold(f64::INFINITY, f64::min)
-        .max(20.0);
-    let freq_max = grid
-        .freq
-        .iter()
-        .copied()
-        .fold(f64::NEG_INFINITY, f64::max)
-        .min(20_000.0);
-    let log_min = freq_min.ln();
-    let log_max = freq_max.max(freq_min * 1.01).ln();
-    let radius = disc * 0.5;
-    let radii: Vec<f32> = [100.0_f64, 1000.0, 10_000.0]
-        .into_iter()
-        .filter(|&f| f > freq_min && f < freq_max)
-        .map(|f| (((f.ln() - log_min) / (log_max - log_min)) as f32) * radius)
-        .collect();
-
-    let overlay = canvas(
-        move |_bounds, _window, _cx| radii.clone(),
-        move |bounds, radii, window, _cx| {
-            let cx_f: f32 = f32::from(bounds.origin.x) + disc * 0.5;
-            let cy_f: f32 = f32::from(bounds.origin.y) + disc * 0.5;
-            for r in radii.into_iter().chain(std::iter::once(radius)) {
-                let mut builder = PathBuilder::stroke(px(1.0));
-                let segments = 72;
-                for i in 0..=segments {
-                    let theta = (i as f32 / segments as f32) * std::f32::consts::TAU;
-                    let pt = point(px(cx_f + r * theta.cos()), px(cy_f + r * theta.sin()));
-                    if i == 0 {
-                        builder.move_to(pt);
-                    } else {
-                        builder.line_to(pt);
-                    }
-                }
-                if let Ok(path) = builder.build() {
-                    window.paint_path(path, grid_color);
-                }
-            }
-            for step in 0..12 {
-                let theta = (step as f32 * 30.0).to_radians();
-                let mut builder = PathBuilder::stroke(px(1.0));
-                builder.move_to(point(px(cx_f), px(cy_f)));
-                builder.line_to(point(
-                    px(cx_f + radius * theta.cos()),
-                    px(cy_f + radius * theta.sin()),
-                ));
-                if let Ok(path) = builder.build() {
-                    window.paint_path(path, grid_color);
-                }
-            }
-        },
-    )
-    .size(px(disc));
-
-    div()
-        .w_full()
-        .flex()
-        .flex_col()
-        .items_center()
-        .gap_1()
-        .child(
-            div()
-                .relative()
-                .w(px(size))
-                .h(px(size))
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(
-                    div()
-                        .relative()
-                        .w(px(disc))
-                        .h(px(disc))
-                        .child(
-                            img(image)
-                                .w(px(disc))
-                                .h(px(disc))
-                                .object_fit(ObjectFit::Contain),
-                        )
-                        .when(options.grid, |el| {
-                            el.child(div().absolute().inset_0().child(overlay))
-                        }),
-                )
-                .child(
-                    div()
-                        .absolute()
-                        .top(px(2.0))
-                        .text_size(px(label_size))
-                        .text_color(theme.text_secondary)
-                        .child("0°"),
-                )
-                .child(
-                    div()
-                        .absolute()
-                        .bottom(px(2.0))
-                        .text_size(px(label_size))
-                        .text_color(theme.text_secondary)
-                        .child("±180°"),
-                )
-                .child(
-                    div()
-                        .absolute()
-                        .right(px(2.0))
-                        .text_size(px(label_size))
-                        .text_color(theme.text_secondary)
-                        .child("+90°"),
-                )
-                .child(
-                    div()
-                        .absolute()
-                        .left(px(2.0))
-                        .text_size(px(label_size))
-                        .text_color(theme.text_secondary)
-                        .child("-90°"),
-                ),
-        )
-        .when(options.colorbar, |el| {
-            el.child(render_paired_colorbar(options, disc * 0.8, theme))
-        })
+    let raster = Arc::new(RenderImage::new(vec![image::Frame::new(rgba)]));
+    contour_views::globe::render_globe_preview(axes, raster, options, (width, height), theme)
 }
 
 pub(super) fn paired_pictures(

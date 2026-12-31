@@ -826,9 +826,6 @@ pub enum OptionMenu {
     LineWidth,
     /// Contour colourscale choice (drives the existing `Colormap`).
     Colorscale,
-    /// Contour render mode (isoline / surface / heatmap), moved
-    /// from the in-view toggle row.
-    RenderMode,
     /// Polar directivity plane (horizontal / vertical).
     Plane,
     /// Polar directivity frequency selection (multi-toggle).
@@ -895,7 +892,6 @@ impl OptionMenu {
             Self::TextSize => "Plot text",
             Self::LineWidth => "Curve width",
             Self::Colorscale => "Scale",
-            Self::RenderMode => "Render",
             Self::Plane => "Plane",
             Self::Frequencies => "Freqs",
             Self::Wireframe => "Wireframe",
@@ -932,7 +928,6 @@ impl OptionMenu {
             Self::TextSize => "text-size",
             Self::LineWidth => "line-width",
             Self::Colorscale => "colorscale",
-            Self::RenderMode => "render",
             Self::Plane => "plane",
             Self::Frequencies => "freqs",
             Self::Wireframe => "wireframe",
@@ -1244,7 +1239,6 @@ mod tests {
         assert!(!OptionMenu::Palette.is_toggle());
         assert!(!OptionMenu::Plane.is_toggle());
         assert!(!OptionMenu::Frequencies.is_toggle());
-        assert!(!OptionMenu::RenderMode.is_toggle());
     }
 
     #[test]

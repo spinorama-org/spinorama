@@ -158,26 +158,56 @@ impl SpinoramaApp {
         }
 
         let legend = position.map(|_| {
+            let font_size = (12.0 * options.text_size.scale()).round();
+            let row_height = (font_size * 1.25).ceil().max(24.0);
             let legend = div()
                 .flex()
+                .items_center()
                 .gap_2()
                 .children(traces().map(|(index, trace)| {
                     let name = trace.name.clone();
+                    let label = layout.labels.format(&trace.name).to_owned();
                     let visible = !hidden.contains(&name);
+                    let color = trace.color.to_rgba();
+                    let swatch = if trace.dash.is_some() {
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(2.0))
+                            .children((0..3).map(|_| div().w(px(4.0)).h(px(3.0)).bg(color)))
+                            .into_any_element()
+                    } else {
+                        Self::legend_swatch(trace.marker_symbol, trace.color)
+                    };
 
-                    Self::plot_toggle(
-                        format!("headphone-trace-{index}"),
-                        layout.labels.format(&trace.name).to_owned(),
+                    Self::legend_toggle(
+                        ("headphone-trace", index),
+                        &label,
                         visible,
                         cx,
-                        move |app, value, _cx| {
+                        move |app| {
                             let hidden = &mut app.headphones.hidden_traces;
-                            if value {
+                            if !hidden.insert(name.clone()) {
                                 hidden.remove(&name);
-                            } else {
-                                hidden.insert(name.clone());
                             }
                         },
+                    )
+                    .debug_selector(move || format!("headphone-trace-{index}"))
+                    .flex()
+                    .items_center()
+                    .h(px(row_height))
+                    .px_1()
+                    .gap_1()
+                    .rounded(px(design.corners.sm))
+                    .cursor_pointer()
+                    .opacity(if visible { 1.0 } else { 0.35 })
+                    .hover(|el| el.bg(theme.surface_hover))
+                    .child(swatch)
+                    .child(
+                        div()
+                            .text_size(px(font_size))
+                            .text_color(theme.text_primary)
+                            .child(label),
                     )
                 }));
             if legend_strip {

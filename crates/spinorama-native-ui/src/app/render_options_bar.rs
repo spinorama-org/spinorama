@@ -191,10 +191,6 @@ impl SpinoramaApp {
             OptionMenu::PairedArrangement => PairedArrangement::ALL
                 .map(PairedArrangement::label)
                 .to_vec(),
-            OptionMenu::RenderMode => ContourRenderMode::ALL
-                .iter()
-                .map(ContourRenderMode::label)
-                .collect(),
             OptionMenu::Plane => vec!["Horizontal", "Vertical"],
             OptionMenu::Frequencies | OptionMenu::Frequency => STANDARD_FREQ_LABELS.to_vec(),
             OptionMenu::Opacity => vec![
@@ -275,10 +271,6 @@ impl SpinoramaApp {
                 .iter()
                 .position(|choice| *choice == options.contour_palette)
                 .expect("colormap is one of COLORMAPS"),
-            OptionMenu::RenderMode => ContourRenderMode::ALL
-                .iter()
-                .position(|choice| *choice == self.contour_mode_spl)
-                .expect("render mode is one of ALL"),
             OptionMenu::Plane => usize::from(self.polar_plane == DirectivityPlane::Vertical),
             OptionMenu::Frequencies => 0,
             OptionMenu::Wireframe => on(self.surface_wireframe),
@@ -393,13 +385,6 @@ impl SpinoramaApp {
                 options.contour_palette = *COLORMAPS
                     .get(index)
                     .expect("colormap index from rendered choices");
-            }
-            OptionMenu::RenderMode => {
-                let mode = *ContourRenderMode::ALL
-                    .get(index)
-                    .expect("render mode index from rendered choices");
-                self.contour_mode_spl = mode;
-                self.contour_mode_directivity = mode;
             }
             OptionMenu::Plane => {
                 self.polar_plane = if index == 1 {
@@ -530,8 +515,6 @@ impl SpinoramaApp {
     }
 
     pub(super) fn reset_plot_controls(&mut self) {
-        self.contour_mode_spl = ContourRenderMode::default();
-        self.contour_mode_directivity = ContourRenderMode::default();
         self.polar_plane = DirectivityPlane::default();
         self.polar_selected_frequencies = vec![100.0, 1000.0, 10000.0];
         self.surface_wireframe = false;
@@ -548,9 +531,7 @@ impl SpinoramaApp {
             || (target == DisplayTarget::Compare
                 && self.compare.side_display != [PlotOverrides::default(); 2])
             || (target == DisplayTarget::Speaker
-                && (self.contour_mode_spl != ContourRenderMode::default()
-                    || self.contour_mode_directivity != ContourRenderMode::default()
-                    || self.polar_plane != DirectivityPlane::default()
+                && (self.polar_plane != DirectivityPlane::default()
                     || self.polar_selected_frequencies != [100.0, 1000.0, 10000.0]
                     || self.surface_wireframe
                     || self.surface_isolines

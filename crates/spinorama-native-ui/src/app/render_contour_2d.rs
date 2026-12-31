@@ -627,35 +627,6 @@ fn sample_contour_cell(values: [f64; 4], x: f64, y: f64) -> f64 {
     }
 }
 
-/// Resample a row-major SPL field (`values[y * xs.len() +
-/// x]`) onto a regular `nx` by `ny` grid spanning the same axis
-/// extents. Values stay continuous (no band bucketing) so the
-/// colorscale interpolates smoothly, as in the website's contour.
-fn resample_spl_field(
-    xs: &[f64],
-    ys: &[f64],
-    values: &[f64],
-    nx: usize,
-    ny: usize,
-) -> (Vec<f64>, Vec<f64>, Vec<f64>) {
-    let width = xs.len();
-    if width == 0 || ys.is_empty() || values.len() < width * ys.len() || nx == 0 || ny == 0 {
-        return (xs.to_vec(), ys.to_vec(), values.to_vec());
-    }
-    let linspace = |a: f64, b: f64, n: usize| -> Vec<f64> {
-        if n == 1 {
-            return vec![a];
-        }
-        (0..n)
-            .map(|i| a + (b - a) * (i as f64) / ((n - 1) as f64))
-            .collect()
-    };
-    let out_xs = linspace(xs[0], xs[width - 1], nx);
-    let out_ys = linspace(ys[0], ys[ys.len() - 1], ny);
-    let out = sample_spl_field(xs, ys, values, &out_xs, &out_ys);
-    (out_xs, out_ys, out)
-}
-
 fn sample_spl_field(
     xs: &[f64],
     ys: &[f64],

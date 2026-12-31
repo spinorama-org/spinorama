@@ -1123,194 +1123,56 @@ impl SpinoramaApp {
             11.0,
             (!surface_sidebar && !relative).then_some(ds.spacing.control_gap),
         );
-        let modes: &[_] = if globe {
-            &[
-                (
-                    ContourView::Globe,
-                    "globe-show-measured",
-                    "Measured",
-                    "Measured globe",
-                ),
-                (
-                    ContourView::Radiation,
-                    "globe-show-estimate",
-                    "3D estimate",
-                    "3D estimate",
-                ),
-            ]
-        } else {
-            &[
-                (ContourView::Map, "contour-show-map", "Map", "Contour map"),
-                (
-                    ContourView::Polar,
-                    "contour-show-polar",
-                    "Polar cut",
-                    "Polar cut",
-                ),
-                (
-                    ContourView::Surface,
-                    "contour-show-surface",
-                    "3D",
-                    "3D surface",
-                ),
-            ]
-        };
-        let mode_entity = cx.entity().clone();
-        let mode_list: Vec<(ContourView, &'static str, &'static str)> = modes
-            .iter()
-            .map(|&(mode, id, label, _)| (mode, id, label))
-            .collect();
-        let wrapper_modes = mode_list.clone();
-        let selected_label = modes
-            .iter()
-            .find(|&&(mode, _, _, _)| view == mode)
-            .map_or("", |&(_, _, label, _)| label);
-
-        let view_control = if super::use_phone_display(self.content_width) {
-            Self::choose(
-                self,
-                "directivity-view",
-                None,
-                view,
-                modes
-                    .iter()
-                    .map(|&(mode, _, _, label)| (mode, label.into()))
-                    .collect(),
-                cx,
-                Self::select_directivity_view,
-            )
-            .aria_label("Directivity view")
-            .into_any_element()
-        } else {
-            gpui_ui_kit::ButtonSet::new(if globe { "globe-mode" } else { "contour-mode" })
-                .options(
-                    modes
-                        .iter()
-                        .map(|&(_, _, label, _)| gpui_ui_kit::ButtonSetOption::new(label, label))
-                        .collect(),
-                )
-                .selected(selected_label)
-                .size(gpui_ui_kit::ButtonSetSize::Xs)
-                .option_wrapper(move |index, segment| {
-                    let (_, id, _) = wrapper_modes[index];
-                    div()
-                        .id(id)
-                        .debug_selector(move || id.to_string())
-                        .flex_none()
-                        .child(segment)
-                        .into_any_element()
-                })
-                .on_change(move |value, _, cx| {
-                    let Some(&(mode, _, _)) = mode_list
-                        .iter()
-                        .find(|(_, _, label)| label == &value.as_ref())
-                    else {
-                        return;
-                    };
-                    mode_entity.update(cx, |app, cx| {
-                        app.select_directivity_view(mode, cx);
-                    });
-                })
-                .into_any_element()
-        };
-        let measurement = self.current_graph().measurement;
-        let renderer = self.current_graph().renderer;
-        let plane = |name: &str| {
-            if name.contains("Vertical") {
-                "Vertical"
-            } else {
-                "Horizontal"
-            }
-        };
-        let plane_control =
-            if measurement.contains("Horizontal") || measurement.contains("Vertical") {
-                let current = plane(measurement);
-                let other = if current == "Horizontal" {
-                    "Vertical"
-                } else {
-                    "Horizontal"
-                };
-                let alternate = measurement.replacen(current, other, 1);
-                let other_index = GRAPH_CATALOG
-                    .iter()
-                    .position(|graph| graph.measurement == alternate && graph.renderer == renderer);
-                other_index.map(|index| {
-                    self.choose(
-                        "directivity-plane",
-                        None,
-                        self.selected_graph_index,
-                        [
-                            (self.selected_graph_index, current.into()),
-                            (index, other.into()),
-                        ]
-                        .into(),
-                        cx,
-                        |app, index, cx| {
-                            if app.selected_graph_index != index {
-                                let probe = app.contour_inspection.point;
-                                let view = app.contour_view();
-                                app.show_speaker_graph(index, cx);
-                                app.contour_inspection.point = probe;
-                                if let Some(view) = view {
-                                    app.select_directivity_view(view, cx);
-                                }
-                            }
-                        },
-                    )
-                    .aria_label("Measurement plane")
-                })
-            } else {
-                None
-            };
-        let switch = div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap_1()
-            .children(plane_control)
-            .child(view_control)
-            .child(
-                Self::plot_control(
-                    "contour-values-toggle",
-                    Button::new(
-                        "contour-values-toggle",
-                        if globe { "Measured values" } else { "Values" },
-                    )
-                    .size(ButtonSize::Xs)
-                    .variant(ButtonVariant::Secondary),
-                    if globe {
-                        "Show measured values"
-                    } else {
-                        "Show values"
-                    },
-                    cx,
-                    |app| app.open_contour_values(ContourValuesAxis::Angle),
-                )
-                .aria_expanded(false),
-            );
         let header = if self.has_full_plot_picker() {
-            // Plane, mode, and inline 3D camera controls all live on the
+            // Plane, mode, and inline 3D camera controls live on the
             // single-row top graph options bar.
             div()
-        } else if compact {
-            div()
-                .flex()
-                .items_center()
-                .gap(gap)
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(self.render_graph_dropdown(cx)),
-                )
-                .child(switch)
         } else {
-            div()
+            let switch = div()
                 .flex()
-                .flex_col()
-                .gap(gap)
-                .child(self.render_graph_dropdown(cx))
-                .child(switch)
+                .flex_wrap()
+                .items_center()
+                .gap_1()
+                .children(self.render_directivity_toolbar_controls(cx))
+                .child(
+                    Self::plot_control(
+                        "contour-values-toggle",
+                        Button::new(
+                            "contour-values-toggle",
+                            if globe { "Measured values" } else { "Values" },
+                        )
+                        .size(ButtonSize::Sm)
+                        .variant(ButtonVariant::Secondary),
+                        if globe {
+                            "Show measured values"
+                        } else {
+                            "Show values"
+                        },
+                        cx,
+                        |app| app.open_contour_values(ContourValuesAxis::Angle),
+                    )
+                    .aria_expanded(false),
+                );
+            if compact {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(gap)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(self.render_graph_dropdown(cx)),
+                    )
+                    .child(switch)
+            } else {
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(gap)
+                    .child(self.render_graph_dropdown(cx))
+                    .child(switch)
+            }
         };
         if view == ContourView::Radiation {
             let body = match self.sphere_directivity_load_state() {

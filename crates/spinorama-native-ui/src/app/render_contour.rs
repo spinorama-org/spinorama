@@ -4,12 +4,8 @@ impl SpinoramaApp {
         let ds = cx.design();
         let s = self.font_scale();
         let has_contour_data = self.active_contour_data().is_some();
-        let has_directivity_data = self
-            .directivity_data
-            .as_ref()
-            .is_some_and(|d| !d.horizontal.is_empty());
 
-        if !has_contour_data && !has_directivity_data {
+        if !has_contour_data {
             return div().flex().items_center().justify_center().h_full().child(
                 div()
                     .text_size(px(ds.typography.base_size * s))
@@ -18,11 +14,7 @@ impl SpinoramaApp {
             );
         }
 
-        let _speaker_name = self.selected_speaker.as_deref().unwrap_or("Unknown");
-        let directivity_mode = self.contour_mode_directivity;
-
-        // Pre-render the contour plots (render mode and colormap
-        // are chosen in the Display options bar)
+        // Pre-render the contour plot (colormap is chosen in the Display options bar)
         let colormap = self.speaker_display().contour_palette;
         let chart_only = self.chart_only;
         let compact = self.compact_contour_plot();
@@ -40,17 +32,6 @@ impl SpinoramaApp {
             &theme,
             None,
         );
-        let directivity_contour = if self.is_generic_section() && !chart_only {
-            None
-        } else {
-            self.render_contour_from_directivity(
-            "Directivity Contour (SPL Horizontal)",
-            directivity_mode,
-            colormap,
-            &ds,
-            &theme,
-            )
-        };
 
         if compact && let Some(contour) = spl_contour {
             return contour;
@@ -86,9 +67,5 @@ impl SpinoramaApp {
             )
             // SPL Horizontal Contour (new format, -180 to +180)
             .when_some(spl_contour, |el, contour_div| el.child(contour_div))
-            // Directivity-based contour (old format, typically -60 to +60)
-            .when_some(directivity_contour, |el, contour_div| {
-                el.child(contour_div)
-            })
     }
 }

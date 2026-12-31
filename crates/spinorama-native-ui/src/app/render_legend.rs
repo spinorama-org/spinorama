@@ -230,7 +230,7 @@ impl SpinoramaApp {
         }
     }
 
-    fn legend_toggle(
+    pub(super) fn legend_toggle(
         id: impl Into<ElementId>,
         label: &str,
         visible: bool,

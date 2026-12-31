@@ -9,8 +9,8 @@ use super::render::{
     render_freq_spl_plot,
 };
 use super::types::{
-    BrushOverlay, ChartId, Colormap, ContourRenderMode, DirectivityPlane, LinePoint, LoadState,
-    PlotCurve, PlotSection, SecondaryAxisConfig,
+    BrushOverlay, Colormap, DirectivityPlane, LinePoint, LoadState, PlotCurve, PlotSection,
+    SecondaryAxisConfig,
 };
 use super::utils::{
     CEA2034_CURVES, ChartTheme, cea2034_colors, format_frequency, get_angle_range,
@@ -98,7 +98,6 @@ include!("render_directivity.rs");
 include!("render_contour.rs");
 include!("render_contour_2d.rs");
 include!("render_contour_3d.rs");
-include!("render_contour_old.rs");
 include!("render_contour_polar.rs");
 include!("render_legend.rs");
 include!("render_options_bar.rs");

@@ -305,9 +305,7 @@ impl SpinoramaApp {
             secondary_axis,
             chart_width,
             chart_height,
-            self.freq_spl_brush
-                .current_selection()
-                .map(|sel| BrushOverlay { selection: sel }),
+            None,
             &theme,
             display.grid,
             display.text_size.scale(),

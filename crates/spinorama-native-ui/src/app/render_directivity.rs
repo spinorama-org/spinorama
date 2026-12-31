@@ -230,9 +230,7 @@ impl SpinoramaApp {
             None, // No secondary axis for directivity plots
             chart_width,
             chart_height,
-            self.freq_spl_brush
-                .current_selection()
-                .map(|sel| BrushOverlay { selection: sel }),
+            None,
             &theme,
             display.grid,
             display.text_size.scale(),
@@ -257,7 +255,7 @@ impl SpinoramaApp {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Div {
-        let font_size = (10.0 * self.font_scale()).round();
+        let font_size = (11.0 * self.font_scale()).round();
         let (gap, padding, minimum) = frequency_panel::compact_legend_spacing(
             self.content_width,
             self.compact_frequency_plot(),
@@ -277,8 +275,9 @@ impl SpinoramaApp {
             .p(px(padding))
             .bg(theme.muted)
             .rounded(px(ds.corners.md))
-            .children(legend_items.iter().map(|item| {
+            .children(legend_items.iter().enumerate().map(|(idx, item)| {
                 let key = item.key.clone();
+                let angle_label = format_directivity_angle(item.angle);
                 let is_hidden = self.hidden_directivity_curves.contains(&key);
                 let channel = |value: f32| (value.clamp(0.0, 1.0) * 255.0).round() as u32;
                 let (r, g, b) = (
@@ -314,32 +313,34 @@ impl SpinoramaApp {
                     )
                 };
 
-                div()
-                    .flex()
-                    .h(px(row_height))
-                    .gap(px(ds.spacing.control_gap))
-                    .rounded(px(ds.corners.sm))
-                    .cursor_pointer()
-                    .opacity(if is_hidden { 0.35 } else { 1.0 })
-                    .hover(|el| el.bg(theme.surface_hover))
-                    .child(marker)
-                    .child(
-                        div()
-                            .h(px(row_height))
-                            .line_height(px(row_height))
-                            .text_size(px(font_size))
-                            .text_color(theme.text_primary)
-                            .child(format_directivity_angle(item.angle)),
-                    )
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, _, _window, cx| {
-                            if !this.hidden_directivity_curves.insert(key.clone()) {
-                                this.hidden_directivity_curves.remove(&key);
-                            }
-                            cx.notify();
-                        }),
-                    )
+                Self::legend_toggle(
+                    ("directivity-angle", idx),
+                    &angle_label,
+                    !is_hidden,
+                    cx,
+                    move |this| {
+                        if !this.hidden_directivity_curves.insert(key.clone()) {
+                            this.hidden_directivity_curves.remove(&key);
+                        }
+                    },
+                )
+                .flex()
+                .h(px(row_height))
+                .px_1()
+                .gap(px(ds.spacing.control_gap))
+                .rounded(px(ds.corners.sm))
+                .cursor_pointer()
+                .opacity(if is_hidden { 0.35 } else { 1.0 })
+                .hover(|el| el.bg(theme.surface_hover))
+                .child(marker)
+                .child(
+                    div()
+                        .h(px(row_height))
+                        .line_height(px(row_height))
+                        .text_size(px(font_size))
+                        .text_color(theme.text_primary)
+                        .child(angle_label),
+                )
             }))
     }
 }

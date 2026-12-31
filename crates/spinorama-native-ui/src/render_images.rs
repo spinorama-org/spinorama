@@ -14,7 +14,7 @@ use crate::api::{contour_plot_data, parse_plot};
 use crate::app::SpinoramaApp;
 use crate::headless::{draw_capture, make_context, open_app_window};
 use crate::types::{
-    ContourRenderMode, GRAPH_CATALOG, GraphRenderer, LoadState, PlotSection, graph_for_measurement,
+    GRAPH_CATALOG, GraphRenderer, LoadState, PlotSection, graph_for_measurement,
 };
 use gpui::{AnyWindowHandle, HeadlessAppContext, WindowHandle};
 use serde_json::Value;
@@ -205,7 +205,6 @@ fn render_one(
                     // top-down raster of the SPL field (Heatmap mode
                     // resamples it bilinearly), not marching-squares
                     // band polygons.
-                    state.contour_mode_spl = ContourRenderMode::Heatmap;
                     state.set_contour_data(data);
                 })
                 .map_err(|e| format!("inject contour data: {e}"))?;

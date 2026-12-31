@@ -1,35 +1,5 @@
 use serde::{Deserialize, Serialize};
 
-/// Contour rendering mode
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum ContourRenderMode {
-    Isoline,
-    Surface,
-    #[default]
-    Heatmap,
-}
-
-impl ContourRenderMode {
-    /// Every mode, in menu order.
-    pub const ALL: [Self; 3] = [Self::Isoline, Self::Surface, Self::Heatmap];
-
-    pub fn label(&self) -> &'static str {
-        match self {
-            Self::Isoline => "Isoline",
-            Self::Surface => "Surface",
-            Self::Heatmap => "Heatmap",
-        }
-    }
-
-    pub fn next(&self) -> Self {
-        match self {
-            Self::Isoline => Self::Surface,
-            Self::Surface => Self::Heatmap,
-            Self::Heatmap => Self::Isoline,
-        }
-    }
-}
-
 /// Colormap selection for contour plots
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum Colormap {
@@ -91,15 +61,6 @@ impl Colormap {
             d3rs::color::D3Color { r, g, b, a: 1.0 }
         }
     }
-}
-
-/// Chart identifiers for tracking brush interactions
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(dead_code)]
-pub enum ChartId {
-    FreqSpl,
-    SplContour,
-    DirectivityContour,
 }
 
 /// View sections

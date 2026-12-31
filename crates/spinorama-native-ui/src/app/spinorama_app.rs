@@ -1,4 +1,4 @@
-use super::super::types::{ChartId, ContourRenderMode, DirectivityPlane, LoadState, PlotSection};
+use super::super::types::{DirectivityPlane, LoadState, PlotSection};
 use super::analysis::Analysis;
 use super::catalogs::CatalogFreshness;
 use super::compare::Compare;
@@ -257,21 +257,8 @@ pub struct SpinoramaApp {
     pub section_dropdown_open: bool,
     pub hidden_cea2034_curves: HashSet<String>,
     pub hidden_directivity_curves: HashSet<String>,
-    // Contour render mode for each plot (SPL Horizontal Contour, Directivity Contour)
-    pub contour_mode_spl: ContourRenderMode,
-    pub contour_mode_directivity: ContourRenderMode,
-    // Colormap selection for contour plots
     // Zoom state for frequency/SPL plots (CEA2034, horizontal/vertical SPL)
     pub freq_spl_zoom: ZoomState,
-    pub freq_spl_brush: BrushState,
-    // Zoom state for SPL contour plot
-    pub spl_contour_zoom: ZoomState,
-    #[allow(dead_code)]
-    pub spl_contour_brush: BrushState,
-    // Zoom state for directivity contour plot
-    pub directivity_contour_zoom: ZoomState,
-    #[allow(dead_code)]
-    pub directivity_contour_brush: BrushState,
     pub(super) frequency_inspection: FrequencyInspection,
 
     // Polar directivity plot state
@@ -297,8 +284,6 @@ pub struct SpinoramaApp {
     pub surface_wireframe: bool,
     pub surface_isolines: bool,
     pub surface_opacity: f32,
-    #[allow(dead_code)]
-    pub surface_plot_type: SurfacePlotType,
     pub surface_show_grid: bool,
     pub sphere_freq_idx: usize,
 
@@ -612,18 +597,8 @@ impl SpinoramaApp {
             section_dropdown_open: false,
             hidden_cea2034_curves: HashSet::new(),
             hidden_directivity_curves: HashSet::new(),
-            contour_mode_spl: ContourRenderMode::default(),
-            contour_mode_directivity: ContourRenderMode::default(),
             // Zoom for freq/SPL plots: X=20Hz-20kHz (log), Y=-40 to 10 dB (linear)
             freq_spl_zoom: ZoomState::new(20.0, 20000.0, -40.0, 10.0).with_log_x(true),
-            freq_spl_brush: BrushState::new(),
-            // Zoom for SPL contour: X=100Hz-20kHz (log), Y=-180 to 180 deg (linear)
-            spl_contour_zoom: ZoomState::new(100.0, 20000.0, -180.0, 180.0).with_log_x(true),
-            spl_contour_brush: BrushState::new(),
-            // Zoom for directivity contour: same ranges
-            directivity_contour_zoom: ZoomState::new(100.0, 20000.0, -180.0, 180.0)
-                .with_log_x(true),
-            directivity_contour_brush: BrushState::new(),
             frequency_inspection: FrequencyInspection::new(cx),
 
             // Polar directivity plot state - default frequencies at octaves
@@ -652,7 +627,6 @@ impl SpinoramaApp {
             surface_show_grid: true,
 
             // Polar contour frequency range (20Hz - 20kHz)
-            surface_plot_type: SurfacePlotType::Cartesian,
             sphere_freq_idx: 0,
             polar_contour_freq_range: (20.0, 20000.0),
             polar_contour_cache: RefCell::new(None),
@@ -2074,10 +2048,15 @@ impl SpinoramaApp {
                     let min_h = super::frequency_panel::MIN_FIELD_HEIGHT;
                     (max_h_budget.max(min_h), min_h)
                 };
+                let aspect = super::frequency_panel::plot_aspect_for_viewport(
+                    self.content_width,
+                    self.content_height,
+                    self.chart_only,
+                );
                 let (fitted_w, h) = spinorama_dsp::plot_style::fit_aspect_box(
                     initial_w,
                     max_h,
-                    spinorama_dsp::plot_style::FREQ_PLOT_ASPECT,
+                    aspect,
                     min_h,
                 );
                 let w = fitted_w.max(initial_w.min(220.0));
@@ -2760,55 +2739,6 @@ impl SpinoramaApp {
                     .build_with_theme(&cx.theme())
                     .text_center(),
             )
-    }
-
-    /// Convert pixel selection to domain coordinates and apply zoom
-    #[allow(dead_code)]
-    pub(super) fn apply_zoom_from_selection(
-        &mut self,
-        chart_id: ChartId,
-        sel: BrushSelection,
-        chart_width: f32,
-        chart_height: f32,
-    ) {
-        let (zoom_state, is_log_x) = match chart_id {
-            ChartId::FreqSpl => (&mut self.freq_spl_zoom, true),
-            ChartId::SplContour => (&mut self.spl_contour_zoom, true),
-            ChartId::DirectivityContour => (&mut self.directivity_contour_zoom, true),
-        };
-
-        // Get current domain for scale inversion
-        let x_domain = zoom_state.x_domain();
-        let y_domain = zoom_state.y_domain();
-
-        // Y-axis uses inverted range: pixel 0 = top = domain max, pixel height = bottom = domain min
-        // This matches screen coordinates where Y increases downward but domain values increase upward
-        let y_scale = LinearScale::new()
-            .domain(y_domain.0, y_domain.1)
-            .range(f64::from(chart_height), 0.0);
-
-        // Convert pixel coordinates to domain
-        // The brush module now does direct inversion without Y-swap
-        let (x0, x1, y0, y1) = if is_log_x {
-            let x_scale = LogScale::new()
-                .domain(x_domain.0, x_domain.1)
-                .range(0.0, f64::from(chart_width));
-            let domain_sel = sel.to_domain(&x_scale, &y_scale);
-            (domain_sel.x0, domain_sel.x1, domain_sel.y0, domain_sel.y1)
-        } else {
-            let x_scale = LinearScale::new()
-                .domain(x_domain.0, x_domain.1)
-                .range(0.0, f64::from(chart_width));
-            let domain_sel = sel.to_domain(&x_scale, &y_scale);
-            (domain_sel.x0, domain_sel.x1, domain_sel.y0, domain_sel.y1)
-        };
-
-        // Ensure x0 < x1 and y0 < y1 for zoom_to
-        let (x_min, x_max) = if x0 < x1 { (x0, x1) } else { (x1, x0) };
-        let (y_min, y_max) = if y0 < y1 { (y0, y1) } else { (y1, y0) };
-
-        // Apply zoom
-        zoom_state.zoom_to(x_min, x_max, y_min, y_max);
     }
 
     pub(super) fn render_loading(&self, cx: &mut Context<Self>) -> Div {
