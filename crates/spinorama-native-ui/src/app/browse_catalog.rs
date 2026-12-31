@@ -1403,22 +1403,71 @@ impl SpinoramaApp {
             .when(
                 !ranking && !super::use_phone_display(self.content_width),
                 |el| {
-                    el.child(self.section_switcher(
-                        "browse-inline-layout",
-                        "Catalogue layout",
-                        [
-                            (true, "browse-grid", "Grid"),
-                            (false, "browse-list", "List"),
-                        ],
-                        self.browse.grid,
-                        cx,
-                        |app, grid, _, _| {
-                            if app.browse.grid != grid {
-                                app.browse.grid = grid;
-                                app.browse.reset_scroll();
-                            }
-                        },
-                    ))
+                    let grid_app = cx.entity().downgrade();
+                    let list_app = cx.entity().downgrade();
+                    let grid_selected = self.browse.grid;
+                    el.child(
+                        div()
+                            .id("browse-grid-area")
+                            .debug_selector(|| "browse-grid".into())
+                            .aria_selected(grid_selected)
+                            .child(
+                                IconButton::with_child(
+                                    "browse-grid-button",
+                                    WebsiteIcon::Grid.element(px(18.0)).text_color(
+                                        if grid_selected {
+                                            theme.accent
+                                        } else {
+                                            theme.text_primary
+                                        },
+                                    ),
+                                )
+                                .aria_label("Grid view")
+                                .variant(IconButtonVariant::Outline)
+                                .size(IconButtonSize::Lg)
+                                .selected(grid_selected)
+                                .on_click(move |_window, cx| {
+                                    let _ = grid_app.update(cx, |app, cx| {
+                                        if !app.browse.grid {
+                                            app.browse.grid = true;
+                                            app.browse.reset_scroll();
+                                            cx.notify();
+                                        }
+                                    });
+                                }),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("browse-list-area")
+                            .debug_selector(|| "browse-list".into())
+                            .aria_selected(!grid_selected)
+                            .child(
+                                IconButton::with_child(
+                                    "browse-list-button",
+                                    WebsiteIcon::List.element(px(18.0)).text_color(
+                                        if !grid_selected {
+                                            theme.accent
+                                        } else {
+                                            theme.text_primary
+                                        },
+                                    ),
+                                )
+                                .aria_label("List view")
+                                .variant(IconButtonVariant::Outline)
+                                .size(IconButtonSize::Lg)
+                                .selected(!grid_selected)
+                                .on_click(move |_window, cx| {
+                                    let _ = list_app.update(cx, |app, cx| {
+                                        if app.browse.grid {
+                                            app.browse.grid = false;
+                                            app.browse.reset_scroll();
+                                            cx.notify();
+                                        }
+                                    });
+                                }),
+                            ),
+                    )
                 },
             )
             .when(!self.uses_mobile_palette(), |el| {
@@ -1453,7 +1502,7 @@ impl SpinoramaApp {
             .border_b_1()
             .border_color(theme.border)
             .when(!self.desktop_rail_visible, |el| {
-                el.child(self.menu_button(cx))
+                el.child(self.menu_button_sized(true, cx))
             })
             .when(
                 ranking && !super::use_phone_display(self.content_width),

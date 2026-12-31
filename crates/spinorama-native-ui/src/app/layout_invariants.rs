@@ -288,6 +288,29 @@ async fn browse_shell_is_stable_across_viewport_matrix(cx: &mut TestAppContext) 
             cx.debug_bounds("catalog-source").is_none(),
             "{name}: catalog-source should not occupy the Browse top row"
         );
+        // Every visible icon button in the Browse top row must share identical dimensions.
+        let icon_buttons: Vec<_> = [
+            "open-root-menu",
+            "browse-filters",
+            "browse-sort-menu",
+            "browse-grid",
+            "browse-list",
+        ]
+        .into_iter()
+        .filter_map(|sel| cx.debug_bounds(sel).map(|b| (sel, b)))
+        .collect();
+        if let Some((first_name, first)) = icon_buttons.first() {
+            for (sel, bounds) in &icon_buttons[1..] {
+                assert!(
+                    (f32::from(bounds.size.width) - f32::from(first.size.width)).abs() <= 1.0
+                        && (f32::from(bounds.size.height) - f32::from(first.size.height)).abs()
+                            <= 1.0,
+                    "{name}: {sel} ({:?}) must match {first_name} ({:?})",
+                    bounds.size,
+                    first.size
+                );
+            }
+        }
     }
 }
 

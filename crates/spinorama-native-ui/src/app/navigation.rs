@@ -1448,6 +1448,10 @@ impl SpinoramaApp {
     }
 
     pub(super) fn menu_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        self.menu_button_sized(false, cx)
+    }
+
+    pub(super) fn menu_button_sized(&self, large: bool, cx: &mut Context<Self>) -> Stateful<Div> {
         let icon = WebsiteIcon::Menu
             .element(px(18.0))
             .text_color(cx.theme().text_primary);
@@ -1455,7 +1459,11 @@ impl SpinoramaApp {
             "open-root-menu",
             IconButton::with_child("open-root-menu-button", icon)
                 .variant(IconButtonVariant::Outline)
-                .size(IconButtonSize::Md)
+                .size(if large {
+                    IconButtonSize::Lg
+                } else {
+                    IconButtonSize::Md
+                })
                 .selected(self.root_menu_open),
             "Menu",
             cx,
@@ -1504,24 +1512,71 @@ impl SpinoramaApp {
                 .child(div().my_1().border_b_1().border_color(theme.border));
         }
         if catalogue {
+            let grid_selected = self.browse.grid;
+            let theme = cx.theme();
             content = content
-                .child(self.section_switcher(
-                    "browse-layout",
-                    "Catalogue layout",
-                    [
-                        (true, "browse-grid", "Grid"),
-                        (false, "browse-list", "List"),
-                    ],
-                    self.browse.grid,
-                    cx,
-                    |app, grid, window, cx| {
-                        if app.browse.grid != grid {
-                            app.browse.grid = grid;
-                            app.browse.reset_scroll();
-                        }
-                        app.close_root_menu(window, cx);
-                    },
-                ))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            Self::icon_control_action(
+                                "browse-grid",
+                                IconButton::with_child(
+                                    "menu-browse-grid",
+                                    WebsiteIcon::Grid.element(px(18.0)).text_color(
+                                        if grid_selected {
+                                            theme.accent
+                                        } else {
+                                            theme.text_primary
+                                        },
+                                    ),
+                                )
+                                .variant(IconButtonVariant::Outline)
+                                .size(IconButtonSize::Md)
+                                .selected(grid_selected),
+                                "Grid view",
+                                cx,
+                                |app, window, cx| {
+                                    if !app.browse.grid {
+                                        app.browse.grid = true;
+                                        app.browse.reset_scroll();
+                                    }
+                                    app.close_root_menu(window, cx);
+                                },
+                            )
+                            .aria_selected(grid_selected),
+                        )
+                        .child(
+                            Self::icon_control_action(
+                                "browse-list",
+                                IconButton::with_child(
+                                    "menu-browse-list",
+                                    WebsiteIcon::List.element(px(18.0)).text_color(
+                                        if !grid_selected {
+                                            theme.accent
+                                        } else {
+                                            theme.text_primary
+                                        },
+                                    ),
+                                )
+                                .variant(IconButtonVariant::Outline)
+                                .size(IconButtonSize::Md)
+                                .selected(!grid_selected),
+                                "List view",
+                                cx,
+                                |app, window, cx| {
+                                    if app.browse.grid {
+                                        app.browse.grid = false;
+                                        app.browse.reset_scroll();
+                                    }
+                                    app.close_root_menu(window, cx);
+                                },
+                            )
+                            .aria_selected(!grid_selected),
+                        ),
+                )
                 .child(div().my_1().border_b_1().border_color(theme.border));
         }
         if contextual || self.page == Page::Ranking {
