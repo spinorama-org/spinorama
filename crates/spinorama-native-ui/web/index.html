@@ -5,7 +5,6 @@
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <title>Spinorama</title>
     <link rel="modulepreload" href="./__SPINORAMA_JS__" />
-    <link rel="preload" as="fetch" href="./__SPINORAMA_WASM__" crossorigin="anonymous" />
     <style>
       html, body {
         margin: 0;
@@ -122,6 +121,38 @@
         return url.toString();
       }
 
+      function setStatus(message) {
+        if (status && status.className !== 'error') {
+          status.textContent = message;
+        }
+      }
+
+      async function fetchWasmWithProgress(url) {
+        const resp = await fetch(url);
+        if (!resp.ok) {
+          throw new Error(`Failed to fetch WASM (HTTP ${resp.status})`);
+        }
+        const total = Number(resp.headers.get('content-length') || 0);
+        if (!resp.body || typeof resp.body.getReader !== 'function' || total <= 0) {
+          return resp;
+        }
+        const reader = resp.body.getReader();
+        const chunks = [];
+        let received = 0;
+        const totalMb = (total / 1048576).toFixed(1);
+        while (true) {
+          const { done: finished, value } = await reader.read();
+          if (finished) break;
+          chunks.push(value);
+          received += value.byteLength;
+          const gotMb = (received / 1048576).toFixed(1);
+          setStatus(`Downloading app… ${gotMb} / ${totalMb} MB`);
+        }
+        return new Response(new Blob(chunks, { type: 'application/wasm' }), {
+          headers: { 'Content-Type': 'application/wasm' },
+        });
+      }
+
       if (!navigator.gpu) {
         const fallback = staticFallbackUrl();
         if (fallback) {
@@ -131,27 +162,7 @@
         }
       } else {
         try {
-          // Start fetching the JS glue, WASM binary, and primary UI font weights
-          // immediately in parallel with WebGPU adapter probing.
-          const wasmFetch = fetch('./__SPINORAMA_WASM__');
-          const modPromise = import('./__SPINORAMA_JS__');
-          const primaryFontNames = [
-            'IBMPlexSans-SemiBold.ttf',
-            'IBMPlexSans-Italic.ttf',
-            'IBMPlexSans-SemiBoldItalic.ttf',
-          ];
-          const readyFonts = [];
-          const fontsPromise = Promise.all(
-            primaryFontNames.map((name) =>
-              fetch(`./fonts/${name}`)
-                .then((resp) => (resp.ok ? resp.arrayBuffer() : null))
-                .then((buf) => {
-                  if (buf) readyFonts.push([name, new Uint8Array(buf)]);
-                })
-                .catch(() => {})
-            )
-          );
-
+          setStatus('Checking WebGPU support…');
           const adapter = await navigator.gpu.requestAdapter();
           if (!adapter) {
             const fallback = staticFallbackUrl();
@@ -161,8 +172,30 @@
               fail('No WebGPU graphics adapter is available in this browser.');
             }
           } else {
-            const mod = await modPromise;
-            await mod.default({ module_or_path: wasmFetch });
+            // Only fetch the multi-megabyte WASM binary after confirming an adapter exists.
+            setStatus('Downloading app…');
+            const wasmFetch = fetchWasmWithProgress('./__SPINORAMA_WASM__');
+            const modPromise = import('./__SPINORAMA_JS__');
+            const primaryFontNames = [
+              'IBMPlexSans-SemiBold.ttf',
+              'IBMPlexSans-Italic.ttf',
+              'IBMPlexSans-SemiBoldItalic.ttf',
+            ];
+            const readyFonts = [];
+            const fontsPromise = Promise.all(
+              primaryFontNames.map((name) =>
+                fetch(`./fonts/${name}`)
+                  .then((resp) => (resp.ok ? resp.arrayBuffer() : null))
+                  .then((buf) => {
+                    if (buf) readyFonts.push([name, new Uint8Array(buf)]);
+                  })
+                  .catch(() => {})
+              )
+            );
+
+            const [mod, wasmResp] = await Promise.all([modPromise, wasmFetch]);
+            setStatus('Compiling WebAssembly…');
+            await mod.default({ module_or_path: wasmResp });
             // Primary weights usually finish well before WASM compiles; cap any
             // remaining wait so slow font fetches never stall first paint.
             await Promise.race([
@@ -190,6 +223,7 @@
               }
               mod.set_web_capabilities(caps);
             }
+            setStatus('Starting Spinorama…');
             mod.start();
           }
         } catch (err) {
