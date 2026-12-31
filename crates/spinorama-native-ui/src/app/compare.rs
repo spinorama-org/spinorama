@@ -928,7 +928,7 @@ impl SpinoramaApp {
             Button::new("compare-swap-button", "⇄ Swap")
                 .variant(ButtonVariant::Outline)
                 .size(if phone {
-                    ButtonSize::Xs
+                    ButtonSize::Md
                 } else {
                     ButtonSize::Sm
                 })

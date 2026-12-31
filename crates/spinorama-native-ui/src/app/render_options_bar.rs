@@ -956,8 +956,10 @@ impl SpinoramaApp {
         let design = cx.design();
         let padding = design.spacing.card_padding;
         let width = self.content_width.min(DISPLAY_PANEL_WIDTH);
-        // A short, wide window can fit the controls in two rows.
-        let columns = if self.content_height < 360.0 && width >= 480.0 {
+        // Narrow phones use a single column so selects stay readable; short wide windows use 3.
+        let columns = if width < 400.0 {
+            1
+        } else if self.content_height < 360.0 && width >= 480.0 {
             3
         } else {
             2
@@ -1071,15 +1073,25 @@ impl SpinoramaApp {
                     .then(|| self.comparison_layers(cx))
                     .flatten(),
             );
+        let close_btn = Self::plot_control(
+            "display-panel-close",
+            Button::new("display-panel-close", "Done")
+                .size(ButtonSize::Md)
+                .variant(ButtonVariant::Secondary),
+            "Close display options",
+            cx,
+            |app| app.close_display_panel(),
+        );
         let panel = div()
             .id(id.clone())
             .debug_selector(move || id.clone())
             .absolute()
-            .top(px(navigation::TOOLBAR_HEIGHT + self.breadcrumb_height()))
-            .right(px(padding))
+            .top(px(0.0))
+            .right(px(self.viewport.side_margin.min(padding)))
             .w(px(width))
             .max_h(px((self.content_height - padding).max(0.0)))
             .occlude()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .p_3()
             .flex()
             .flex_col()
@@ -1100,7 +1112,9 @@ impl SpinoramaApp {
                         .flex_wrap()
                         .gap_2()
                         .child(self.reset_display_button(ButtonSize::Md, cx))
-                        .children(self.save_display_button(cx)),
+                        .children(self.save_display_button(cx))
+                        .child(div().flex_1().min_w_0())
+                        .child(close_btn),
                 )
             })
             .children(self.settings.notice.as_ref().map(|error| {
@@ -1109,7 +1123,24 @@ impl SpinoramaApp {
                     .text_color(theme.text_secondary)
                     .child(error.clone())
             }));
-        Some(panel)
+        // Anchor backdrop strictly below the header so tapping the header's
+        // Display button toggles cleanly without a double-toggle race.
+        let backdrop = div()
+            .id(format!("{prefix}-display-backdrop"))
+            .absolute()
+            .top(px(navigation::TOOLBAR_HEIGHT + self.breadcrumb_height()))
+            .left_0()
+            .right_0()
+            .bottom_0()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|app, _, _, cx| {
+                    app.close_display_panel();
+                    cx.notify();
+                }),
+            )
+            .child(panel);
+        Some(backdrop)
     }
 
     fn display_curves_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -1167,13 +1198,16 @@ impl SpinoramaApp {
         let theme = cx.theme();
         let ds = cx.design();
         let padding = px(ds.spacing.card_padding);
+        let compact_margin = px(self.viewport.side_margin);
         let popup = div()
             .id("phone-display-panel")
             .debug_selector(|| "speaker-display-panel".into())
             .occlude()
             .absolute()
             .top_full()
-            .when(compact, |el| el.left(padding).w(px(self.content_width)))
+            .when(compact, |el| {
+                el.left(compact_margin).w(px(self.content_width))
+            })
             .when(!compact, |el| {
                 el.right(padding)
                     .w(px(self.content_width.min(DISPLAY_PANEL_WIDTH)))
@@ -1276,13 +1310,21 @@ impl SpinoramaApp {
         let picker = self.has_full_plot_picker().then(|| {
             div()
                 .min_w_0()
-                .when(display_panel, |el| el.flex_1().max_w(px(320.0)))
+                .when(display_panel, |el| {
+                    el.flex_1().min_w(px(72.0)).max_w(px(320.0))
+                })
                 .when(!display_panel, |el| {
                     el.flex_none()
                         .w(px((self.content_width * 0.20).clamp(160.0, 220.0)))
                 })
                 .child(self.render_graph_dropdown(cx))
         });
+        let bar_px =
+            if self.viewport.width_class <= viewport::WidthClass::Compact || display_panel {
+            self.viewport.side_margin.max(6.0)
+        } else {
+            ds.spacing.card_padding
+        };
         let bar = div()
             .id("graph-options-bar")
             .debug_selector(|| "graph-options-bar".to_string())
@@ -1292,7 +1334,7 @@ impl SpinoramaApp {
             .flex()
             .items_center()
             .gap(px(ds.spacing.control_gap))
-            .px(px(ds.spacing.card_padding))
+            .px(px(bar_px))
             .py(px(ds.spacing.control_padding_y * 0.5))
             .bg(theme.muted)
             .rounded(px(8.))

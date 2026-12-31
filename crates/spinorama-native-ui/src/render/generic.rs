@@ -222,16 +222,36 @@ fn grid_config(plot: &PlotView<'_>, log_x: bool, x_domain: (f64, f64)) -> GridCo
     config
 }
 
-/// Minimum rendered chart width before switching to the compact small-graph layout
-/// (mirrors `graphSmall = 550` from archived `plot.js` and `LegendLayout`).
+/// Minimum rendered chart width before switching to the compact layout
+/// (keeps vertical axis numbers, removes vertical axis titles; mirrors
+/// `graphSmall = 550` from archived `plot.js` and `LegendLayout`).
 pub(crate) const SMALL_GRAPH_WIDTH: f32 = 550.0;
+/// Minimum rendered chart width before also hiding vertical axis numbers
+/// and minimizing side margins on very small screens.
+pub(crate) const VERY_SMALL_GRAPH_WIDTH: f32 = 360.0;
 /// Minimum rendered chart height required before painting inline callout boxes.
 pub(crate) const SMALL_GRAPH_HEIGHT: f32 = 240.0;
 /// Left and right breathing margin on narrow/mobile borderless speaker graphs (MD3 8 px grid).
 pub(crate) const SMALL_GRAPH_SIDE_MARGIN: f32 = 8.0;
+/// Minimal left and right margin on very small screens where vertical axis numbers are hidden.
+pub(crate) const VERY_SMALL_GRAPH_SIDE_MARGIN: f32 = 2.0;
 
 pub(crate) fn is_small_graph(chart_width: f32) -> bool {
     chart_width < SMALL_GRAPH_WIDTH
+}
+
+pub(crate) fn is_very_small_graph(chart_width: f32) -> bool {
+    chart_width < VERY_SMALL_GRAPH_WIDTH
+}
+
+/// Side margin for borderless narrow charts; shrinks to [`VERY_SMALL_GRAPH_SIDE_MARGIN`]
+/// whenever the default margin would push the chart below [`VERY_SMALL_GRAPH_WIDTH`].
+pub(crate) fn small_graph_side_margin(available_width: f32) -> f32 {
+    if is_very_small_graph(available_width - SMALL_GRAPH_SIDE_MARGIN * 2.0) {
+        VERY_SMALL_GRAPH_SIDE_MARGIN
+    } else {
+        SMALL_GRAPH_SIDE_MARGIN
+    }
 }
 
 /// Renders a generic frequency chart from a parsed Plotly payload.
@@ -618,14 +638,9 @@ fn frequency_chart_impl(
             .with_title_padding(super::AXIS_TITLE_PADDING)
     };
     let compact_small = is_small_graph(chart_width);
-    let compact_spl = compact_axes && chart_width < 420.0 && y_title == "SPL (dB)";
-    let left_axis = vertical_axis(AxisConfig::left(), y_domain, y_step).with_title(
-        if compact_spl || compact_small {
-            ""
-        } else {
-            y_title
-        },
-    );
+    let hide_vertical_numbers = is_very_small_graph(chart_width);
+    let left_axis = vertical_axis(AxisConfig::left(), y_domain, y_step)
+        .with_title(if compact_small { "" } else { y_title });
     let mut right_axis_top_tick: Option<f64> = None;
     let right_axis = has_secondary.then(|| {
         let title = match secondary_title {
@@ -638,7 +653,8 @@ fn frequency_chart_impl(
             "DI (dB)" => 5.0,
             _ => nice_step(y2_domain.1 - y2_domain.0),
         };
-        let mut axis = vertical_axis(AxisConfig::right(), y2_domain, step).with_title(title);
+        let mut axis = vertical_axis(AxisConfig::right(), y2_domain, step)
+            .with_title(if compact_small { "" } else { title });
         if let Some(explicit_ticks) = plot
             .y_axis2
             .map(|a| &a.tick_values)
@@ -678,18 +694,19 @@ fn frequency_chart_impl(
         }
     });
     // Curves, annotations, grid, and the cursor share the width between the axes.
-    // On narrow charts (< 550 px, whether a phone viewport or a multi-column card),
-    // hide both side axes and place the SPL/DI ranges in a 3-item bottom footer row.
-    let left_axis_width = if compact_small {
+    // In compact mode (< 550 px), keep vertical tick numbers and drop only their titles.
+    // On very small screens (< 360 px), hide both side axes and place the SPL/DI ranges
+    // in a 3-item bottom footer row.
+    let left_axis_width = if hide_vertical_numbers {
         0.0
-    } else if compact_axes {
+    } else if compact_axes || compact_small {
         compact_axis_width(&left_axis)
     } else {
         left_axis.total_size()
     };
-    let right_axis_width = if compact_small {
+    let right_axis_width = if hide_vertical_numbers {
         0.0
-    } else if compact_axes || phase_axis {
+    } else if compact_axes || phase_axis || compact_small {
         right_axis
             .as_ref()
             .map_or(super::SINGLE_AXIS_PADDING, compact_axis_width)
@@ -1189,8 +1206,8 @@ fn frequency_chart_impl(
     }
 
     let mut top = div().flex().items_start();
-    if !compact_small {
-        top = top.child(if compact_axes {
+    if !hide_vertical_numbers {
+        top = top.child(if compact_axes || compact_small {
             render_compact_axis(
                 &y_scale_axis,
                 &left_axis,
@@ -1203,11 +1220,11 @@ fn frequency_chart_impl(
         });
     }
     top = top.child(chart_area);
-    if !compact_small && let Some(axis) = right_axis {
+    if !hide_vertical_numbers && let Some(axis) = right_axis {
         let y2_scale = LinearScale::new()
             .domain(y2_domain.0, y2_domain.1)
             .range(f64::from(chart_height), 0.0);
-        top = top.child(if compact_axes || phase_axis {
+        top = top.child(if compact_axes || phase_axis || compact_small {
             render_compact_axis(&y2_scale, &axis, chart_height, right_axis_width, &theme)
         } else {
             render_axis(&y2_scale, &axis, chart_height, &theme)
@@ -1215,16 +1232,14 @@ fn frequency_chart_impl(
     }
 
     let x_axis_title = plot.x_title();
-    let mut x_title = if compact_small {
+    let mut x_title = if hide_vertical_numbers {
         String::new()
-    } else if compact_spl {
-        format!("Hz · {:.0} to {:.0} dB", y_domain.0, y_domain.1)
     } else if log_x || x_axis_title.contains("Hz") || x_axis_title.is_empty() {
         "Frequency (Hz)".to_owned()
     } else {
         x_axis_title.to_owned()
     };
-    if compact_band_key && has_bands && !compact_spl && !compact_small {
+    if compact_band_key && has_bands && !compact_small {
         x_title = "Frequency (Hz) · Shading outside the valid range".to_owned();
     }
     let compact_frequency_labels = interactive && x_domain.1 - x_domain.0 < 1000.0;
@@ -1239,7 +1254,7 @@ fn frequency_chart_impl(
     } else {
         bottom_axis.with_title(x_title)
     };
-    let compact_footer = compact_small.then(|| {
+    let compact_footer = hide_vertical_numbers.then(|| {
         let secondary = has_secondary.then_some((secondary_title, y2_domain, right_axis_top_tick));
         let (left_label, center_label, right_label) = compact_x_axis_labels(
             y_title,
@@ -1315,7 +1330,7 @@ fn frequency_chart_impl(
                                 }
                             }
                         });
-                    if compact_small {
+                    if hide_vertical_numbers {
                         render_inset_bottom_axis(&xs, &axis_cfg, plot_width, &theme)
                     } else {
                         render_axis(&xs, &axis_cfg, plot_width, &theme)
@@ -1328,7 +1343,7 @@ fn frequency_chart_impl(
                     let axis_cfg = bottom_axis
                         .with_tick_values(bottom_ticks)
                         .with_formatter(x_formatter);
-                    if compact_small {
+                    if hide_vertical_numbers {
                         render_inset_bottom_axis(&xs, &axis_cfg, plot_width, &theme)
                     } else {
                         render_axis(&xs, &axis_cfg, plot_width, &theme)
@@ -2219,6 +2234,28 @@ mod tests {
         assert!(is_small_graph(305.0));
         assert!(is_small_graph(549.0));
         assert!(!is_small_graph(550.0));
+        assert!(is_very_small_graph(305.0));
+        assert!(is_very_small_graph(359.0));
+        assert!(!is_very_small_graph(360.0));
+        assert_eq!(small_graph_side_margin(320.0), VERY_SMALL_GRAPH_SIDE_MARGIN);
+        assert_eq!(small_graph_side_margin(360.0), VERY_SMALL_GRAPH_SIDE_MARGIN);
+        assert_eq!(small_graph_side_margin(390.0), SMALL_GRAPH_SIDE_MARGIN);
+        let with_title = AxisConfig::left()
+            .with_tick_values(vec![-45.0, 5.0])
+            .with_label_font_size(11.0)
+            .with_title_font_size(12.0)
+            .with_title_padding(super::super::AXIS_TITLE_PADDING)
+            .with_title("SPL (dB)");
+        let without_title = AxisConfig::left()
+            .with_tick_values(vec![-45.0, 5.0])
+            .with_label_font_size(11.0)
+            .with_title_font_size(12.0)
+            .with_title_padding(super::super::AXIS_TITLE_PADDING)
+            .with_title("");
+        assert_eq!(
+            compact_axis_width(&with_title) - compact_axis_width(&without_title),
+            12.0 + super::super::AXIS_TITLE_PADDING
+        );
         assert_eq!(
             compact_x_axis_labels(
                 "SPL (dB)",

@@ -309,6 +309,7 @@ pub struct SpinoramaApp {
     // Layout: available content dimensions (updated each render)
     pub content_width: f32,
     pub content_height: f32,
+    pub(super) viewport: super::viewport::ViewportLayout,
     pub(super) desktop_menu_visible: bool,
     pub(super) desktop_rail_visible: bool,
     pub(super) desktop_rail_open: bool,
@@ -396,10 +397,12 @@ impl SpinoramaApp {
     }
 
     /// Scale factor for font sizes relative to 800px reference width.
-    /// Clamped to [0.7, 1.2] so text stays readable at small sizes
-    /// and doesn't get oversized on large displays.
+    /// Floored at 0.85 so phone legends and readings stay legible (10-11 px+).
     pub(super) fn font_scale(&self) -> f32 {
-        (self.content_width / 800.0).clamp(0.7, 1.2) * self.speaker_display().text_size.scale()
+        super::viewport::ViewportLayout::readable_font_scale(
+            self.content_width,
+            self.speaker_display().text_size.scale(),
+        )
     }
 
     pub(super) fn freq_spl_text_scale(&self, chart_width: f32) -> f32 {
@@ -658,6 +661,7 @@ impl SpinoramaApp {
             desktop_rail_visible: false,
             desktop_rail_open: false,
             content_height: 600.0,
+            viewport: super::viewport::ViewportLayout::default(),
             picture_mode: false,
             speaker_revision: 0,
             generic_plot: None,
@@ -1700,17 +1704,13 @@ impl SpinoramaApp {
         let fill = self.is_fill_section();
         let values_open = self.frequency_values_open() || self.contour_values_open();
 
-        let edge_to_edge =
-            !self.chart_only && crate::render::generic::is_small_graph(self.content_width);
-        let side_margin = crate::render::generic::SMALL_GRAPH_SIDE_MARGIN;
+        let side_margin = self.viewport.side_margin;
         let mut container = div()
             .id("content-scroll")
             .flex_1()
             .bg(theme.background)
-            .when(!edge_to_edge, |el| el.p(px(ds.spacing.card_padding)))
-            .when(edge_to_edge, |el| {
-                el.py(px(ds.spacing.card_padding)).px(px(side_margin))
-            });
+            .py(px(ds.spacing.card_padding))
+            .px(px(side_margin));
 
         if values_open || fill {
             container = container.flex().flex_col().min_h_0().overflow_hidden();
@@ -2707,6 +2707,8 @@ impl SpinoramaApp {
                     }
                 });
             });
+        let show_search_button =
+            native && !(self.content_width < 380.0 && self.contour_view().is_some());
         div()
             .id("graph-dropdown-container")
             .debug_selector(|| "speaker-graph-select".into())
@@ -2715,7 +2717,9 @@ impl SpinoramaApp {
             .items_center()
             .gap_1()
             .child(div().flex_1().min_w_0().child(picker))
-            .when(native, |el| el.child(self.graph_search_button(cx)))
+            .when(show_search_button, |el| {
+                el.child(self.graph_search_button(cx))
+            })
     }
 
     pub(super) fn check_saved_speaker_images(&mut self, cx: &mut Context<Self>) {
@@ -3201,6 +3205,12 @@ impl Render for SpinoramaApp {
                 .render_window_frame(curves, insets, cx)
                 .into_any_element();
         }
+        self.viewport = super::viewport::ViewportLayout::compute(
+            win_w,
+            win_h,
+            ds.spacing.card_padding,
+            self.chart_only,
+        );
         let chrome_allowed = !self.chart_only
             && !(self.product_chart_expanded
                 && matches!(self.page, Page::Speaker | Page::HeadphoneDetail))
@@ -3309,12 +3319,13 @@ impl Render for SpinoramaApp {
         };
         let (header_w, header_h, options_w, options_h, content_w, content_h) =
             self.solve_shell_layout(win_w, win_h, header_h, options_h);
-        let edge_to_edge = !self.chart_only && crate::render::generic::is_small_graph(content_w);
-        self.content_width = if edge_to_edge {
-            (content_w - crate::render::generic::SMALL_GRAPH_SIDE_MARGIN * 2.0).max(200.0)
-        } else {
-            (content_w - padding).max(200.0)
-        };
+        let side_margin = super::viewport::ViewportLayout::side_margin_for(
+            content_w,
+            ds.spacing.card_padding,
+            self.chart_only,
+        );
+        self.viewport.side_margin = side_margin;
+        self.content_width = (content_w - side_margin * 2.0).max(200.0);
         self.content_height = (content_h - padding).max(0.0);
 
         let body = div()

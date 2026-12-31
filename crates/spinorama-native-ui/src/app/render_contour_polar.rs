@@ -159,7 +159,8 @@ impl SpinoramaApp {
         };
         let center_x = chart_size / 2.0;
         let center_y = chart_size / 2.0;
-        let outer_radius = (chart_size / 2.0) - 80.0;
+        let label_margin = (chart_size * 0.22).clamp(24.0, 80.0);
+        let outer_radius = ((chart_size / 2.0) - label_margin).max(24.0);
 
         // Frequency range (logarithmic radial axis)
         let freq_min = self.polar_contour_freq_range.0.max(20.0);

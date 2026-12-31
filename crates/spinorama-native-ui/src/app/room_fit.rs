@@ -15,7 +15,7 @@ use gpui_ui_kit::{
 
 use super::navigation::{Page, dismiss_text_input};
 use super::spinorama_app::SpinoramaApp;
-use super::text_input::{with_software_keyboard, with_software_keyboard_search};
+use super::text_input::{with_software_keyboard_numeric, with_software_keyboard_search};
 use crate::catalog::{MeasurementRef, Metric};
 use crate::room_fit::{RoomInput, SpeakerFit, analyze};
 
@@ -216,14 +216,14 @@ impl SpinoramaApp {
             .flex_1()
             .min_w(px(130.0))
             .max_w(px(204.0))
-            .child(with_software_keyboard(input.value(value).on_text_change(
-                move |text, _, cx| {
+            .child(with_software_keyboard_numeric(
+                input.value(value).on_text_change(move |text, _, cx| {
                     let _ = app.update(cx, |app, cx| {
                         apply(&mut app.room_fit_ui, text.to_owned());
                         cx.notify();
                     });
-                },
-            )))
+                }),
+            ))
     }
 
     pub(super) fn render_room_fit(&mut self, cx: &mut Context<Self>) -> Div {
@@ -298,18 +298,37 @@ impl SpinoramaApp {
                         .text_color(theme.text_secondary)
                         .child("Furnishing"),
                 )
-                .child(self.section_switcher(
-                    "room-fit-furnishing",
-                    "Room furnishing",
-                    [
-                        (0usize, "room-fit-furnishing-0", FURNISHINGS[0].0),
-                        (1usize, "room-fit-furnishing-1", FURNISHINGS[1].0),
-                        (2usize, "room-fit-furnishing-2", FURNISHINGS[2].0),
-                    ],
-                    self.room_fit_ui.furnishing.min(2),
-                    cx,
-                    |app, index, _, _| app.room_fit_ui.furnishing = index,
-                )),
+                .child(if super::use_phone_display(self.content_width) {
+                    self.choose(
+                        "room-fit-furnishing",
+                        None,
+                        self.room_fit_ui.furnishing.min(2),
+                        [
+                            (0usize, FURNISHINGS[0].0.into()),
+                            (1usize, FURNISHINGS[1].0.into()),
+                            (2usize, FURNISHINGS[2].0.into()),
+                        ]
+                        .into(),
+                        cx,
+                        |app, index, _| app.room_fit_ui.furnishing = index,
+                    )
+                    .aria_label("Room furnishing")
+                    .into_any_element()
+                } else {
+                    self.section_switcher(
+                        "room-fit-furnishing",
+                        "Room furnishing",
+                        [
+                            (0usize, "room-fit-furnishing-0", FURNISHINGS[0].0),
+                            (1usize, "room-fit-furnishing-1", FURNISHINGS[1].0),
+                            (2usize, "room-fit-furnishing-2", FURNISHINGS[2].0),
+                        ],
+                        self.room_fit_ui.furnishing.min(2),
+                        cx,
+                        |app, index, _, _| app.room_fit_ui.furnishing = index,
+                    )
+                    .into_any_element()
+                }),
             1 => inner
                 .child(self.room_fit_input(
                     "room-fit-distance",

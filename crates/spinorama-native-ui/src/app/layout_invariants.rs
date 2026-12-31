@@ -276,3 +276,18 @@ async fn speaker_contour_is_stable_across_viewport_matrix(cx: &mut TestAppContex
         assert_layout_invariants(window, &mut cx, &check);
     }
 }
+
+#[gpui::test]
+async fn iphone_mini_width_375_has_no_horizontal_overflow(cx: &mut TestAppContext) {
+    let (window, mut cx) = TestAppBuilder::new().speaker_cea2034(cx);
+    for width in [364.0_f32, 375.0, 560.0] {
+        let mut check = InvariantCheck::for_viewport("boundary", (width, 812.0));
+        check.inside_viewport = &[
+            "graph-options-bar",
+            "phone-display",
+            "frequency-cursor-area",
+        ];
+        check.plot_selector = Some("frequency-cursor-area");
+        assert_layout_invariants(window, &mut cx, &check);
+    }
+}

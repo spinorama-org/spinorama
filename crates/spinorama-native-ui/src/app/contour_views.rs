@@ -135,12 +135,19 @@ impl Field {
     }
 }
 
+#[derive(Clone, Copy)]
+struct ContourTouch {
+    pointer_id: u64,
+    start: Point<Pixels>,
+    captured: bool,
+}
+
 #[derive(Default)]
 pub(super) struct ContourInspection {
     view: Option<ContourView>,
     point: Option<ContourPoint>,
     field: Rc<Cell<Option<Field>>>,
-    touch: Option<u64>,
+    touch: Option<ContourTouch>,
     raster: RefCell<Option<ContourRaster>>,
     values: Option<ContourValues>,
 }
@@ -607,33 +614,77 @@ impl SpinoramaApp {
         root: Stateful<Div>,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        root.on_pointer_down(cx.listener(|app, event: &PointerEvent, window, cx| {
-            if app.contour_inspection.touch.is_none() && app.pick_contour(event.position, true) {
-                app.contour_inspection.touch = Some(event.pointer_id);
+        root.on_pointer_down(cx.listener(|app, event: &PointerEvent, _, _| {
+            if app.contour_inspection.touch.is_none()
+                && app
+                    .contour_inspection
+                    .field
+                    .get()
+                    .is_some_and(|field| field.bounds.contains(&event.position))
+            {
+                // Defer direct pointer capture until touch movement proves horizontal
+                // scrubbing; vertical swipes must continue scrolling the page on mobile.
+                app.contour_inspection.touch = Some(ContourTouch {
+                    pointer_id: event.pointer_id,
+                    start: event.position,
+                    captured: false,
+                });
+            }
+        }))
+        .on_pointer_move(cx.listener(|app, event: &PointerEvent, window, cx| {
+            let Some(mut touch) = app
+                .contour_inspection
+                .touch
+                .filter(|touch| touch.pointer_id == event.pointer_id)
+            else {
+                return;
+            };
+            if !touch.captured {
+                let dx = f32::from(event.position.x - touch.start.x).abs();
+                let dy = f32::from(event.position.y - touch.start.y).abs();
+                if dy >= 4.0 && dy > dx {
+                    app.contour_inspection.touch = None;
+                    return;
+                }
+                if dx < 4.0 {
+                    return;
+                }
+                touch.captured = true;
+                app.contour_inspection.touch = Some(touch);
                 window.capture_direct_pointer(event.pointer_id);
                 window.focus(&app.directivity_focus, cx);
+            }
+            if app.pick_contour(event.position, false) {
                 cx.stop_propagation();
                 cx.notify();
             }
         }))
-        .on_pointer_move(cx.listener(|app, event: &PointerEvent, _, cx| {
-            if app.contour_inspection.touch == Some(event.pointer_id)
-                && app.pick_contour(event.position, false)
+        .on_pointer_up(cx.listener(|app, event: &PointerEvent, window, cx| {
+            if let Some(touch) = app
+                .contour_inspection
+                .touch
+                .filter(|touch| touch.pointer_id == event.pointer_id)
             {
-                cx.stop_propagation();
-                cx.notify();
-            }
-        }))
-        .on_pointer_up(cx.listener(|app, event: &PointerEvent, _, cx| {
-            if app.contour_inspection.touch == Some(event.pointer_id) {
                 app.contour_inspection.touch = None;
-                cx.stop_propagation();
+                if !touch.captured && app.pick_contour(event.position, true) {
+                    window.focus(&app.directivity_focus, cx);
+                    cx.notify();
+                }
+                if touch.captured {
+                    cx.stop_propagation();
+                }
             }
         }))
         .on_pointer_cancel(cx.listener(|app, event: &PointerEvent, _, cx| {
-            if app.contour_inspection.touch == Some(event.pointer_id) {
+            if let Some(touch) = app
+                .contour_inspection
+                .touch
+                .filter(|touch| touch.pointer_id == event.pointer_id)
+            {
                 app.contour_inspection.touch = None;
-                cx.stop_propagation();
+                if touch.captured {
+                    cx.stop_propagation();
+                }
             }
         }))
     }
@@ -891,8 +942,9 @@ impl SpinoramaApp {
             .iter()
             .find(|&&(mode, _, _)| view == mode)
             .map_or("", |&(_, _, label)| label);
+        let tight_phone = self.content_width < 420.0;
         let view_control = if super::use_phone_display(self.content_width) {
-            Self::choose(
+            let select = Self::choose(
                 self,
                 "directivity-view",
                 None,
@@ -905,7 +957,12 @@ impl SpinoramaApp {
                 Self::select_directivity_view,
             )
             .size(gpui_ui_kit::SelectSize::Sm)
-            .aria_label("Directivity view")
+            .aria_label("Directivity view");
+            if tight_phone {
+                select.width(if globe { 84.0 } else { 72.0 })
+            } else {
+                select
+            }
             .into_any_element()
         } else {
             gpui_ui_kit::ButtonSet::new(if globe { "globe-mode" } else { "contour-mode" })
@@ -962,30 +1019,41 @@ impl SpinoramaApp {
                     .iter()
                     .position(|graph| graph.measurement == alternate && graph.renderer == renderer);
                 other_index.map(|index| {
-                    self.choose(
-                        "directivity-plane",
-                        None,
-                        self.selected_graph_index,
-                        [
-                            (self.selected_graph_index, current.into()),
-                            (index, other.into()),
-                        ]
-                        .into(),
-                        cx,
-                        |app, index, cx| {
-                            if app.selected_graph_index != index {
-                                let probe = app.contour_inspection.point;
-                                let view = app.contour_view();
-                                app.show_speaker_graph(index, cx);
-                                app.contour_inspection.point = probe;
-                                if let Some(view) = view {
-                                    app.select_directivity_view(view, cx);
+                    let (current_label, other_label) = if tight_phone {
+                        if current == "Horizontal" {
+                            ("H", "V")
+                        } else {
+                            ("V", "H")
+                        }
+                    } else {
+                        (current, other)
+                    };
+                    let select = self
+                        .choose(
+                            "directivity-plane",
+                            None,
+                            self.selected_graph_index,
+                            [
+                                (self.selected_graph_index, current_label.into()),
+                                (index, other_label.into()),
+                            ]
+                            .into(),
+                            cx,
+                            |app, index, cx| {
+                                if app.selected_graph_index != index {
+                                    let probe = app.contour_inspection.point;
+                                    let view = app.contour_view();
+                                    app.show_speaker_graph(index, cx);
+                                    app.contour_inspection.point = probe;
+                                    if let Some(view) = view {
+                                        app.select_directivity_view(view, cx);
+                                    }
                                 }
-                            }
-                        },
-                    )
-                    .size(gpui_ui_kit::SelectSize::Sm)
-                    .aria_label("Measurement plane")
+                            },
+                        )
+                        .size(gpui_ui_kit::SelectSize::Sm)
+                        .aria_label("Measurement plane");
+                    if tight_phone { select.width(56.0) } else { select }
                 })
             } else {
                 None

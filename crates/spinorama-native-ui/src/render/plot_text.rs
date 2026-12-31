@@ -29,7 +29,8 @@ pub(crate) fn compact_axis_width(axis: &AxisConfig) -> f32 {
     };
     let title = axis
         .title
-        .as_ref()
+        .as_deref()
+        .filter(|title| !title.is_empty())
         .map_or(0.0, |_| axis.title_font_size + axis.title_padding);
     (widest
         + axis.tick_padding
@@ -213,7 +214,7 @@ where
                     );
                 }
             }
-            if let Some(title) = &layout.title {
+            if let Some(title) = layout.title.as_ref().filter(|title| !title.text.is_empty()) {
                 let outside_center = title_size / 2.0 + AXIS_EDGE_PADDING;
                 let p = at(
                     span / 2.0,

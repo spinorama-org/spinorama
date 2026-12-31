@@ -15,6 +15,7 @@ use crate::strings::Text;
 impl SpinoramaApp {
     pub(super) fn uses_mobile_palette(&self) -> bool {
         super::use_phone_display(self.content_width)
+            || (cfg!(target_family = "wasm") && self.viewport.win_w < super::navigation::DESKTOP_NAV_MIN_WIDTH)
             || (cfg!(any(target_os = "ios", target_os = "android")) && self.content_width < 900.0)
     }
 

@@ -78,7 +78,7 @@ tempfile = "3"
 [target.'cfg(target_family = "wasm")'.dependencies]
 gpui-miniapp = { workspace = true, default-features = false, features = ["minimal-font"] }
 wasm-bindgen.workspace = true
-web-sys = { workspace = true, features = ["DomRect", "Document", "Element", "Event", "EventTarget", "FocusOptions", "History", "HtmlElement", "Location", "MouseEvent", "PointerEvent", "PopStateEvent", "Storage", "Window"] }
+web-sys = { workspace = true, features = ["DomRect", "Document", "Element", "Event", "EventTarget", "FocusOptions", "History", "HtmlElement", "Location", "MouseEvent", "Performance", "PointerEvent", "PopStateEvent", "Storage", "Window"] }
 
 [lints]
 workspace = true

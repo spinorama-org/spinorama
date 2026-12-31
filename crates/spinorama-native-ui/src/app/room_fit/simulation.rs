@@ -338,7 +338,12 @@ impl SpinoramaApp {
         cx: &mut Context<Self>,
     ) -> Div {
         self.load_room_speaker(cx);
-        let slider_width = ((self.content_width - 60.) / 2.).clamp(105., 248.);
+        let container_width = self.content_width.min(720.0);
+        let slider_width = if container_width < 360.0 {
+            (container_width - 24.0).clamp(160.0, 260.0)
+        } else {
+            ((container_width - 60.0) / 2.0).clamp(105.0, 248.0)
+        };
         let ui = &mut self.room_fit_ui.bass;
         let dims = [room.width_m, room.length_m, room.height_m];
         let metres = |p: [f64; 3]| std::array::from_fn(|i| p[i] * dims[i]);
@@ -485,9 +490,9 @@ impl SpinoramaApp {
                 Err(error) => info = format!("{} · {error}", speaker.speaker),
             }
         }
-        let narrow = self.content_width < 780.;
-        let width = self.content_width;
-        let pane_width = if narrow { width } else { (width - 8.) / 2. };
+        let width = self.content_width.min(720.0);
+        let narrow = width < 640.0;
+        let pane_width = if narrow { width } else { (width - 8.0) / 2.0 };
         let show_response = ui.show_response;
         let measured = plot.len() == 2;
         let map = div()

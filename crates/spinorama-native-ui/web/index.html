@@ -43,6 +43,9 @@
           env(safe-area-inset-bottom, 0px)
           env(safe-area-inset-left, 0px);
       }
+      body.kb-open {
+        padding-bottom: 0px;
+      }
       canvas { display: block; width: 100%; height: 100%; touch-action: none; user-select: none; outline: none; }
       #gpui-splash {
         position: fixed; inset: 0; display: flex; flex-direction: column; gap: 16px;
@@ -129,19 +132,24 @@
       // Keep the canvas sized to the visual viewport when mobile URL bars
       // collapse or the software keyboard opens/closes.
       if (window.visualViewport) {
+        let wasKeyboardOpen = false;
         const syncViewport = () => {
           const vv = window.visualViewport;
+          const keyboardOpen = window.innerHeight - vv.height > 120;
+          document.body.classList.toggle('kb-open', keyboardOpen);
           const height = `${Math.round(vv.height)}px`;
           if (document.body.style.height !== height) {
             document.body.style.height = height;
             window.dispatchEvent(new Event('resize'));
           }
-          if (vv.offsetTop > 0) {
+          // Only reset scroll offset when the keyboard closes; scrolling while
+          // the keyboard is opening fights iOS Safari IME textarea focus.
+          if (wasKeyboardOpen && !keyboardOpen && vv.offsetTop > 0) {
             window.scrollTo(0, 0);
           }
+          wasKeyboardOpen = keyboardOpen;
         };
         window.visualViewport.addEventListener('resize', syncViewport);
-        window.visualViewport.addEventListener('scroll', syncViewport);
       }
 
       // Prevent iOS/iPadOS Safari from hijacking 2-finger canvas pinches into

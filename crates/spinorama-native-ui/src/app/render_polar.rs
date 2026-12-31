@@ -19,7 +19,8 @@ impl SpinoramaApp {
         let chart_size = layout.plot_width.min(self.content_height * 0.7).min(600.0);
         let center_x = chart_size / 2.0;
         let center_y = chart_size / 2.0;
-        let outer_radius = (chart_size / 2.0) - 60.0; // Leave margin for labels
+        let label_margin = (chart_size * 0.20).clamp(20.0, 60.0);
+        let outer_radius = ((chart_size / 2.0) - label_margin).max(24.0); // Leave margin for labels
 
         // SPL range for normalization (0 dB at outer edge, -30 dB at center)
         let spl_max = 0.0_f64;

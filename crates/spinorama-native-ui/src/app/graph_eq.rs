@@ -288,12 +288,23 @@ pub(super) fn frequency_chart(
     } else {
         spinorama_dsp::plot_style::FREQ_PLOT_ASPECT
     };
-    let (chart_width, chart_height) = spinorama_dsp::plot_style::fit_aspect_box(
-        layout.plot_width,
-        max_chart_height,
-        target_aspect,
-        1.0,
-    );
+    let (chart_width, chart_height) = if crate::render::generic::is_small_graph(width) {
+        // Fill the compact card width instead of shrinking horizontally when the
+        // axis and legend consume vertical space from the aspect-sized box.
+        (
+            layout.plot_width.max(1.0),
+            max_chart_height
+                .min(layout.plot_width / target_aspect)
+                .max(1.0),
+        )
+    } else {
+        spinorama_dsp::plot_style::fit_aspect_box(
+            layout.plot_width,
+            max_chart_height,
+            target_aspect,
+            1.0,
+        )
+    };
     let chart = render_ui_freq_chart(
         &plot,
         def,

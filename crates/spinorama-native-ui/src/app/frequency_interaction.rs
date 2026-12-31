@@ -209,8 +209,23 @@ pub(super) struct FrequencyInspection {
     notes_open: bool,
     drag: Option<Drag>,
     suppress_touch_scroll: bool,
+    last_touch_tap: Option<(f64, Point<Pixels>)>,
     generic_viewport: Cell<Option<FrequencyViewport>>,
     pub(super) values_scroll: ScrollHandle,
+}
+
+fn monotonic_ms() -> f64 {
+    #[cfg(target_family = "wasm")]
+    {
+        web_sys::window()
+            .and_then(|window| window.performance())
+            .map_or(0.0, |perf| perf.now())
+    }
+    #[cfg(not(target_family = "wasm"))]
+    {
+        static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+        START.get_or_init(std::time::Instant::now).elapsed().as_secs_f64() * 1000.0
+    }
 }
 
 impl FrequencyInspection {
@@ -224,6 +239,7 @@ impl FrequencyInspection {
             notes_open: false,
             drag: None,
             suppress_touch_scroll: false,
+            last_touch_tap: None,
             generic_viewport: Cell::new(None),
             values_scroll: ScrollHandle::new(),
         }
@@ -234,6 +250,7 @@ impl FrequencyInspection {
         self.notes_open = false;
         self.drag = None;
         self.suppress_touch_scroll = false;
+        self.last_touch_tap = None;
         self.values_scroll.set_offset(Point::default());
     }
 
@@ -640,10 +657,23 @@ impl SpinoramaApp {
         }))
         .on_pointer_up(cx.listener(|app, event: &gpui::PointerEvent, _, cx| {
             let drag = app.end_frequency_drag(Contact::Touch(event.pointer_id));
-            if let Some(drag) = drag.filter(|drag| !drag.moved)
-                && app.pick_frequency(drag.field, event.position)
-            {
-                cx.notify();
+            if let Some(drag) = drag.filter(|drag| !drag.moved) {
+                let now = monotonic_ms();
+                let prev = app.active_inspection_mut().last_touch_tap.take();
+                let is_double_tap = prev.is_some_and(|(t, pos)| {
+                    (now - t) <= 350.0
+                        && f32::from(event.position.x - pos.x).abs() <= 28.0
+                        && f32::from(event.position.y - pos.y).abs() <= 28.0
+                });
+                if is_double_tap && app.frequency_field_at(event.position).is_some() {
+                    app.reset_active_frequency_view();
+                    cx.notify();
+                } else {
+                    app.active_inspection_mut().last_touch_tap = Some((now, event.position));
+                    if app.pick_frequency(drag.field, event.position) {
+                        cx.notify();
+                    }
+                }
             }
         }))
         .on_pointer_cancel(cx.listener(|app, event: &gpui::PointerEvent, _, _| {

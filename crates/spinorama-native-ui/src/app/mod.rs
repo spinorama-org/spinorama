@@ -157,6 +157,7 @@ mod stat_chart;
 #[cfg(test)]
 mod test_harness;
 mod text_input;
+mod viewport;
 
 #[cfg(any(target_os = "android", target_os = "ios"))]
 #[doc(inline)]

@@ -103,7 +103,9 @@ pub(super) fn dismiss_text_input(window: &mut Window, cx: &mut App) {
     gpui_android::hide_keyboard();
     #[cfg(target_os = "ios")]
     gpui_ios::hide_keyboard();
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(target_family = "wasm")]
+    super::text_input::hide_web_keyboard();
+    #[cfg(not(any(target_os = "android", target_os = "ios", target_family = "wasm")))]
     window.dismiss_virtual_keyboard();
 }
 
@@ -2591,7 +2593,9 @@ impl SpinoramaApp {
                     && !self.subplot_expanded
                     && !self.contour_values_open()
             }
-            Page::HeadphoneDetail => !self.product_chart_expanded && self.content_height >= 340.0,
+            Page::HeadphoneDetail => {
+                !self.product_chart_expanded && self.viewport.headphone_context_header_allowed()
+            }
             Page::Compare => !self.compare.expanded && !self.compare.saved_panel,
             Page::GraphGallery | Page::SpeakerInfo | Page::Similar => true,
             _ => false,
@@ -3874,6 +3878,8 @@ impl SpinoramaApp {
     #[cfg(target_os = "android")]
     pub fn handles_system_back(&self) -> bool {
         self.analysis.picker_open()
+            || self.display_open
+            || self.graph_dropdown_open
             || self.picture_viewer.is_some()
             || self.expanded_eq_graph.is_some()
             || self.graph_search.is_some()
@@ -3889,6 +3895,16 @@ impl SpinoramaApp {
     pub fn system_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.analysis.picker_open() {
             self.close_analysis_select();
+            cx.notify();
+            return;
+        }
+        if self.display_open {
+            self.close_display_panel();
+            cx.notify();
+            return;
+        }
+        if self.graph_dropdown_open {
+            self.graph_dropdown_open = false;
             cx.notify();
             return;
         }
@@ -4570,7 +4586,12 @@ impl SpinoramaApp {
                 };
                 let sections = self.product_sections(false, section, None, cx);
                 if path_width < Self::STACK_SECTIONS {
-                    bar = bar.child(first).child(row().child(sections));
+                    bar = bar.child(first).child(
+                        row()
+                            .id("speaker-sections-scroll")
+                            .overflow_x_scroll()
+                            .child(sections),
+                    );
                 } else {
                     bar = bar.child(first.child(Self::path_separator(cx)).child(sections));
                 }
