@@ -151,8 +151,14 @@
           if (e.cancelable) e.preventDefault();
         }, { passive: false });
       }
+      // Preserve browser edge-swipe Back/Forward gestures within 20px of screen edges.
+      const EDGE_SWIPE_PX = 20;
+      const isEdgeTouch = (touch) =>
+        touch && (touch.clientX <= EDGE_SWIPE_PX || touch.clientX >= window.innerWidth - EDGE_SWIPE_PX);
       window.addEventListener('touchmove', (e) => {
-        if (e.touches.length > 1 && e.cancelable) e.preventDefault();
+        if (e.touches.length > 1 && e.cancelable && !Array.from(e.touches).some(isEdgeTouch)) {
+          e.preventDefault();
+        }
       }, { passive: false });
 
       function setStatus(message) {
