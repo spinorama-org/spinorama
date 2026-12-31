@@ -13,9 +13,7 @@
 use crate::api::{contour_plot_data, parse_plot};
 use crate::app::SpinoramaApp;
 use crate::headless::{draw_capture, make_context, open_app_window};
-use crate::types::{
-    GRAPH_CATALOG, GraphRenderer, LoadState, PlotSection, graph_for_measurement,
-};
+use crate::types::{GRAPH_CATALOG, GraphRenderer, LoadState, PlotSection, graph_for_measurement};
 use gpui::{AnyWindowHandle, HeadlessAppContext, WindowHandle};
 use serde_json::Value;
 use std::collections::HashMap;

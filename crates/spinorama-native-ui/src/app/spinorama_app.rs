@@ -23,7 +23,6 @@ use crate::preferences::LocalState;
 use crate::preferences::PlotOverrides;
 use crate::public_assets::PublicAssets;
 use crate::published_catalog::CatalogManifest;
-use std::future::Future;
 use crate::types::{GRAPH_CATALOG, GraphDef, GraphRenderer, PlotData};
 use d3rs::color::D3Color;
 use d3rs::gpu3d::Surface3DState;
@@ -38,6 +37,7 @@ use gpui_ui_kit::theme::ThemeExt;
 use gpui_ui_kit::{SelectOption, Spinner, SpinnerSize};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::future::Future;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -1075,10 +1075,7 @@ impl SpinoramaApp {
             self.load_sphere_directivity(cx);
             return;
         }
-        self.load_base_speaker_plot(
-            SpeakerPlotKind::for_section(self.current_section),
-            cx,
-        );
+        self.load_base_speaker_plot(SpeakerPlotKind::for_section(self.current_section), cx);
     }
 
     pub(super) fn load_sphere_directivity(&mut self, cx: &mut Context<Self>) {
@@ -1658,7 +1655,6 @@ impl SpinoramaApp {
             }))
             .into_any_element()
     }
-
 }
 
 #[cfg(any(target_os = "android", target_os = "ios"))]

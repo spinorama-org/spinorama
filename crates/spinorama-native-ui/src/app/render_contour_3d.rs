@@ -8,7 +8,10 @@ use gpui::*;
 use gpui_design::DesignExt;
 use gpui_ui_kit::theme::ThemeExt;
 
-pub(super) fn watch_surface(element: Surface3DElement, cx: &mut Context<SpinoramaApp>) -> Surface3DElement {
+pub(super) fn watch_surface(
+    element: Surface3DElement,
+    cx: &mut Context<SpinoramaApp>,
+) -> Surface3DElement {
     let app = cx.weak_entity();
     let foreground = cx.to_async();
     element.with_failure_handler(move || {

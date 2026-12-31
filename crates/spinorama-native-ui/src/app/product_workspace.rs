@@ -291,22 +291,31 @@ impl SpinoramaApp {
                                 .description("Try another graph name."),
                         )
                     })
-                    .children(results.into_iter().enumerate().map(|(index, (label, target))| {
-                        Self::plot_control_action(
-                            format!("graph-search-result-{index}"),
-                            Button::new(("graph-search-result", index), label.clone())
-                                .full_width(true),
-                            label,
-                            cx,
-                            move |app, window, cx| {
-                                app.close_graph_search(window, cx);
-                                match target {
-                                    Target::Speaker(index) => app.show_speaker_graph(index, cx),
-                                    Target::Headphone(kind) => app.select_headphone_graph(kind, cx),
-                                }
-                            },
-                        )
-                    })),
+                    .children(
+                        results
+                            .into_iter()
+                            .enumerate()
+                            .map(|(index, (label, target))| {
+                                Self::plot_control_action(
+                                    format!("graph-search-result-{index}"),
+                                    Button::new(("graph-search-result", index), label.clone())
+                                        .full_width(true),
+                                    label,
+                                    cx,
+                                    move |app, window, cx| {
+                                        app.close_graph_search(window, cx);
+                                        match target {
+                                            Target::Speaker(index) => {
+                                                app.show_speaker_graph(index, cx)
+                                            }
+                                            Target::Headphone(kind) => {
+                                                app.select_headphone_graph(kind, cx)
+                                            }
+                                        }
+                                    },
+                                )
+                            }),
+                    ),
             )
     }
 

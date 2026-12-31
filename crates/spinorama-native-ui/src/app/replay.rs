@@ -529,8 +529,8 @@ pub(crate) fn run(directory: &Path, scenario: &str, viewport: &str) -> Result<()
         return Ok(());
     }
     if scenario == "private" {
-        return ui.wait("anonymous private picture", |app| {
-            app.gallery.picture_preview(index)
+        return ui.wait("anonymous private measurement unavailable", |app| {
+            app.gallery.unavailable_preview(index)
         });
     }
     ui.wait("reference gallery curve at 1 kHz", |app| {

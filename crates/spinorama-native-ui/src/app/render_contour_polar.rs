@@ -1,6 +1,4 @@
-use super::{
-    PolarContourCache, PolarContourCacheKey, PolarQuadBatch, SpinoramaApp, axis_bracket,
-};
+use super::{PolarContourCache, PolarContourCacheKey, PolarQuadBatch, SpinoramaApp, axis_bracket};
 use crate::api::ContourPlotData;
 use crate::render::plot_text::render_glyph_text;
 use crate::types::Colormap;
@@ -304,7 +302,8 @@ impl SpinoramaApp {
         .h(px(chart_size));
 
         // Frequency labels using render_glyph_text
-        let font_config = GlyphTextConfig::horizontal((10.0 * s).round(), Hsla::from(theme.text_primary));
+        let font_config =
+            GlyphTextConfig::horizontal((10.0 * s).round(), Hsla::from(theme.text_primary));
         let freq_labels = div().absolute().inset_0().children(
             grid_frequencies
                 .iter()
@@ -324,7 +323,8 @@ impl SpinoramaApp {
         );
 
         // Angle labels
-        let angle_font_config = GlyphTextConfig::horizontal((10.0 * s).round(), Hsla::from(theme.text_primary));
+        let angle_font_config =
+            GlyphTextConfig::horizontal((10.0 * s).round(), Hsla::from(theme.text_primary));
         let angle_labels = div().absolute().inset_0().children((0..12).map(|i| {
             let angle_deg = f64::from(i) * 30.0;
             let angle_rad = (angle_deg - 90.0).to_radians();
@@ -347,7 +347,11 @@ impl SpinoramaApp {
         }));
 
         // Colorbar using div elements
-        let colorbar_height = if self.chart_only { chart_size * 0.45 } else { 200.0_f32 };
+        let colorbar_height = if self.chart_only {
+            chart_size * 0.45
+        } else {
+            200.0_f32
+        };
         let colorbar_width = 20.0_f32;
         let num_color_steps = 20;
 
@@ -363,7 +367,8 @@ impl SpinoramaApp {
             }));
 
         // Colorbar labels
-        let colorbar_label_font = GlyphTextConfig::horizontal((10.0 * s).round(), Hsla::from(theme.text_primary));
+        let colorbar_label_font =
+            GlyphTextConfig::horizontal((10.0 * s).round(), Hsla::from(theme.text_primary));
         let colorbar_labels = div()
             .flex()
             .flex_col()
@@ -419,7 +424,12 @@ impl SpinoramaApp {
                                 .flex_col()
                                 .items_center()
                                 .gap(px(ds.spacing.control_gap))
-                                .child(div().text_size(px(ds.typography.small_size * s)).text_color(theme.text_secondary).child("SPL (dB)"))
+                                .child(
+                                    div()
+                                        .text_size(px(ds.typography.small_size * s))
+                                        .text_color(theme.text_secondary)
+                                        .child("SPL (dB)"),
+                                )
                                 .child(
                                     div()
                                         .flex()
@@ -467,7 +477,12 @@ impl SpinoramaApp {
                             .flex_col()
                             .items_center()
                             .gap(px(ds.spacing.control_gap))
-                            .child(div().text_size(px(ds.typography.small_size * s)).text_color(theme.text_secondary).child("SPL (dB)"))
+                            .child(
+                                div()
+                                    .text_size(px(ds.typography.small_size * s))
+                                    .text_color(theme.text_secondary)
+                                    .child("SPL (dB)"),
+                            )
                             .child(
                                 div()
                                     .flex()

@@ -65,10 +65,7 @@ impl SpinoramaApp {
         if self.measurement_query.is_some() {
             return Some(ActiveOverlay::MeasurementPicker);
         }
-        if self.speaker_dropdown_open
-            || self.version_dropdown_open
-            || self.section_dropdown_open
-        {
+        if self.speaker_dropdown_open || self.version_dropdown_open || self.section_dropdown_open {
             return Some(ActiveOverlay::HeaderDropdown);
         }
         if self.catalog_source_open {
@@ -102,8 +99,7 @@ impl SpinoramaApp {
             || self.expanded_eq_graph.is_some()
             || self.graph_search.is_some()
             || self.measurement_query.is_some()
-            || (matches!(self.page, Page::Compare | Page::Similar)
-                && self.compare.picker.is_some())
+            || (matches!(self.page, Page::Compare | Page::Similar) && self.compare.picker.is_some())
     }
 
     /// Closes all transient popovers, dropdowns, and menus synchronously.

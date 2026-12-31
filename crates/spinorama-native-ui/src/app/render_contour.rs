@@ -31,13 +31,8 @@ impl SpinoramaApp {
         } else {
             self.picture_measurement().to_owned()
         };
-        let spl_contour = self.render_contour_from_contour_data(
-            &spl_contour_title,
-            colormap,
-            &ds,
-            &theme,
-            None,
-        );
+        let spl_contour =
+            self.render_contour_from_contour_data(&spl_contour_title, colormap, &ds, &theme, None);
 
         if compact && let Some(contour) = spl_contour {
             return contour;

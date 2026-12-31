@@ -3650,7 +3650,9 @@ mod tests {
             .unwrap();
         click(&mut cx, "statistics-open-selected");
         let (page, version) = window
-            .update(&mut cx, |app, _, _| (app.page, app.selected_version.clone()))
+            .update(&mut cx, |app, _, _| {
+                (app.page, app.selected_version.clone())
+            })
             .unwrap();
         assert_eq!(page, Page::GraphGallery);
         assert_eq!(version.as_deref(), Some("asr"));

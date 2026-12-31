@@ -701,8 +701,9 @@ impl SpinoramaApp {
             .child(
                 div()
                     .flex_1()
-                    .min_w(gpui::px(self.content_width.min(320.0)))
+                    .min_w_0()
                     .max_w(gpui::px(540.0))
+                    .overflow_hidden()
                     .child(with_software_keyboard(
                         Input::new("website-link")
                             .aria_label("Spinorama website link")

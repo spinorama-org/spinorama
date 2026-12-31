@@ -616,7 +616,7 @@ impl SpinoramaApp {
             }))
     }
 
-    pub(super) fn render_camera_controls(&self, plot: OrbitPlot, cx: &mut Context<Self>) -> Div {
+    pub(super) fn render_camera_toggle_row(&self, plot: OrbitPlot, cx: &mut Context<Self>) -> Div {
         let gap = px(cx.design().spacing.control_gap);
         let open = self.camera_controls_open;
         let toggle = Self::plot_control(
@@ -642,6 +642,15 @@ impl SpinoramaApp {
             cx,
             move |app| app.adjust_camera(plot, CameraAction::Reset),
         );
+        div().flex_none().flex().gap(gap).child(toggle).child(reset)
+    }
+
+    pub(super) fn render_camera_step_buttons(
+        &self,
+        plot: OrbitPlot,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let gap = px(cx.design().spacing.control_gap);
         let step = ROTATION_STEP_DEGREES;
         let steps = [
             (
@@ -682,27 +691,30 @@ impl SpinoramaApp {
             .flex()
             .flex_wrap()
             .gap(gap)
-            .child(div().flex().gap(gap).child(toggle).child(reset))
-            .when(open, |el| {
-                el.child(
-                    div()
-                        .flex_none()
-                        .max_w_full()
-                        .flex()
-                        .flex_wrap()
-                        .gap(gap)
-                        .children(steps.map(|(id, text, label, action)| {
-                            Self::plot_control(
-                                id,
-                                Button::new(id, text)
-                                    .size(ButtonSize::Md)
-                                    .variant(ButtonVariant::Secondary),
-                                label,
-                                cx,
-                                move |app| app.adjust_camera(plot, action),
-                            )
-                        })),
+            .children(steps.map(|(id, text, label, action)| {
+                Self::plot_control(
+                    id,
+                    Button::new(id, text)
+                        .size(ButtonSize::Md)
+                        .variant(ButtonVariant::Secondary),
+                    label,
+                    cx,
+                    move |app| app.adjust_camera(plot, action),
                 )
+            }))
+    }
+
+    pub(super) fn render_camera_controls(&self, plot: OrbitPlot, cx: &mut Context<Self>) -> Div {
+        let gap = px(cx.design().spacing.control_gap);
+        div()
+            .flex_none()
+            .max_w_full()
+            .flex()
+            .flex_wrap()
+            .gap(gap)
+            .child(self.render_camera_toggle_row(plot, cx))
+            .when(self.camera_controls_open, |el| {
+                el.child(self.render_camera_step_buttons(plot, cx))
             })
     }
 }

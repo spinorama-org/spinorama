@@ -37,7 +37,9 @@ jobs:
             --exclude spinorama-native-ui-android \
             --all-targets -- -D warnings
       - name: Run Rust workspace tests
-        run: cargo test --locked -p spinorama-dsp -p annotations_rust -p spinorama-api -p spinorama-generate
+        run: |
+          cargo test --locked -p spinorama-dsp -p annotations_rust -p spinorama-api -p spinorama-generate
+          cargo test --locked -p spinorama-native-ui --test runtime
 
   wasm-check:
     runs-on: ubuntu-24.04

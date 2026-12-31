@@ -97,9 +97,8 @@ def replay(binary, output, scenario, viewport, style):
             if path == f"{API}/eac_eq/measurements/{GRAPH}":
                 return 200, {"data": [corrected], "layout": combined["layout"]}
         if path.endswith((".webp", ".zip")):
-            if scenario != "private":
-                violations.append(f"Requested graph image {path}")
-            return 200, PHOTO
+            violations.append(f"Requested graph image {path}")
+            return 404, {}
         return 404, {"error": "Unavailable in fixture"}
 
     class Handler(BaseHTTPRequestHandler):
@@ -161,10 +160,11 @@ def replay(binary, output, scenario, viewport, style):
                         [f"{STATIC}/eac/{GRAPH}.json", 404], [f"{STATIC}/eac/CEA2034.json", 200]]:
             if request not in requests:
                 raise RuntimeError(f"Missing recorded request {request}")
-    if scenario == "private" and not any(
-        path.endswith(".webp") and not path.startswith("/pictures/") for path, _ in requests
+    if scenario == "private" and any(
+        path.startswith("/v1/app/") or (path.endswith(".webp") and not path.startswith("/pictures/"))
+        for path, _ in requests
     ):
-        raise RuntimeError("Private measurement did not load its public graph image")
+        raise RuntimeError(f"Private anonymous measurement made disallowed requests: {requests}")
 
     if scenario == "autoeq" and [f"{API}/eac/measurements/CEA2034", 200] not in requests:
         raise RuntimeError("AutoEQ did not request the original CEA2034 measurement")

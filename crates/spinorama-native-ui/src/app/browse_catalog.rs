@@ -1828,7 +1828,6 @@ impl SpinoramaApp {
             )
             .children(overlay_panel.map(|card| self.list_menu_overlay(card, cx)))
     }
-
 }
 
 pub(super) fn decode_product_thumbnail(bytes: &[u8]) -> Result<ProductPicture, String> {
@@ -1865,4 +1864,3 @@ pub(super) fn decode_product_thumbnail(bytes: &[u8]) -> Result<ProductPicture, S
         light_background,
     })
 }
-

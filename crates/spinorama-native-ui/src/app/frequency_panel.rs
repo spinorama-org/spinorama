@@ -18,6 +18,10 @@ pub(super) const PORTRAIT_PLOT_ASPECT: f32 = 1.25;
 pub(super) fn plot_aspect_for_viewport(width: f32, height: f32, chart_only: bool) -> f32 {
     if !chart_only && width < NARROW_PORTRAIT_WIDTH && height >= width {
         PORTRAIT_PLOT_ASPECT
+    } else if !chart_only && height < 480.0 && width > height {
+        // On short landscape phones (e.g. 844x390, 780x360), allow wider plots
+        // so the frequency axis stays wide enough to keep vertical SPL/DI numbers.
+        (width / height).clamp(spinorama_dsp::plot_style::FREQ_PLOT_ASPECT, 2.4)
     } else {
         spinorama_dsp::plot_style::FREQ_PLOT_ASPECT
     }

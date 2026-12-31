@@ -66,7 +66,11 @@ impl SpinoramaApp {
         Some(curves)
     }
 
-    pub(super) fn directivity_curve_list(&self, plane: &str, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+    pub(super) fn directivity_curve_list(
+        &self,
+        plane: &str,
+        cx: &mut Context<Self>,
+    ) -> Option<Stateful<Div>> {
         let mut curves = self.directivity_spl_curves(plane)?;
         curves.sort_by(|(a, _, _), (b, _, _)| {
             a.abs().total_cmp(&b.abs()).then_with(|| b.total_cmp(a))

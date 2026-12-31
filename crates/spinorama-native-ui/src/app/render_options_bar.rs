@@ -587,11 +587,7 @@ impl SpinoramaApp {
             )
     }
 
-    fn render_option_dropdown(
-        &self,
-        menu: OptionMenu,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
+    fn render_option_dropdown(&self, menu: OptionMenu, cx: &mut Context<Self>) -> Stateful<Div> {
         let entity = cx.entity().downgrade();
         let change = entity.clone();
         let highlight = entity.clone();
@@ -1186,8 +1182,11 @@ impl SpinoramaApp {
         let picker = self.has_full_plot_picker().then(|| {
             div()
                 .min_w_0()
-                .when(display_panel, |el| {
+                .when(display_panel && self.content_width >= 500.0, |el| {
                     el.flex_1().min_w(px(72.0)).max_w(px(320.0))
+                })
+                .when(display_panel && self.content_width < 500.0, |el| {
+                    el.flex_none()
                 })
                 .when(!display_panel, |el| {
                     el.flex_none()
@@ -1195,8 +1194,8 @@ impl SpinoramaApp {
                 })
                 .child(self.render_graph_dropdown(cx))
         });
-        let bar_px =
-            if self.viewport.width_class <= viewport::WidthClass::Compact || display_panel {
+        let bar_px = if self.viewport.width_class <= viewport::WidthClass::Compact || display_panel
+        {
             self.viewport.side_margin.max(6.0)
         } else {
             ds.spacing.card_padding

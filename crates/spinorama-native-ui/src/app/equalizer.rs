@@ -655,7 +655,7 @@ impl SpinoramaApp {
             .when(have_catalog, |el| {
                 el.child(div().flex().child(Self::plot_control_action(
                     "eq-filters",
-                    Button::new("eq-filters", filters.clone()),
+                    Button::new("eq-filters", filters.clone()).variant(ButtonVariant::Secondary),
                     filters,
                     cx,
                     move |app, window, cx| {
@@ -670,25 +670,28 @@ impl SpinoramaApp {
                 )))
             })
             .when(reset, |el| {
-                el.child(div().flex().child(Self::plot_control_action(
-                    "eq-reset-list",
-                    Button::new(
+                el.child(
+                    div().flex().child(Self::plot_control_action(
                         "eq-reset-list",
-                        self.tr(crate::strings::Text::ResetFiltersAndSort),
-                    ),
-                    "Reset filters and sort",
-                    cx,
-                    move |app, _, _| match kind {
-                        EqKind::Speaker => {
-                            app.eq.speakers.search = Default::default();
-                            app.eq.speakers.range_index = 0;
-                            app.eq.speakers.reset_scroll();
-                        }
-                        EqKind::Headphone => {
-                            app.eq.headphones.reset_filters_and_sort();
-                        }
-                    },
-                )))
+                        Button::new(
+                            "eq-reset-list",
+                            self.tr(crate::strings::Text::ResetFiltersAndSort),
+                        )
+                        .variant(ButtonVariant::Secondary),
+                        "Reset filters and sort",
+                        cx,
+                        move |app, _, _| match kind {
+                            EqKind::Speaker => {
+                                app.eq.speakers.search = Default::default();
+                                app.eq.speakers.range_index = 0;
+                                app.eq.speakers.reset_scroll();
+                            }
+                            EqKind::Headphone => {
+                                app.eq.headphones.reset_filters_and_sort();
+                            }
+                        },
+                    )),
+                )
             })
             .child(
                 div()

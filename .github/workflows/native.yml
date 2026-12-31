@@ -19,10 +19,13 @@ jobs:
         with:
           submodules: false
           persist-credentials: false
-      - run: rustup default 1.100.0
+      - run: |
+          rustup default 1.100.0
+          rustup target add aarch64-apple-ios-sim
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --locked -p spinorama-native-ui
       - run: cargo clippy --locked -p spinorama-native-ui --all-targets --features capture-bench -- -D warnings
+      - run: cargo check --locked -p spinorama-native-ui-ios --target aarch64-apple-ios-sim
 
   visual:
     runs-on: macos-15

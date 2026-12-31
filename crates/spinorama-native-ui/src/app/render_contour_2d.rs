@@ -707,9 +707,9 @@ pub(super) fn render_contour_2d_preview(
         || angle_min >= angle_max
         || freq_min >= freq_max
     {
-        return div().size_full().child(
-            img(raster).size_full().object_fit(ObjectFit::Contain),
-        );
+        return div()
+            .size_full()
+            .child(img(raster).size_full().object_fit(ObjectFit::Contain));
     }
 
     let log_freq_min = freq_min.max(20.0).ln();
@@ -883,7 +883,11 @@ pub(super) fn render_contour_2d_preview(
 /// Left angle-axis configuration for contour charts. The frequency
 /// axis below the field is offset by this config's `total_size()`,
 /// so both must come from the same object.
-pub(super) fn contour_angle_axis_config(label_sz: f32, title_sz: f32, ticks: Vec<f64>) -> AxisConfig {
+pub(super) fn contour_angle_axis_config(
+    label_sz: f32,
+    title_sz: f32,
+    ticks: Vec<f64>,
+) -> AxisConfig {
     AxisConfig::left()
         .with_tick_values(ticks)
         .with_formatter(|v| format!("{v:.0}°"))

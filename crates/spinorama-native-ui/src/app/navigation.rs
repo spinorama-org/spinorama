@@ -160,8 +160,11 @@ impl NavigationItem {
     }
 }
 
-const BROWSE: NavigationItem =
-    NavigationItem::page("sidebar-browse", crate::strings::Text::Speakers, Page::Browse);
+const BROWSE: NavigationItem = NavigationItem::page(
+    "sidebar-browse",
+    crate::strings::Text::Speakers,
+    Page::Browse,
+);
 const COMPARE: NavigationItem =
     NavigationItem::page("open-compare", crate::strings::Text::Compare, Page::Compare);
 const EXPLORE: NavigationItem =
@@ -256,16 +259,16 @@ impl SpeakerList {
     }
 }
 
+#[cfg(test)]
+use super::browse_catalog::CATALOG_SPEC_LINE_HEIGHT;
+#[cfg(any(test, all(target_os = "macos", feature = "capture-bench")))]
+pub(super) use super::browse_catalog::ProductPicture;
 /// Which Browse header panel is open (website-style menus).
 pub(super) use super::browse_catalog::{
     BrowsePanel, ProductGallery, ProductLayout, ProductPictures, SpeakerListState,
     VisibleProductCards, matching_speakers, product_thumbnail, remember_departed,
     speaker_picture_url,
 };
-#[cfg(any(test, all(target_os = "macos", feature = "capture-bench")))]
-pub(super) use super::browse_catalog::ProductPicture;
-#[cfg(test)]
-use super::browse_catalog::CATALOG_SPEC_LINE_HEIGHT;
 
 impl SpinoramaApp {
     fn open_destination(
@@ -596,9 +599,16 @@ impl SpinoramaApp {
             .flex()
             .items_center()
             .min_h(px(if compact { 48.0 } else { 32.0 }))
-            .when(compact, |el| el.flex_col().justify_center().text_xs())
-            .when(!compact, |el| el.px_2())
-            .text_sm()
+            .when(compact, |el| {
+                let label_px =
+                    if self.viewport.width_class == super::viewport::WidthClass::VerySmall {
+                        11.0
+                    } else {
+                        12.0
+                    };
+                el.flex_col().justify_center().text_size(px(label_px))
+            })
+            .when(!compact, |el| el.px_2().text_sm())
             .rounded_md()
             .border_1()
             .border_color(theme.surface)
@@ -624,7 +634,16 @@ impl SpinoramaApp {
             } else {
                 theme.text_secondary
             }))
-            .child(self.tr(item.text))
+            .child(if compact {
+                div()
+                    .max_w_full()
+                    .whitespace_nowrap()
+                    .truncate()
+                    .child(self.tr(item.text))
+                    .into_any_element()
+            } else {
+                self.tr(item.text).into_any_element()
+            })
     }
 
     pub(super) fn section_switcher<T: Copy + PartialEq + 'static>(
@@ -1719,7 +1738,9 @@ impl SpinoramaApp {
     const STACK_SECTIONS: f32 = 820.0;
 
     fn desktop_search_visible(&self) -> bool {
-        !self.uses_mobile_palette() && self.content_width >= DESKTOP_NAV_MIN_WIDTH
+        !self.uses_mobile_palette()
+            && !self.viewport.short_landscape
+            && self.content_width >= DESKTOP_NAV_MIN_WIDTH
     }
 
     fn context_path_width(&self) -> f32 {
@@ -1782,7 +1803,11 @@ impl SpinoramaApp {
         self.command_search_button_sized(false, cx)
     }
 
-    pub(super) fn command_search_button_sized(&self, large: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+    pub(super) fn command_search_button_sized(
+        &self,
+        large: bool,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
         if self.uses_mobile_palette() || cfg!(any(target_os = "ios", target_os = "android")) {
             Self::icon_control_action(
                 "command-palette-open",
@@ -2650,12 +2675,19 @@ impl SpinoramaApp {
             }
             _ => {
                 let narrow = path_width < Self::STACK_MEASUREMENT;
+                let very_narrow = path_width < 360.0;
                 first = first
                     .when(!compact_product, |el| el.child(Self::path_separator(cx)))
                     .child(
                         div()
                             .flex_1()
-                            .min_w(px(if narrow { 110.0 } else { 140.0 }))
+                            .min_w(px(if very_narrow {
+                                80.0
+                            } else if narrow {
+                                110.0
+                            } else {
+                                140.0
+                            }))
                             .max_w(px(280.))
                             .overflow_hidden()
                             .child(self.speaker_picker(
@@ -2674,11 +2706,12 @@ impl SpinoramaApp {
                     ((path_width - 465.0) * 0.62).min(380.0)
                 };
                 if narrow {
-                    first = first.child(self.product_measurement_picker(
-                        false,
-                        (path_width * 0.32).min(130.),
-                        cx,
-                    ));
+                    let picker_w = if very_narrow {
+                        (path_width * 0.27).clamp(68.0, 96.0)
+                    } else {
+                        (path_width * 0.32).min(130.0)
+                    };
+                    first = first.child(self.product_measurement_picker(false, picker_w, cx));
                 } else {
                     first = first
                         .child(Self::path_separator(cx))

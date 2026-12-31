@@ -686,9 +686,10 @@ fn frequency_chart_impl(
     let right_axis_width = if hide_vertical_numbers {
         0.0
     } else if compact_axes || phase_axis || compact_small {
-        right_axis
-            .as_ref()
-            .map_or(super::SINGLE_AXIS_PADDING, compact_axis_width)
+        right_axis.as_ref().map_or(
+            super::SINGLE_AXIS_PADDING.max((label_size * 1.45).ceil()),
+            compact_axis_width,
+        )
     } else {
         // Exported frequency images reserve the DI gutter even without a DI axis.
         AxisConfig::right()

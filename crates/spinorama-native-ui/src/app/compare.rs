@@ -1607,7 +1607,6 @@ impl SpinoramaApp {
             .size(gpui_ui_kit::InputSize::Sm)
             .placeholder(model.unwrap_or(label).to_owned())
             .aria_label(model.map_or_else(|| label.to_owned(), |name| format!("{label}: {name}")))
-            .icon_right("▾")
             .value(query.to_owned())
             .on_text_change({
                 let app = cx.entity().downgrade();

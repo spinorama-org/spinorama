@@ -1052,14 +1052,18 @@ impl SpinoramaApp {
                         )
                         .size(gpui_ui_kit::SelectSize::Sm)
                         .aria_label("Measurement plane");
-                    if tight_phone { select.width(56.0) } else { select }
+                    if tight_phone {
+                        select.width(56.0)
+                    } else {
+                        select
+                    }
                 })
             } else {
                 None
             };
 
         let camera_controls = self.surface_camera_in_header().then(|| {
-            self.render_camera_controls(super::directivity_controls::OrbitPlot::Surface, cx)
+            self.render_camera_toggle_row(super::directivity_controls::OrbitPlot::Surface, cx)
         });
         Some(
             div()
@@ -1123,9 +1127,14 @@ impl SpinoramaApp {
             (!surface_sidebar && !relative).then_some(ds.spacing.control_gap),
         );
         let header = if self.has_full_plot_picker() {
-            // Plane, mode, and inline 3D camera controls live on the
-            // single-row top graph options bar.
-            div()
+            // Plane, mode, and Camera/Reset live on the top graph options bar;
+            // expanded directional/zoom buttons render in a dedicated row above
+            // the 3D surface so the top bar never overflows or shifts.
+            if camera_in_header && self.camera_controls_open {
+                self.render_camera_step_buttons(super::directivity_controls::OrbitPlot::Surface, cx)
+            } else {
+                div()
+            }
         } else {
             let switch = div()
                 .flex()

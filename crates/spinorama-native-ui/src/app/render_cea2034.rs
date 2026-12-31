@@ -110,19 +110,15 @@ impl SpinoramaApp {
                     spinorama_dsp::plot_style::SCAN_SYMBOLS
                         [index % spinorama_dsp::plot_style::SCAN_SYMBOLS.len()],
                 );
-                let symbol =
-                    crate::api::plotly_symbol(symbol_name).unwrap_or(d3rs::shape::SymbolType::Circle);
+                let symbol = crate::api::plotly_symbol(symbol_name)
+                    .unwrap_or(d3rs::shape::SymbolType::Circle);
                 Some((symbol, 7.0))
             } else {
                 None
             }
         };
 
-        let height_fraction = if self.chart_only {
-            0.78
-        } else {
-            0.72
-        };
+        let height_fraction = if self.chart_only { 0.78 } else { 0.72 };
         let panel = self.frequency_panel(height_fraction, CEA2034_CURVES.iter().copied(), cx);
         let chart_width = panel.legend.plot_width;
         let chart_height = panel.height;

@@ -74,6 +74,10 @@ pub(super) fn with_software_keyboard_numeric(input: Input) -> impl IntoElement {
 /// Same mobile software-keyboard treatment for a toolkit SearchBar
 /// (its embedded Input blurs on Enter, which dismisses the keyboard).
 pub(super) fn with_software_keyboard_search(search: SearchBar) -> impl IntoElement {
+    // On WASM, the bundled embedded font lacks the default emoji magnifying glass
+    // glyph used by SearchBar; hide it so no missing-glyph box appears.
+    #[cfg(target_family = "wasm")]
+    let search = search.show_icon(false);
     #[cfg(any(target_os = "android", target_os = "ios", target_family = "wasm"))]
     {
         div()

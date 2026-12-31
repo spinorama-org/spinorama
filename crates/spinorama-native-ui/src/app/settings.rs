@@ -6,13 +6,13 @@ use crate::types::{
     LegendLabels, LegendPosition, PairedArrangement, PlotLineWidth, PlotTextSize, SmoothOption,
     SplRangeOption,
 };
+#[cfg(not(target_family = "wasm"))]
+use gpui::WindowAppearance;
 use gpui::prelude::*;
-use gpui::{Context, Div, FontWeight, Role, Subscription, Window, WindowAppearance, div, px};
+use gpui::{Context, Div, FontWeight, Role, Subscription, Window, div, px};
 use gpui_design::DesignExt;
 use gpui_ui_kit::theme::{Theme, ThemeExt, ThemeState, ThemeVariant};
-use gpui_ui_kit::{
-    Button, ButtonSet, ButtonSetOption, ButtonSetSize, ButtonVariant, Input,
-};
+use gpui_ui_kit::{Button, ButtonSet, ButtonSetOption, ButtonSetSize, ButtonVariant, Input};
 
 pub(super) const SETTINGS_INDEX_WIDTH: f32 = 184.0;
 
@@ -174,28 +174,48 @@ impl SpinoramaApp {
             install_theme(variant, false, cx);
             return;
         }
+        let default_appearance = if cfg!(target_family = "wasm") {
+            Appearance::System
+        } else {
+            Appearance::Light
+        };
         let appearance = self
             .local_state
             .values()
             .appearance
-            .unwrap_or(Appearance::Light);
+            .unwrap_or(default_appearance);
         let system = appearance == Appearance::System;
         if system && self.settings.appearance_observer.is_none() {
             let app = cx.entity().downgrade();
             self.settings.appearance_observer =
                 Some(window.observe_window_appearance(move |_, cx| {
                     let _ = app.update(cx, |app, cx| {
-                        if app.local_state.values().appearance == Some(Appearance::System) {
+                        if app
+                            .local_state
+                            .values()
+                            .appearance
+                            .unwrap_or(default_appearance)
+                            == Appearance::System
+                        {
                             cx.notify();
                         }
                     });
                 }));
         }
         let dark = match appearance {
-            Appearance::System => matches!(
-                window.appearance(),
-                WindowAppearance::Dark | WindowAppearance::VibrantDark
-            ),
+            Appearance::System => {
+                #[cfg(target_family = "wasm")]
+                {
+                    crate::wasm_system_theme() == ThemeVariant::Dark
+                }
+                #[cfg(not(target_family = "wasm"))]
+                {
+                    matches!(
+                        window.appearance(),
+                        WindowAppearance::Dark | WindowAppearance::VibrantDark
+                    )
+                }
+            }
             Appearance::Light => false,
             Appearance::Dark => true,
         };

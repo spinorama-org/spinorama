@@ -216,7 +216,12 @@ impl SpinoramaApp {
                 let max_h_budget = if legend_plot.is_none() || layout.is_side() {
                     let axis_est =
                         interactive_frequency_axis_height(initial_w, options.text_size.scale());
-                    (self.content_height - 56.0 - axis_est).max(self.content_height * 0.62)
+                    let chrome_est = if show_title {
+                        (ds.typography.large_size * s * 1.35 + 24.0 + gap * 2.0).max(88.0)
+                    } else {
+                        56.0
+                    };
+                    (self.content_height - chrome_est - axis_est).max(self.content_height * 0.56)
                 } else {
                     self.content_height * 0.62
                 };
@@ -262,12 +267,8 @@ impl SpinoramaApp {
                     self.content_height,
                     self.chart_only,
                 );
-                let (fitted_w, h) = spinorama_dsp::plot_style::fit_aspect_box(
-                    initial_w,
-                    max_h,
-                    aspect,
-                    min_h,
-                );
+                let (fitted_w, h) =
+                    spinorama_dsp::plot_style::fit_aspect_box(initial_w, max_h, aspect, min_h);
                 let w = fitted_w.max(initial_w.min(220.0));
                 layout.plot_width = w;
                 let legend = legend_plot.map(|plot| {
@@ -841,7 +842,9 @@ impl SpinoramaApp {
         let app = cx.entity().downgrade();
         let toggle = app.clone();
         let highlight = app.clone();
-        let picker = gpui_ui_kit::Select::new("speaker-graph-picker")
+        let show_search_button =
+            native && !(self.content_width < 380.0 && self.contour_view().is_some());
+        let mut picker = gpui_ui_kit::Select::new("speaker-graph-picker")
             .aria_label("Graph")
             .size(gpui_ui_kit::SelectSize::Sm)
             .options(options)
@@ -876,16 +879,36 @@ impl SpinoramaApp {
                     }
                 });
             });
-        let show_search_button =
-            native && !(self.content_width < 380.0 && self.contour_view().is_some());
+        // Size the Select explicitly on narrow phones so its trigger never
+        // overflows onto the adjacent search icon or directivity dropdowns.
+        let fixed_phone_width = if self.content_width < 500.0 {
+            let reserved = if self.contour_view().is_some() {
+                216.0
+            } else if show_search_button {
+                124.0
+            } else {
+                84.0
+            };
+            let picker_w = (self.content_width - reserved).clamp(96.0, 260.0);
+            picker = picker.width(picker_w);
+            Some(picker_w)
+        } else {
+            None
+        };
+        let picker_slot = if let Some(picker_w) = fixed_phone_width {
+            div().flex_none().w(px(picker_w)).child(picker)
+        } else {
+            div().flex_1().min_w_0().child(picker)
+        };
         div()
             .id("graph-dropdown-container")
             .debug_selector(|| "speaker-graph-select".into())
+            .min_w_0()
             .max_w(px(352.0))
             .flex()
             .items_center()
             .gap_1()
-            .child(div().flex_1().min_w_0().child(picker))
+            .child(picker_slot)
             .when(show_search_button, |el| {
                 el.child(self.graph_search_button(cx))
             })
@@ -965,4 +988,3 @@ fn compact_filter_label(label: &str) -> String {
     }
     format!("{} {} · {frequency}", kind.trim(), index.trim())
 }
-

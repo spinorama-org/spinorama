@@ -1180,7 +1180,10 @@ impl SpinoramaApp {
                                                 .on_click(move |_, window, cx| {
                                                     dismiss_text_input(window, cx);
                                                     let _ = app_click.update(cx, |app, cx| {
-                                                        app.open_headphone(opened_click.clone(), cx);
+                                                        app.open_headphone(
+                                                            opened_click.clone(),
+                                                            cx,
+                                                        );
                                                     });
                                                 })
                                                 .on_a11y_action(

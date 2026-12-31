@@ -135,11 +135,8 @@ impl Gallery {
     }
 
     #[cfg(all(target_os = "macos", feature = "capture-bench"))]
-    pub(super) fn picture_preview(&self, index: usize) -> bool {
-        matches!(
-            self.previews.get(&index),
-            Some(Preview::Contour { .. } | Preview::Globe { .. })
-        )
+    pub(super) fn unavailable_preview(&self, index: usize) -> bool {
+        matches!(self.previews.get(&index), Some(Preview::Unavailable(_)))
     }
 
     fn select(&mut self, measurement: MeasurementRef, cx: &mut App) {
@@ -933,7 +930,8 @@ fn graph_card(
                 ),
                 cx,
                 |_, _| {
-                    let config = super::Surface3DConfigKey::preview(live_options, bg).build_config();
+                    let config =
+                        super::Surface3DConfigKey::preview(live_options, bg).build_config();
                     d3rs::gpu3d::Surface3DElement::new((**data).clone(), config)
                 },
             );

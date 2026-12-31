@@ -62,7 +62,11 @@ pub(super) const PAIR_GAP: f32 = 12.0;
 // Leave room for the frequency axes, legend, and measurement label in each column.
 const MIN_PAIR_COLUMN_WIDTH: f32 = 264.0;
 
-pub(super) fn comparison_columns(width: f32, expanded: bool, arrangement: PairedArrangement) -> (bool, f32) {
+pub(super) fn comparison_columns(
+    width: f32,
+    expanded: bool,
+    arrangement: PairedArrangement,
+) -> (bool, f32) {
     let wide = match arrangement {
         PairedArrangement::Auto => width > if expanded { 600.0 } else { 680.0 },
         PairedArrangement::Stacked => false,
@@ -360,4 +364,3 @@ fn render_paired_globe(
     let raster = Arc::new(RenderImage::new(vec![image::Frame::new(rgba)]));
     contour_views::globe::render_globe_preview(axes, raster, options, (width, height), theme)
 }
-

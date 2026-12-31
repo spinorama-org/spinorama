@@ -1,8 +1,6 @@
 //! Single-pass responsive layout geometry computed once per frame from window metrics.
 
-use crate::render::generic::{
-    SMALL_GRAPH_WIDTH, VERY_SMALL_GRAPH_WIDTH, small_graph_side_margin,
-};
+use crate::render::generic::{SMALL_GRAPH_WIDTH, VERY_SMALL_GRAPH_WIDTH, small_graph_side_margin};
 
 /// Canonical viewport width classes replacing scattered ad-hoc breakpoints.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -108,7 +106,9 @@ mod tests {
     #[test]
     fn side_margin_matches_inner_content_width_on_every_boundary() {
         // Previously 364..375 px subtracted 2 px in render() but applied 8 px padding in render_content().
-        for w in [320.0, 360.0, 364.0, 375.0, 390.0, 549.0, 550.0, 560.0, 582.0, 1200.0] {
+        for w in [
+            320.0, 360.0, 364.0, 375.0, 390.0, 549.0, 550.0, 560.0, 582.0, 1200.0,
+        ] {
             let margin = ViewportLayout::side_margin_for(w, 16.0, false);
             let inner = (w - margin * 2.0).max(200.0);
             assert!(inner + margin * 2.0 <= w + 0.01 || w < 200.0);
@@ -133,8 +133,14 @@ mod tests {
     #[test]
     fn headphone_context_header_is_independent_of_previous_frame_height() {
         // Portrait phone allows context header; landscape phone (844x400) deterministically disables it.
-        assert!(ViewportLayout::compute(390.0, 844.0, 16.0, false).headphone_context_header_allowed());
-        assert!(!ViewportLayout::compute(844.0, 400.0, 16.0, false).headphone_context_header_allowed());
-        assert!(!ViewportLayout::compute(780.0, 360.0, 16.0, false).headphone_context_header_allowed());
+        assert!(
+            ViewportLayout::compute(390.0, 844.0, 16.0, false).headphone_context_header_allowed()
+        );
+        assert!(
+            !ViewportLayout::compute(844.0, 400.0, 16.0, false).headphone_context_header_allowed()
+        );
+        assert!(
+            !ViewportLayout::compute(780.0, 360.0, 16.0, false).headphone_context_header_allowed()
+        );
     }
 }

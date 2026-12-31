@@ -97,8 +97,8 @@ impl TestAppBuilder {
             let payload: serde_json::Value =
                 serde_json::from_str(KEF_CEA2034_FIXTURE).expect("valid CEA2034 fixture");
             let plot = parse_plot(&payload).expect("parse CEA2034 fixture");
-            let curves = extract_cea2034_curves_original(&payload, "asr")
-                .expect("extract CEA2034 curves");
+            let curves =
+                extract_cea2034_curves_original(&payload, "asr").expect("extract CEA2034 curves");
             app.page = Page::Speaker;
             app.selected_speaker = Some("KEF R3".into());
             app.versions = vec!["asr".into()];

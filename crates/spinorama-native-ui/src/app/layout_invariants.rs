@@ -173,12 +173,9 @@ pub(crate) fn assert_layout_invariants(
     }
 
     if let Some(plot) = check.plot_selector {
-        let bounds = cx.debug_bounds(plot).unwrap_or_else(|| {
-            panic!(
-                "{}: missing plot `{plot}` at {win_w}x{win_h}",
-                check.label
-            )
-        });
+        let bounds = cx
+            .debug_bounds(plot)
+            .unwrap_or_else(|| panic!("{}: missing plot `{plot}` at {win_w}x{win_h}", check.label));
         assert_bounds_within_viewport(check.label, plot, bounds, check.viewport)
             .unwrap_or_else(|err| panic!("{err}"));
         let w = f32::from(bounds.size.width);
@@ -221,7 +218,9 @@ fn invariant_helpers_catch_overflow_and_overlap() {
 }
 
 #[gpui::test]
-async fn speaker_cea2034_respects_layout_invariants_across_viewport_matrix(cx: &mut TestAppContext) {
+async fn speaker_cea2034_respects_layout_invariants_across_viewport_matrix(
+    cx: &mut TestAppContext,
+) {
     let (window, mut cx) = TestAppBuilder::new().speaker_cea2034(cx);
     for &(name, w, h) in &VIEWPORT_MATRIX {
         let mut check = InvariantCheck::for_viewport(name, (w, h));
@@ -251,7 +250,11 @@ async fn speaker_cea2034_dark_large_text_respects_layout_invariants(cx: &mut Tes
         ("desktop_dark_large", 1440.0, 900.0),
     ] {
         let mut check = InvariantCheck::for_viewport(name, (w, h));
-        check.inside_viewport = &["graph-options-bar", "phone-display", "frequency-cursor-area"];
+        check.inside_viewport = &[
+            "graph-options-bar",
+            "phone-display",
+            "frequency-cursor-area",
+        ];
         check.plot_selector = Some("frequency-cursor-area");
         assert_layout_invariants(window, &mut cx, &check);
     }

@@ -82,6 +82,33 @@ pub use open_urls::deliver_website_url;
 #[doc(inline)]
 pub use secure_window::set_ios_capture_protector;
 
+#[cfg(target_family = "wasm")]
+pub(crate) fn wasm_system_theme() -> gpui_ui_kit::theme::ThemeVariant {
+    let Some(window) = web_sys::window() else {
+        return gpui_ui_kit::theme::ThemeVariant::Light;
+    };
+    if let Ok(search) = window.location().search() {
+        for pair in search.trim_start_matches('?').split('&') {
+            if let Some((k, v)) = pair.split_once('=')
+                && k == "theme"
+                && let Some(variant) = gpui_miniapp::theme_from_name(v)
+            {
+                return variant;
+            }
+        }
+    }
+    let prefers_dark = window
+        .match_media("(prefers-color-scheme: dark)")
+        .ok()
+        .flatten()
+        .is_some_and(|query| query.matches());
+    if prefers_dark {
+        gpui_ui_kit::theme::ThemeVariant::Dark
+    } else {
+        gpui_ui_kit::theme::ThemeVariant::Light
+    }
+}
+
 /// Opens the viewer in a desktop/wasm window (MiniApp shell).
 pub fn run_app() {
     #[cfg(target_os = "macos")]
@@ -108,17 +135,25 @@ pub fn run_app() {
         .and_then(gpui_miniapp::theme_from_name)
         .or(match saved.appearance {
             Some(preferences::Appearance::Dark) => Some(gpui_ui_kit::theme::ThemeVariant::Dark),
-            Some(preferences::Appearance::Light) | None => {
-                Some(gpui_ui_kit::theme::ThemeVariant::Light)
-            }
+            Some(preferences::Appearance::Light) => Some(gpui_ui_kit::theme::ThemeVariant::Light),
             Some(preferences::Appearance::System) => None,
+            None => {
+                #[cfg(target_family = "wasm")]
+                {
+                    None
+                }
+                #[cfg(not(target_family = "wasm"))]
+                {
+                    Some(gpui_ui_kit::theme::ThemeVariant::Light)
+                }
+            }
         });
     let config = match saved_theme {
         Some(variant) => config.initial_theme(variant),
         None => {
             #[cfg(target_family = "wasm")]
             {
-                config.initial_theme(gpui_miniapp::web_initial_theme())
+                config.initial_theme(wasm_system_theme())
             }
             #[cfg(not(target_family = "wasm"))]
             {
