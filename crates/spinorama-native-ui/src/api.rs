@@ -400,19 +400,416 @@ async fn get_path_response(path: &str) -> Result<Value, ApiError> {
     }
 }
 
-async fn get_inner(url: &str, token: Option<&str>) -> Result<Value, ApiError> {
-    let request = crate::public_http::get(url);
-    let request = match token {
-        Some(token) => request.bearer_auth(token),
-        None => request,
+const MAX_CACHE_ENTRIES: usize = 512;
+const MAX_CONCURRENT_REQUESTS: usize = 4;
+const MAX_BATCH_NAMES: usize = 32;
+#[cfg(not(target_family = "wasm"))]
+const MAX_DISK_CACHE_FILES: usize = 256;
+#[cfg(not(target_family = "wasm"))]
+const MAX_RETRIES: usize = 3;
+
+fn is_cacheable_url(url: &str) -> bool {
+    !url.ends_with("/session") && !url.contains("/session?")
+}
+
+fn response_cache_key(url: &str, authenticated: bool) -> String {
+    if authenticated {
+        format!("auth\0{url}")
+    } else {
+        format!("pub\0{url}")
+    }
+}
+
+struct LruResponseCache {
+    next_tick: u64,
+    entries: std::collections::HashMap<String, (u64, Value)>,
+}
+
+impl LruResponseCache {
+    fn new() -> Self {
+        Self {
+            next_tick: 0,
+            entries: std::collections::HashMap::new(),
+        }
+    }
+
+    fn get(&mut self, key: &str) -> Option<Value> {
+        let tick = self.next_tick;
+        self.next_tick = self.next_tick.wrapping_add(1);
+        let entry = self.entries.get_mut(key)?;
+        entry.0 = tick;
+        Some(entry.1.clone())
+    }
+
+    fn insert(&mut self, key: String, value: Value) {
+        let tick = self.next_tick;
+        self.next_tick = self.next_tick.wrapping_add(1);
+        if self.entries.len() >= MAX_CACHE_ENTRIES
+            && !self.entries.contains_key(&key)
+            && let Some(oldest) = self
+                .entries
+                .iter()
+                .min_by_key(|(_, (stamp, _))| *stamp)
+                .map(|(k, _)| k.clone())
+        {
+            self.entries.remove(&oldest);
+        }
+        self.entries.insert(key, (tick, value));
+    }
+}
+
+fn response_cache() -> &'static std::sync::Mutex<LruResponseCache> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<LruResponseCache>> =
+        std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(LruResponseCache::new()))
+}
+
+fn cache_get(key: &str) -> Option<Value> {
+    response_cache().lock().ok()?.get(key)
+}
+
+fn cache_insert(key: String, value: Value) {
+    if let Ok(mut cache) = response_cache().lock() {
+        cache.insert(key, value);
+    }
+}
+
+struct InFlightSlot {
+    result: Option<Result<Value, String>>,
+    wakers: Vec<std::task::Waker>,
+}
+
+type InFlightMap =
+    std::collections::HashMap<String, std::sync::Arc<std::sync::Mutex<InFlightSlot>>>;
+
+fn in_flight_map() -> &'static std::sync::Mutex<InFlightMap> {
+    static MAP: std::sync::OnceLock<std::sync::Mutex<InFlightMap>> = std::sync::OnceLock::new();
+    MAP.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+struct InFlightGuard {
+    key: String,
+    slot: std::sync::Arc<std::sync::Mutex<InFlightSlot>>,
+    finished: bool,
+}
+
+impl InFlightGuard {
+    fn finish(mut self, result: Result<Value, String>) {
+        self.finished = true;
+        if let Ok(mut map) = in_flight_map().lock() {
+            map.remove(&self.key);
+        }
+        if let Ok(mut slot) = self.slot.lock() {
+            slot.result = Some(result);
+            for waker in slot.wakers.drain(..) {
+                waker.wake();
+            }
+        }
+    }
+}
+
+impl Drop for InFlightGuard {
+    fn drop(&mut self) {
+        if self.finished {
+            return;
+        }
+        if let Ok(mut map) = in_flight_map().lock() {
+            map.remove(&self.key);
+        }
+        if let Ok(mut slot) = self.slot.lock() {
+            if slot.result.is_none() {
+                slot.result = Some(Err("Request cancelled".to_owned()));
+            }
+            for waker in slot.wakers.drain(..) {
+                waker.wake();
+            }
+        }
+    }
+}
+
+struct WaitInFlight(std::sync::Arc<std::sync::Mutex<InFlightSlot>>);
+
+impl std::future::Future for WaitInFlight {
+    type Output = Result<Value, String>;
+
+    fn poll(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Self::Output> {
+        let mut slot = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(result) = slot.result.clone() {
+            std::task::Poll::Ready(result)
+        } else {
+            if !slot.wakers.iter().any(|w| w.will_wake(cx.waker())) {
+                slot.wakers.push(cx.waker().clone());
+            }
+            std::task::Poll::Pending
+        }
+    }
+}
+
+struct SemaphoreState {
+    in_use: usize,
+    waiters: std::collections::VecDeque<std::task::Waker>,
+}
+
+fn concurrency_semaphore() -> &'static std::sync::Mutex<SemaphoreState> {
+    static SEM: std::sync::OnceLock<std::sync::Mutex<SemaphoreState>> = std::sync::OnceLock::new();
+    SEM.get_or_init(|| {
+        std::sync::Mutex::new(SemaphoreState {
+            in_use: 0,
+            waiters: std::collections::VecDeque::new(),
+        })
+    })
+}
+
+struct ConcurrencyPermit;
+
+impl Drop for ConcurrencyPermit {
+    fn drop(&mut self) {
+        let waker = {
+            let mut state = concurrency_semaphore()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            state.in_use = state.in_use.saturating_sub(1);
+            state.waiters.pop_front()
+        };
+        if let Some(waker) = waker {
+            waker.wake();
+        }
+    }
+}
+
+struct AcquirePermit;
+
+impl std::future::Future for AcquirePermit {
+    type Output = ConcurrencyPermit;
+
+    fn poll(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Self::Output> {
+        let mut state = concurrency_semaphore()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if state.in_use < MAX_CONCURRENT_REQUESTS {
+            state.in_use += 1;
+            std::task::Poll::Ready(ConcurrencyPermit)
+        } else {
+            if !state.waiters.iter().any(|w| w.will_wake(cx.waker())) {
+                state.waiters.push_back(cx.waker().clone());
+            }
+            std::task::Poll::Pending
+        }
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn disk_cache_dir() -> Option<std::path::PathBuf> {
+    if cfg!(test) {
+        return None;
+    }
+    let base = std::env::var_os("XDG_CACHE_HOME")
+        .filter(|v| !v.is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".cache")))?;
+    Some(base.join("spinorama").join("http-cache"))
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn disk_cache_path(key: &str) -> Option<std::path::PathBuf> {
+    use sha2::Digest as _;
+    let dir = disk_cache_dir()?;
+    let digest = format!("{:x}.json", sha2::Sha256::digest(key.as_bytes()));
+    Some(dir.join(digest))
+}
+
+#[cfg(not(target_family = "wasm"))]
+#[derive(serde::Serialize, serde::Deserialize)]
+struct DiskCacheEntry {
+    etag: Option<String>,
+    value: Value,
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn read_disk_cache(key: &str) -> Option<DiskCacheEntry> {
+    let path = disk_cache_path(key)?;
+    let bytes = std::fs::read(path).ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn write_disk_cache(key: &str, etag: Option<String>, value: &Value) {
+    let Some(path) = disk_cache_path(key) else {
+        return;
+    };
+    let Some(parent) = path.parent() else {
+        return;
+    };
+    if std::fs::create_dir_all(parent).is_err() {
+        return;
+    }
+    let entry = DiskCacheEntry {
+        etag,
+        value: value.clone(),
+    };
+    let Ok(bytes) = serde_json::to_vec(&entry) else {
+        return;
+    };
+    let _ = std::fs::write(&path, bytes);
+    if let Ok(entries) = std::fs::read_dir(parent) {
+        let mut files: Vec<(std::time::SystemTime, std::path::PathBuf)> = entries
+            .flatten()
+            .filter_map(|e| {
+                let p = e.path();
+                let m = e.metadata().ok()?.modified().ok()?;
+                Some((m, p))
+            })
+            .collect();
+        if files.len() > MAX_DISK_CACHE_FILES {
+            files.sort_by_key(|(m, _)| *m);
+            let remove = files.len() - MAX_DISK_CACHE_FILES;
+            for (_, p) in files.into_iter().take(remove) {
+                let _ = std::fs::remove_file(p);
+            }
+        }
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn retry_delay(response: &reqwest::Response, attempt: usize) -> std::time::Duration {
+    if let Some(secs) = response
+        .headers()
+        .get(reqwest::header::RETRY_AFTER)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.trim().parse::<u64>().ok())
+    {
+        return std::time::Duration::from_secs(secs.clamp(1, 10));
+    }
+    std::time::Duration::from_millis(500 * (1u64 << attempt.min(3)))
+}
+
+async fn fetch_network(
+    url: &str,
+    token: Option<&str>,
+    cache_key: Option<&str>,
+) -> Result<Value, ApiError> {
+    #[cfg(target_family = "wasm")]
+    let _ = cache_key;
+    let _permit = AcquirePermit.await;
+    #[cfg(not(target_family = "wasm"))]
+    let disk_entry = if token.is_none() {
+        cache_key.and_then(read_disk_cache)
+    } else {
+        None
     };
     #[cfg(not(target_family = "wasm"))]
-    let request = request.timeout(std::time::Duration::from_secs(15));
-    let value: Value = request.send().await?.error_for_status()?.json().await?;
+    let cached_etag = disk_entry.as_ref().and_then(|e| e.etag.clone());
+
+    #[cfg(not(target_family = "wasm"))]
+    let mut attempt = 0usize;
+    let response = loop {
+        let mut request = crate::public_http::get(url);
+        if let Some(token) = token {
+            request = request.bearer_auth(token);
+        }
+        #[cfg(not(target_family = "wasm"))]
+        {
+            if let Some(etag) = &cached_etag {
+                request = request.header(reqwest::header::IF_NONE_MATCH, etag);
+            }
+            request = request.timeout(std::time::Duration::from_secs(15));
+        }
+        let resp = request.send().await?;
+        #[cfg(not(target_family = "wasm"))]
+        if matches!(
+            resp.status(),
+            reqwest::StatusCode::TOO_MANY_REQUESTS | reqwest::StatusCode::SERVICE_UNAVAILABLE
+        ) && attempt < MAX_RETRIES
+        {
+            let wait = retry_delay(&resp, attempt);
+            attempt += 1;
+            tokio::time::sleep(wait).await;
+            continue;
+        }
+        break resp;
+    };
+
+    #[cfg(not(target_family = "wasm"))]
+    if response.status() == reqwest::StatusCode::NOT_MODIFIED
+        && let Some(entry) = disk_entry
+    {
+        return Ok(entry.value);
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    let etag = response
+        .headers()
+        .get(reqwest::header::ETAG)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned);
+    let value: Value = response.error_for_status()?.json().await?;
     // Legacy speaker endpoints can return HTTP 200 with an error instead of data.
     match value.get("error").and_then(Value::as_str) {
         Some(error) => Err(ApiError::Message(error.to_owned())),
-        None => Ok(value),
+        None => {
+            #[cfg(not(target_family = "wasm"))]
+            if token.is_none()
+                && let Some(key) = cache_key
+            {
+                write_disk_cache(key, etag, &value);
+            }
+            Ok(value)
+        }
+    }
+}
+
+async fn get_inner(url: &str, token: Option<&str>) -> Result<Value, ApiError> {
+    if !is_cacheable_url(url) {
+        return fetch_network(url, token, None).await;
+    }
+    let key = response_cache_key(url, token.is_some());
+    if let Some(cached) = cache_get(&key) {
+        return Ok(cached);
+    }
+    let (guard, wait_slot) = {
+        let mut map = in_flight_map().lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(existing) = map.get(&key) {
+            (None, Some(std::sync::Arc::clone(existing)))
+        } else {
+            let slot = std::sync::Arc::new(std::sync::Mutex::new(InFlightSlot {
+                result: None,
+                wakers: Vec::new(),
+            }));
+            map.insert(key.clone(), std::sync::Arc::clone(&slot));
+            (
+                Some(InFlightGuard {
+                    key: key.clone(),
+                    slot,
+                    finished: false,
+                }),
+                None,
+            )
+        }
+    };
+    if let Some(slot) = wait_slot {
+        return WaitInFlight(slot).await.map_err(ApiError::Message);
+    }
+    let guard = guard.expect("leader has guard");
+    match fetch_network(url, token, Some(&key)).await {
+        Ok(value) => {
+            cache_insert(key, value.clone());
+            guard.finish(Ok(value.clone()));
+            Ok(value)
+        }
+        Err(error) => {
+            let message = match &error {
+                ApiError::Http(err) => err.to_string(),
+                ApiError::Message(msg) => msg.clone(),
+            };
+            guard.finish(Err(message));
+            Err(error)
+        }
     }
 }
 
@@ -570,6 +967,96 @@ pub(crate) struct SpeakerPlots<'a> {
 }
 
 impl SpeakerPlots<'_> {
+    /// Warms the in-memory and disk cache for multiple measurements using
+    /// the batched `?names=` API endpoint so gallery pages make 1 request
+    /// per chunk instead of one per graph.
+    pub(crate) async fn prefetch_batch(self, names: &[String]) {
+        if !self.online || names.is_empty() {
+            return;
+        }
+        let missing: Vec<&str> = names
+            .iter()
+            .filter_map(|name| {
+                let path = format!(
+                    "speaker/{}/version/{}/measurements/{}",
+                    urlencoding::encode(self.speaker),
+                    urlencoding::encode(self.version),
+                    urlencoding::encode(name)
+                );
+                let url = api_url(&path).ok()?;
+                let pub_key = response_cache_key(&url, false);
+                if cache_get(&pub_key).is_some() {
+                    return None;
+                }
+                if let Ok(app_url) = api_url(&format!("app/{path}"))
+                    && cache_get(&response_cache_key(&app_url, true)).is_some()
+                {
+                    return None;
+                }
+                Some(name.as_str())
+            })
+            .collect();
+        for chunk in missing.chunks(MAX_BATCH_NAMES) {
+            let encoded = chunk
+                .iter()
+                .map(|name| urlencoding::encode(name))
+                .collect::<Vec<_>>()
+                .join(",");
+            let path = format!(
+                "speaker/{}/version/{}/measurements?names={encoded}",
+                urlencoding::encode(self.speaker),
+                urlencoding::encode(self.version)
+            );
+            let Ok(public_url) = api_url(&path) else {
+                continue;
+            };
+            let (payload, is_app) = match get_inner(&public_url, None).await {
+                Ok(value) => (value, false),
+                Err(_) => match app_token() {
+                    Some(token) => {
+                        let Ok(app_url) = api_url(&format!("app/{path}")) else {
+                            continue;
+                        };
+                        let Ok(value) = get_inner(&app_url, Some(&token)).await else {
+                            continue;
+                        };
+                        (value, true)
+                    }
+                    None => continue,
+                },
+            };
+            let Some(map) = payload.get("measurements").and_then(Value::as_object) else {
+                continue;
+            };
+            for (name, figure) in map {
+                let item_path = format!(
+                    "speaker/{}/version/{}/measurements/{}",
+                    urlencoding::encode(self.speaker),
+                    urlencoding::encode(self.version),
+                    urlencoding::encode(name)
+                );
+                let target_path = if is_app {
+                    format!("app/{item_path}")
+                } else {
+                    item_path
+                };
+                if let Ok(url) = api_url(&target_path) {
+                    let key = response_cache_key(&url, is_app);
+                    cache_insert(key.clone(), figure.clone());
+                    #[cfg(not(target_family = "wasm"))]
+                    if !is_app {
+                        let etag = figure
+                            .get("metadata")
+                            .and_then(|m| m.get("data_version"))
+                            .and_then(Value::as_str)
+                            .map(|v| format!("\"{v}\""));
+                        write_disk_cache(&key, etag, figure);
+                    }
+                }
+            }
+        }
+    }
+
     pub(crate) async fn names(self) -> Result<Vec<String>, String> {
         let path = format!(
             "speaker/{}/version/{}/measurements",

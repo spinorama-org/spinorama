@@ -402,14 +402,24 @@ impl SpinoramaApp {
         let public = self.has_public_figure_source(measurement);
         let request = self.data_task(
             async move {
-                crate::api::SpeakerPlots {
+                let plots = crate::api::SpeakerPlots {
                     speaker: &source.speaker,
                     version: &source.version,
                     public_source: public.then_some(&source),
                     online: true,
-                }
-                .names()
-                .await
+                };
+                let names = plots.names().await?;
+                let batch_names: Vec<String> = names
+                    .iter()
+                    .filter(|name| {
+                        GRAPH_CATALOG
+                            .iter()
+                            .any(|graph| graph.measurement == name.as_str())
+                    })
+                    .cloned()
+                    .collect();
+                plots.prefetch_batch(&batch_names).await;
+                Ok(names)
             },
             cx,
         );

@@ -523,10 +523,36 @@ fn measurement_response(name: &str, metadata: Value, mut payload: Value) -> Resp
 }
 
 fn cache_measurement(response: &mut Response) {
-    response
-        .extra_headers
-        .push(("Cache-Control".into(), "public, max-age=300".into()));
+    response.extra_headers.push((
+        "Cache-Control".into(),
+        "public, max-age=86400, stale-while-revalidate=604800".into(),
+    ));
 }
+
+fn etag_matches(request: &Request, etag: &str) -> bool {
+    let Some(header) = request.headers.get("if-none-match") else {
+        return false;
+    };
+    let clean = etag.trim_matches('"');
+    header.split(',').any(|candidate| {
+        let token = candidate.trim().trim_start_matches("W/");
+        token == "*" || token == etag || token.trim_matches('"') == clean
+    })
+}
+
+fn not_modified_response(etag: &str) -> Response {
+    let mut response = Response {
+        status: 304,
+        content_type: String::new(),
+        body: Vec::new(),
+        extra_headers: vec![("ETag".into(), etag.to_owned())],
+        allow_wildcard_cors: true,
+    };
+    cache_measurement(&mut response);
+    response
+}
+
+const MAX_BATCH_MEASUREMENTS: usize = 32;
 
 /// Whether the public API may distribute this measurement at all.
 /// `public_api` comes from `meta.toml` (`public_api = false` on a
@@ -888,6 +914,7 @@ impl Response {
 fn reason(status: u16) -> &'static str {
     match status {
         200 => "OK",
+        304 => "Not Modified",
         400 => "Bad Request",
         401 => "Unauthorized",
         404 => "Not Found",
@@ -903,7 +930,12 @@ fn query_value<'a>(request: &'a Request, key: &str) -> Option<&'a str> {
     request.query.get(key).map(String::as_str)
 }
 
-fn speaker_measurements_list(state: &State, segments: &[String], app: bool) -> Response {
+fn speaker_measurements_list(
+    state: &State,
+    segments: &[String],
+    request: &Request,
+    app: bool,
+) -> Response {
     let (speaker_name, speaker_version) = (&segments[2], &segments[4]);
     if !safe_segment(speaker_version) {
         return Response::error(&format!(
@@ -953,6 +985,92 @@ fn speaker_measurements_list(state: &State, segments: &[String], app: bool) -> R
             "Speaker {speaker_name} does not have precomputed measurements for origin {origin} and version {speaker_version}!"
         ));
     }
+    if let Some(names_csv) = query_value(request, "names") {
+        let mut requested = Vec::new();
+        for raw in names_csv.split(',') {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if !is_known_speaker_graph(trimmed) || !safe_segment(trimmed) {
+                return Response::error(&format!(
+                    "Version {trimmed} is not known! Valid options are ({}).",
+                    KNOWN_MEASUREMENTS.join(", ")
+                ));
+            }
+            if !requested.contains(&trimmed) {
+                requested.push(trimmed);
+            }
+            if requested.len() > MAX_BATCH_MEASUREMENTS {
+                return Response::json(
+                    400,
+                    &serde_json::json!({ "error": "Too many measurements requested in batch" }),
+                );
+            }
+        }
+        let mut found = serde_json::Map::new();
+        let mut missing = Vec::new();
+        let mut digest = Sha256::new();
+        for name in requested {
+            let Some(measurement_file) = resolve_speaker_measurement_file(
+                &state.speakers,
+                speaker_name,
+                origin,
+                &upper_dir,
+                &dir_data,
+                name,
+                "json",
+                app,
+            ) else {
+                missing.push(Value::from(name));
+                continue;
+            };
+            let Some(bytes) = read_json_or_gz(&measurement_file) else {
+                missing.push(Value::from(name));
+                continue;
+            };
+            let Ok(mut figure) = serde_json::from_slice::<Value>(&bytes) else {
+                missing.push(Value::from(name));
+                continue;
+            };
+            let data_version = format!("sha256:{:x}", Sha256::digest(&bytes));
+            digest.update(name.as_bytes());
+            digest.update(b":");
+            digest.update(data_version.as_bytes());
+            digest.update(b";");
+            let mut response_metadata = measurement.clone();
+            if let Some(fields) = response_metadata.as_object_mut() {
+                fields.insert("data_version".into(), data_version.into());
+            }
+            if base_version != speaker_version {
+                response_metadata["modifications"] = serde_json::json!(["Equalization"]);
+            }
+            if let Some(fields) = figure.as_object_mut() {
+                fields.insert("measurement".into(), name.into());
+                fields.insert("metadata".into(), response_metadata);
+                found.insert(name.to_owned(), figure);
+            } else {
+                missing.push(Value::from(name));
+            }
+        }
+        let etag = format!("\"sha256:{:x}\"", digest.finalize());
+        if etag_matches(request, &etag) {
+            return not_modified_response(&etag);
+        }
+        let mut response = Response::json(
+            200,
+            &serde_json::json!({
+                "speaker": speaker_name,
+                "version": speaker_version,
+                "measurements": found,
+                "missing": missing,
+            }),
+        );
+        response.extra_headers.push(("ETag".into(), etag));
+        cache_measurement(&mut response);
+        license_header(&mut response, measurement);
+        return response;
+    }
     let mut stems: Vec<String> = Vec::new();
     if let Ok(entries) = std::fs::read_dir(&dir_data) {
         for entry in entries.flatten() {
@@ -970,6 +1088,7 @@ fn speaker_measurements_list(state: &State, segments: &[String], app: bool) -> R
         200,
         &Value::Array(stems.into_iter().map(Value::from).collect()),
     );
+    cache_measurement(&mut response);
     license_header(&mut response, measurement);
     response
 }
@@ -1067,20 +1186,24 @@ fn speaker_measurement_data(
             "Speaker {speaker_name} does not have precomputed {measurement_name} in format {measurement_format} for origin {origin} and version {speaker_version}!"
         ));
     };
+    let data_version = format!("sha256:{:x}", Sha256::digest(&bytes));
+    let etag = format!("\"{data_version}\"");
+    if etag_matches(request, &etag) {
+        return not_modified_response(&etag);
+    }
     let Ok(figure) = serde_json::from_slice(&bytes) else {
         return Response::error("Invalid measurement JSON");
     };
     let mut response_metadata = measurement.clone();
     if let Some(fields) = response_metadata.as_object_mut() {
-        fields.insert(
-            "data_version".into(),
-            format!("sha256:{:x}", Sha256::digest(&bytes)).into(),
-        );
+        fields.insert("data_version".into(), data_version.into());
     }
     if base_version != speaker_version {
         response_metadata["modifications"] = serde_json::json!(["Equalization"]);
     }
-    measurement_response(&measurement_name, response_metadata, figure)
+    let mut response = measurement_response(&measurement_name, response_metadata, figure);
+    response.extra_headers.push(("ETag".into(), etag));
+    response
 }
 
 fn headphone_frequency_response(
@@ -1519,7 +1642,7 @@ fn route(state: &State, request: &Request) -> Response {
             Response::json(200, &Value::Array(versions))
         }
         ["v1", "speaker", _, "version", _, "measurements"] => {
-            speaker_measurements_list(state, &effective, app)
+            speaker_measurements_list(state, &effective, request, app)
         }
         ["v1", "speaker", _, "version", _, "measurements", _] => {
             speaker_measurement_data(state, &effective, request, app)
@@ -1736,7 +1859,7 @@ fn openapi_spec() -> String {
             "/v1/catalog/speakers": { "get": operation("speaker", "Public speaker metadata indexed by speaker name") },
             "/v1/speaker/{speaker_name}/metadata": { "get": operation("speaker", "Speaker metadata") },
             "/v1/speaker/{speaker_name}/versions": { "get": operation("speaker", "Speaker versions") },
-            "/v1/speaker/{speaker_name}/version/{speaker_version}/measurements": { "get": operation("speaker", "Measurement names") },
+            "/v1/speaker/{speaker_name}/version/{speaker_version}/measurements": { "get": operation("speaker", "Measurement names, or pass ?names=CEA2034,On%20Axis (max 32) to fetch multiple measurement figures in one request") },
             "/v1/speaker/{speaker_name}/version/{speaker_version}/measurements/{measurement_name}": { "get": operation("speaker", "Measurement data") },
 
             "/v1/headphones": { "get": operation("headphone", "List headphones") },
@@ -1843,15 +1966,25 @@ fn read_request(reader: &mut BufReader<impl Read>) -> Result<Option<Request>> {
 }
 
 fn write_response(writer: &mut impl Write, response: &Response) -> Result<()> {
-    let mut head = format!(
-        "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n",
-        response.status,
-        reason(response.status),
-        response.content_type,
-        response.body.len()
-    );
+    let mut head = if response.status == 304 {
+        format!(
+            "HTTP/1.1 {} {}\r\nConnection: close\r\n",
+            response.status,
+            reason(response.status)
+        )
+    } else {
+        format!(
+            "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n",
+            response.status,
+            reason(response.status),
+            response.content_type,
+            response.body.len()
+        )
+    };
     if response.allow_wildcard_cors {
-        head.push_str("Access-Control-Allow-Origin: *\r\nAccess-Control-Expose-Headers: Link\r\n");
+        head.push_str(
+            "Access-Control-Allow-Origin: *\r\nAccess-Control-Expose-Headers: Link, ETag\r\n",
+        );
     }
     if !response
         .extra_headers
