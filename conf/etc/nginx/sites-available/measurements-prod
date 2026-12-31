@@ -29,7 +29,7 @@ server {
     }
 
     # GPUI WebGPU/WASM web app: enable COOP/COEP for SharedArrayBuffer workers
-    # and serve pre-compressed .gz artifacts when present (VPS nginx has no brotli module).
+    # and serve pre-compressed .br (via conf.d/brotli.conf) and .gz artifacts when present.
     location ^~ /app/ {
         include /etc/nginx/conf.d/headers-strict.conf;
         add_header Cross-Origin-Opener-Policy "same-origin" always;

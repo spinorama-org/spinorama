@@ -4,7 +4,7 @@ set -euo pipefail
 case ${1:-} in --apply|--check) ;; *) exit 2;; esac
 stage=$PWD
 candidate=$stage/candidate
-nginx_files=(nginx.conf conf.d/bot-protection.conf conf.d/gzip.conf
+nginx_files=(nginx.conf conf.d/bot-protection.conf conf.d/brotli.conf conf.d/gzip.conf
     snippets/alderson-shadow.conf snippets/bot-protection-server.conf
     snippets/deny-repository-metadata.conf snippets/portal-redirects-prod.conf
     sites-available/spinorama-api sites-available/spinorama-prod sites-available/measurements-prod)
@@ -25,7 +25,7 @@ directive = next(line for line in Path("conf/etc/nginx/nginx.conf").read_text().
 user = r"(?m)^[ \t]*user\s+[^;\n]+;[^\n]*$"
 s = re.sub(user, directive, s) if re.search(user, s) else directive + "\n" + s
 if not re.search(r"(?m)^\s*include\s+/etc/nginx/conf\.d/\*\.conf;", s):
-    for conf in ("bot-protection.conf", "gzip.conf"):
+    for conf in ("bot-protection.conf", "brotli.conf", "gzip.conf"):
         if not re.search(rf"(?m)^\s*include\s+/etc/nginx/conf\.d/{re.escape(conf)};", s):
             s, count = re.subn(
                 r"(?m)^([ \t]*)include /etc/nginx/sites-enabled/",
