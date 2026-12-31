@@ -369,7 +369,7 @@ mod tests {
         cx.simulate_window_resize(window.into(), size(px(390.0), px(844.0)));
         let mut phone = VisualTestContext::from_window(window.into(), cx);
         phone.run_until_parked();
-        for id in ["command-palette-open", "app-search-input"] {
+        for id in ["open-root-menu", "search-app", "app-search-input"] {
             let center = phone.debug_bounds(id).expect(id).center();
             phone.simulate_click(center, Modifiers::default());
             phone.run_until_parked();

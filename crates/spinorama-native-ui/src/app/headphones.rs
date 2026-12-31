@@ -1217,6 +1217,12 @@ impl SpinoramaApp {
                                             let app = app_entity.clone();
                                             let opened = name.clone();
                                             let global = index;
+                                            let app_click = app.clone();
+                                            let app_a11y = app.clone();
+                                            let app_key = app;
+                                            let opened_click = opened.clone();
+                                            let opened_a11y = opened.clone();
+                                            let opened_key = opened;
                                             div()
                                                 .id(gpui::ElementId::NamedInteger(
                                                     "headphone-result".into(),
@@ -1245,9 +1251,36 @@ impl SpinoramaApp {
                                                 .focus(|el| el.border_color(theme.focus_ring))
                                                 .on_click(move |_, window, cx| {
                                                     dismiss_text_input(window, cx);
-                                                    let _ = app.update(cx, |app, cx| {
-                                                        app.open_headphone(opened.clone(), cx);
+                                                    let _ = app_click.update(cx, |app, cx| {
+                                                        app.open_headphone(opened_click.clone(), cx);
                                                     });
+                                                })
+                                                .on_a11y_action(
+                                                    gpui::AccessibleAction::Click,
+                                                    move |_, window, cx| {
+                                                        dismiss_text_input(window, cx);
+                                                        let _ = app_a11y.update(cx, |app, cx| {
+                                                            app.open_headphone(
+                                                                opened_a11y.clone(),
+                                                                cx,
+                                                            );
+                                                        });
+                                                    },
+                                                )
+                                                .on_key_down(move |event, window, cx| {
+                                                    if matches!(
+                                                        event.keystroke.key.as_str(),
+                                                        "enter" | "space" | " "
+                                                    ) {
+                                                        dismiss_text_input(window, cx);
+                                                        let _ = app_key.update(cx, |app, cx| {
+                                                            app.open_headphone(
+                                                                opened_key.clone(),
+                                                                cx,
+                                                            );
+                                                        });
+                                                        cx.stop_propagation();
+                                                    }
                                                 })
                                                 .child(super::navigation::product_thumbnail(
                                                     picture,
@@ -2143,20 +2176,9 @@ impl SpinoramaApp {
                 .child(Spinner::new().size(SpinnerSize::Sm))
                 .child("Loading plot…"),
             Plot::Interactive(plot) => {
-                let chart = self.render_interactive_headphone_plot(plot, &graph, compact, cx);
-                if compact || full_values || super::use_phone_display(self.content_width) {
-                    chart
-                } else {
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_2()
-                        .child(self.render_graph_options_row(
-                            crate::types::OptionMenuKind::GenericFreq,
-                            cx,
-                        ))
-                        .child(chart)
-                }
+                // HeadphoneDetail provides plot display options via the header's Display
+                // popover button; avoid duplicating an inline options wall above the chart.
+                self.render_interactive_headphone_plot(plot, &graph, compact, cx)
             }
             Plot::Picture(image) => {
                 let caption = if image.saved {

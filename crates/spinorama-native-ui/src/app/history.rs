@@ -328,18 +328,18 @@ impl SpinoramaApp {
                 self.speaker_section = section;
                 self.product_chart_expanded = expanded;
                 if speaker_changed {
-                    self.selected_graph_index = graph;
+                    self.select_speaker_graph(graph);
                     self.select_speaker(speaker, cx);
                     if let Some(version) = version {
                         self.select_measurement_version(&version, cx);
                     }
                 } else if version_changed {
-                    self.selected_graph_index = graph;
+                    self.select_speaker_graph(graph);
                     if let Some(version) = version {
                         self.select_measurement_version(&version, cx);
                     }
                 } else if graph_changed {
-                    self.selected_graph_index = graph;
+                    self.select_speaker_graph(graph);
                     self.load_speaker_data(cx);
                 }
             }

@@ -32,11 +32,18 @@ pub(super) struct Similar {
     pub(super) reference: Option<String>,
     pub(super) graph: &'static str,
     pub(super) back: Page,
+    pub(super) display: crate::preferences::PlotOverrides,
     scroll: ScrollHandle,
     preview_scroll: ScrollHandle,
     preview: Option<Preview>,
     generation: u64,
     inline_previews: bool,
+}
+
+impl Similar {
+    pub(super) fn has_preview(&self) -> bool {
+        self.preview.is_some()
+    }
 }
 
 impl Default for Similar {
@@ -45,6 +52,7 @@ impl Default for Similar {
             reference: None,
             graph: GRAPHS[0],
             back: Page::Explore,
+            display: crate::preferences::PlotOverrides::default(),
             scroll: ScrollHandle::new(),
             preview_scroll: ScrollHandle::new(),
             preview: None,
@@ -466,12 +474,16 @@ impl SpinoramaApp {
                     .text_color(theme.text_secondary)
                     .child(measurements),
             )
-            .when(preview.result.as_ref().is_some_and(Result::is_ok), |el| {
-                el.child(self.render_graph_options_row(
-                    Self::option_menu_kind_for_graph(preview.request.graph),
-                    cx,
-                ))
-            });
+            .when(
+                !super::use_phone_display(self.content_width)
+                    && preview.result.as_ref().is_some_and(Result::is_ok),
+                |el| {
+                    el.child(self.render_graph_options_row(
+                        Self::option_menu_kind_for_graph(preview.request.graph),
+                        cx,
+                    ))
+                },
+            );
         match &preview.result {
             None => panel.child(
                 div()
@@ -496,7 +508,7 @@ impl SpinoramaApp {
                 let Some(definition) = graph_for_measurement(preview.request.graph) else {
                     return panel.child(status("Graph unavailable.".into()));
                 };
-                let options = self.graph_defaults(preview.request.graph);
+                let options = self.similar_display(preview.request.graph);
                 let data = ComparisonChart::new(plots, definition, &options).overlay;
                 let (width, figure_height) = super::gallery::figure_size(width, available_height);
                 let axis = crate::render::generic::preview_frequency_axis_height(

@@ -37,17 +37,14 @@ impl SpinoramaApp {
                 self.speaker_gallery_pair(&measurement.speaker, &measurement.version)
                     .is_some()
             });
+        // Both Speaker and Headphone workspaces share the same Details | Graphs | EQ tab order.
         let mut sections = vec![
-            if headphones {
-                (Section::Summary, "product-summary", "Summary")
-            } else {
-                (Section::Details, "open-speaker-info", details)
-            },
+            (Section::Details, "open-speaker-info", details),
             (Section::Graphs, "product-graphs", "Graphs"),
             (Section::Eq, "product-eq", "EQ"),
         ];
         if headphones {
-            sections.push((Section::Details, "open-speaker-info", details));
+            sections.push((Section::Summary, "product-summary", "Summary"));
         } else if has_eq_pair {
             sections.push((Section::GraphEq, "product-graph-eq", "Graph vs EQ"));
         }

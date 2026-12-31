@@ -1069,6 +1069,7 @@ impl SpinoramaApp {
                                     "Save preset"
                                 },
                             )
+                            .variant(ButtonVariant::Secondary)
                             .selected(saved)
                             .on_click_event(cx.listener(
                                 move |app, _, _, cx| app.toggle_saved_eq(reference.clone(), cx),
@@ -1076,7 +1077,8 @@ impl SpinoramaApp {
                         )
                         .child(Self::plot_control_action(
                             "eq-open-file",
-                            Button::new("eq-open-file", self.tr(crate::strings::Text::OpenEqFile)),
+                            Button::new("eq-open-file", self.tr(crate::strings::Text::OpenEqFile))
+                                .variant(ButtonVariant::Secondary),
                             "Open EQ file",
                             cx,
                             move |_, _, cx| {
@@ -1085,7 +1087,9 @@ impl SpinoramaApp {
                         ))
                         .child(Self::plot_control_action(
                             "eq-copy-file",
-                            Button::new("eq-copy-file", copy_label).disabled(busy),
+                            Button::new("eq-copy-file", copy_label)
+                                .variant(ButtonVariant::Secondary)
+                                .disabled(busy),
                             copy_label,
                             cx,
                             move |app, _, cx| app.use_eq_file(file.clone(), FileAction::Copy, cx),
@@ -1098,7 +1102,9 @@ impl SpinoramaApp {
                             };
                             el.child(Self::plot_control_action(
                                 "eq-export-file",
-                                Button::new("eq-export-file", label).disabled(busy),
+                                Button::new("eq-export-file", label)
+                                    .variant(ButtonVariant::Secondary)
+                                    .disabled(busy),
                                 label,
                                 cx,
                                 move |app, _, cx| {
@@ -1111,7 +1117,8 @@ impl SpinoramaApp {
                             Button::new(
                                 "eq-copy-link",
                                 self.tr(crate::strings::Text::CopyFileLink),
-                            ),
+                            )
+                            .variant(ButtonVariant::Secondary),
                             "Copy file link",
                             cx,
                             move |app, _, cx| {
@@ -1138,6 +1145,7 @@ impl SpinoramaApp {
                         .gap_2()
                         .child(
                             Button::new("copy-generated-eq", "Copy EQ file")
+                                .variant(ButtonVariant::Secondary)
                                 .disabled(busy)
                                 .on_click_event(cx.listener(move |app, _, _, cx| {
                                     app.use_generated_eq_file(&for_clipboard, FileAction::Copy, cx);
@@ -1153,6 +1161,7 @@ impl SpinoramaApp {
                                         "Export EQ file"
                                     },
                                 )
+                                .variant(ButtonVariant::Secondary)
                                 .disabled(busy)
                                 .on_click_event(cx.listener(move |app, _, _, cx| {
                                     app.use_generated_eq_file(&for_export, FileAction::Export, cx);
@@ -1182,6 +1191,7 @@ impl SpinoramaApp {
                         "Filter table"
                     },
                 )
+                .variant(ButtonVariant::Secondary)
                 .on_click_event(cx.listener(|app, _, _, cx| {
                     app.eq.filter_table_open = !app.eq.filter_table_open;
                     cx.notify();

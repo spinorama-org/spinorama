@@ -172,7 +172,7 @@ impl NavigationItem {
 }
 
 const BROWSE: NavigationItem =
-    NavigationItem::page("sidebar-browse", crate::strings::Text::Browse, Page::Browse);
+    NavigationItem::page("sidebar-browse", crate::strings::Text::Speakers, Page::Browse);
 const COMPARE: NavigationItem =
     NavigationItem::page("open-compare", crate::strings::Text::Compare, Page::Compare);
 const EXPLORE: NavigationItem =
@@ -229,7 +229,7 @@ const HELP: NavigationItem = NavigationItem::page(
 );
 const SAVED: NavigationItem =
     NavigationItem::page("open-saved", crate::strings::Text::Saved, Page::Saved);
-const ROOTS: [NavigationItem; 4] = [BROWSE, COMPARE, EXPLORE, SAVED];
+const ROOTS: [NavigationItem; 4] = [BROWSE, HEADPHONES, COMPARE, EXPLORE];
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(super) enum SavedCategory {
@@ -1158,9 +1158,20 @@ impl SpinoramaApp {
         cx: &mut Context<Self>,
     ) {
         self.root_menu_open = false;
-        if matches!(destination, Destination::Page(page) if page == self.page)
-            || matches!(destination, Destination::Equalizer(kind) if self.page == Page::EqLibrary && kind == self.eq.kind)
-        {
+        let already_there = match destination {
+            Destination::Page(Page::Browse) => {
+                self.page == Page::Browse && self.browse.kind == Some(ProductGallery::Speakers)
+            }
+            Destination::Page(Page::HeadphoneBrowse) => {
+                self.page == Page::HeadphoneBrowse
+                    || (self.page == Page::Browse
+                        && self.browse.kind == Some(ProductGallery::Headphones))
+            }
+            Destination::Page(page) => page == self.page,
+            Destination::Equalizer(kind) => self.page == Page::EqLibrary && kind == self.eq.kind,
+            Destination::Pareto => false,
+        };
+        if already_there {
             cx.notify();
             return;
         }
@@ -1175,6 +1186,9 @@ impl SpinoramaApp {
             self.links.status = None;
         }
         match destination {
+            Destination::Page(Page::Browse) => {
+                self.show_catalog_kind(Some(ProductGallery::Speakers), cx);
+            }
             Destination::Page(Page::Help) => self.open_help(cx),
             Destination::Page(Page::RoomFit) => self.open_room_fit(cx),
             Destination::Page(page @ (Page::HeadphoneBrowse | Page::HeadphoneRanking)) => {
@@ -1216,7 +1230,12 @@ impl SpinoramaApp {
         };
         match destination {
             Destination::Page(Page::Browse) => {
-                matches!(section, Page::Browse | Page::HeadphoneBrowse)
+                section == Page::Browse && self.browse.kind != Some(ProductGallery::Headphones)
+            }
+            Destination::Page(Page::HeadphoneBrowse) => {
+                section == Page::HeadphoneBrowse
+                    || (section == Page::Browse
+                        && self.browse.kind == Some(ProductGallery::Headphones))
             }
             Destination::Page(Page::Explore) => matches!(
                 section,
@@ -1888,7 +1907,14 @@ impl SpinoramaApp {
             section
         };
         match destination {
-            Destination::Page(Page::Browse) => section == Page::Browse,
+            Destination::Page(Page::Browse) => {
+                section == Page::Browse && self.browse.kind != Some(ProductGallery::Headphones)
+            }
+            Destination::Page(Page::HeadphoneBrowse) => {
+                section == Page::HeadphoneBrowse
+                    || (section == Page::Browse
+                        && self.browse.kind == Some(ProductGallery::Headphones))
+            }
             Destination::Page(Page::Explore) => {
                 section == Page::Explore
                     || (collapsed && matches!(section, Page::RoomFit | Page::HeadphoneRanking))
@@ -2383,29 +2409,6 @@ impl SpinoramaApp {
         if catalogue {
             content = content
                 .child(self.section_switcher(
-                    "browse-product-type",
-                    "Product type",
-                    [
-                        (None, "browse-all-types", "All"),
-                        (
-                            Some(ProductGallery::Speakers),
-                            "browse-speakers",
-                            self.tr(crate::strings::Text::Speakers),
-                        ),
-                        (
-                            Some(ProductGallery::Headphones),
-                            "browse-headphones",
-                            self.tr(crate::strings::Text::Headphones),
-                        ),
-                    ],
-                    self.browse.kind,
-                    cx,
-                    |app, kind, window, cx| {
-                        app.close_root_menu(window, cx);
-                        app.show_catalog_kind(kind, cx);
-                    },
-                ))
-                .child(self.section_switcher(
                     "browse-layout",
                     "Catalogue layout",
                     [
@@ -2461,29 +2464,45 @@ impl SpinoramaApp {
                 if self.page == Page::Speaker && self.speaker_section.is_single_graph() {
                     content = content.child(self.product_expand_button(cx));
                     if self.supports_frequency_inspection() {
-                        content = content
-                            .child(Self::plot_control_action(
-                                "zoom-frequency",
-                                Button::new("menu-zoom-frequency", "Zoom in")
-                                    .variant(ButtonVariant::Ghost),
-                                "Zoom in on frequency",
-                                cx,
-                                |app, window, cx| {
-                                    app.close_root_menu(window, cx);
-                                    app.zoom_frequency(0.5, 2.0);
-                                },
-                            ))
-                            .child(Self::plot_control_action(
-                                "reset-plot-view",
-                                Button::new("menu-reset-plot-view", "Reset view")
-                                    .variant(ButtonVariant::Ghost),
-                                "Reset plot view",
-                                cx,
-                                |app, window, cx| {
-                                    app.close_root_menu(window, cx);
-                                    app.reset_plot_view();
-                                },
-                            ));
+                        content = content.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .child(Self::plot_control_action(
+                                    "zoom-out-frequency",
+                                    Button::new("menu-zoom-out-frequency", "−")
+                                        .variant(ButtonVariant::Ghost),
+                                    "Zoom out on frequency",
+                                    cx,
+                                    |app, window, cx| {
+                                        app.close_root_menu(window, cx);
+                                        app.zoom_frequency(0.5, 0.5);
+                                    },
+                                ))
+                                .child(Self::plot_control_action(
+                                    "zoom-frequency",
+                                    Button::new("menu-zoom-frequency", "+")
+                                        .variant(ButtonVariant::Ghost),
+                                    "Zoom in on frequency",
+                                    cx,
+                                    |app, window, cx| {
+                                        app.close_root_menu(window, cx);
+                                        app.zoom_frequency(0.5, 2.0);
+                                    },
+                                ))
+                                .child(Self::plot_control_action(
+                                    "reset-plot-view",
+                                    Button::new("menu-reset-plot-view", "Reset view")
+                                        .variant(ButtonVariant::Ghost),
+                                    "Reset plot view",
+                                    cx,
+                                    |app, window, cx| {
+                                        app.close_root_menu(window, cx);
+                                        app.reset_plot_view();
+                                    },
+                                )),
+                        );
                     }
                 }
                 if (self.page == Page::Speaker && self.speaker_section.is_single_graph())
@@ -2628,6 +2647,7 @@ impl SpinoramaApp {
     fn display_panel_button_visible(&self) -> bool {
         match self.page {
             Page::Compare => !self.compare.saved_panel && self.compare.request().is_some(),
+            Page::Similar => self.similar.has_preview(),
             Page::HeadphoneDetail => {
                 self.headphone_section == super::product_workspace::Section::Graphs
             }
@@ -3202,7 +3222,9 @@ impl SpinoramaApp {
                         ),
                 )
             })
-            .child(self.command_search_button_sized(true, cx));
+            .when(!self.uses_mobile_palette(), |el| {
+                el.child(self.command_search_button_sized(true, cx))
+            });
         let design = cx.design();
         div()
             .id("browse-header")
@@ -3416,30 +3438,6 @@ impl SpinoramaApp {
         let catalog_error = !errors.is_empty();
 
         let show_inline_switches = !super::use_phone_display(self.content_width);
-        let product_type_bar = show_inline_switches.then(|| {
-            self.section_switcher(
-                "browse-inline-product-type",
-                "Product type",
-                [
-                    (None, "browse-all-types", "All"),
-                    (
-                        Some(ProductGallery::Speakers),
-                        "browse-speakers",
-                        self.tr(crate::strings::Text::Speakers),
-                    ),
-                    (
-                        Some(ProductGallery::Headphones),
-                        "browse-headphones",
-                        self.tr(crate::strings::Text::Headphones),
-                    ),
-                ],
-                self.browse.kind,
-                cx,
-                |app, kind, _, cx| {
-                    app.show_catalog_kind(kind, cx);
-                },
-            )
-        });
         let layout_bar = show_inline_switches.then(|| {
             self.section_switcher(
                 "browse-inline-layout",
@@ -3489,7 +3487,6 @@ impl SpinoramaApp {
                                                 .flex_wrap()
                                                 .items_center()
                                                 .gap_2()
-                                                .children(product_type_bar)
                                                 .children(layout_bar),
                                         )
                                     })
@@ -4816,6 +4813,15 @@ impl SpinoramaApp {
             )
             .when(frequency_plot, |el| {
                 el.child(Self::plot_control(
+                    "zoom-out-frequency",
+                    Button::new("zoom-out-frequency", "−")
+                        .variant(ButtonVariant::Outline)
+                        .size(ButtonSize::Sm),
+                    "Zoom out on frequency",
+                    cx,
+                    |app| app.zoom_frequency(0.5, 0.5),
+                ))
+                .child(Self::plot_control(
                     "zoom-frequency",
                     Button::new("zoom-frequency", "+")
                         .variant(ButtonVariant::Outline)
@@ -5284,24 +5290,15 @@ mod tests {
 
         assert!(cx.debug_bounds("browse-list").is_some());
         assert!(cx.debug_bounds("browse-ranking").is_none());
-        click(&mut cx, "browse-headphones");
-        assert!(cx.debug_bounds("browse-speaker-0").is_none());
-        click(&mut cx, "browse-sort-menu");
-        assert!(cx.debug_bounds("headphone-sort-trigger").is_some());
-        click(&mut cx, "browse-done-sort");
-        click(&mut cx, "browse-headphone-0");
-        assert!(cx.debug_bounds("breadcrumb-home").is_some());
-        assert!(cx.debug_bounds("breadcrumb-product").is_some());
-        click(&mut cx, "navigation-back");
-        assert!(cx.debug_bounds("browse-headphone-0").is_some());
+        // Speakers and Headphones live on separate root tabs (no All|Speakers|Headphones toggle).
+        assert!(cx.debug_bounds("browse-all-types").is_none());
+        assert!(cx.debug_bounds("browse-speakers").is_none());
+        assert!(cx.debug_bounds("browse-headphones").is_none());
         click(&mut cx, "browse-list");
         assert_eq!(
-            cx.debug_bounds("browse-headphone-0").unwrap().size.height,
+            cx.debug_bounds("browse-speaker-0").unwrap().size.height,
             px(88.0)
         );
-
-        click(&mut cx, "browse-speakers");
-        assert!(cx.debug_bounds("browse-headphone-0").is_none());
         click(&mut cx, "browse-grid");
         click(&mut cx, "card-source-0-1");
         window
@@ -5363,13 +5360,12 @@ mod tests {
             .unwrap();
         click(&mut cx, "breadcrumb-home");
         assert!(cx.debug_bounds("open-root-menu").is_none());
-        click(&mut cx, "browse-headphones");
+        click(&mut cx, "menu-headphones");
         assert!(cx.debug_bounds("browse-headphone-0").is_some());
         assert!(cx.debug_bounds("browse-speaker-0").is_none());
         click(&mut cx, "browse-headphone-0");
         click(&mut cx, "breadcrumb-home");
         assert!(cx.debug_bounds("browse-speaker-0").is_some());
-        assert!(cx.debug_bounds("browse-headphone-1").is_some());
     }
 
     #[gpui::test]
@@ -5477,7 +5473,6 @@ mod tests {
             "browse-search",
             "browse-filters",
             "browse-sort-menu",
-            "command-palette-open",
         ] {
             let control = cx.debug_bounds(id).expect(id);
             assert!(
@@ -5487,18 +5482,18 @@ mod tests {
             assert!(control.center().y >= header.top() && control.center().y <= header.bottom());
             left = control.right();
         }
+        assert!(cx.debug_bounds("command-palette-open").is_none());
         for id in [
             "sidebar-browse",
+            "menu-headphones",
             "open-compare",
             "open-explore",
-            "open-saved",
         ] {
             let item = cx.debug_bounds(id).unwrap();
             assert!(item.left() >= bar.left() && item.right() <= bar.right());
             assert!(item.size.height >= px(48.0));
         }
-        click(&mut cx, "open-saved");
-        assert!(cx.debug_bounds("saved-body").is_some());
+        click(&mut cx, "open-explore");
         click(&mut cx, "sidebar-browse");
         assert!(cx.debug_bounds("browse-speaker-0").is_some());
         window

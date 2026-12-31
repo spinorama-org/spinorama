@@ -44,6 +44,7 @@ const DISPLAY_PANEL_WIDTH: f32 = 520.0;
 enum DisplayTarget {
     Speaker,
     Compare,
+    Similar,
     Headphone,
     Statistics,
 }
@@ -53,6 +54,7 @@ impl DisplayTarget {
         match self {
             Self::Speaker => None,
             Self::Compare => Some(("compare", "Comparison plot display")),
+            Self::Similar => Some(("similar", "Similar plot display")),
             Self::Headphone => Some(("headphone", "Headphone plot display")),
             Self::Statistics => Some(("statistics", "Statistics plot display")),
         }
@@ -451,11 +453,16 @@ impl SpinoramaApp {
         cx.notify();
     }
 
+    pub(super) fn similar_display(&self, graph: &str) -> GraphDisplayOptions {
+        self.similar.display.apply(self.graph_defaults(graph))
+    }
+
     fn display_target(&self) -> DisplayTarget {
         match self.page {
             navigation::Page::Compare if self.comparison_display_available() => {
                 DisplayTarget::Compare
             }
+            navigation::Page::Similar => DisplayTarget::Similar,
             navigation::Page::Statistics if self.analysis.display_chart().is_some() => {
                 DisplayTarget::Statistics
             }
@@ -467,6 +474,7 @@ impl SpinoramaApp {
     fn editable_display(&self) -> GraphDisplayOptions {
         match self.display_target() {
             DisplayTarget::Compare => self.comparison_options(),
+            DisplayTarget::Similar => self.similar_display(self.similar.graph),
             DisplayTarget::Headphone => self.headphone_display(),
             DisplayTarget::Statistics => self.statistics_display(),
             DisplayTarget::Speaker => self.speaker_display(),
@@ -478,6 +486,10 @@ impl SpinoramaApp {
             DisplayTarget::Compare => (
                 Self::graph_plot_family(self.compare.graph),
                 self.compare.display,
+            ),
+            DisplayTarget::Similar => (
+                Self::graph_plot_family(self.similar.graph),
+                self.similar.display,
             ),
             DisplayTarget::Headphone => (PlotFamily::Headphone, self.headphones.display),
             DisplayTarget::Statistics => (PlotFamily::Summary, self.analysis.display),
@@ -493,6 +505,7 @@ impl SpinoramaApp {
     ) {
         match target {
             DisplayTarget::Compare => self.set_comparison_display(overrides, cx),
+            DisplayTarget::Similar => self.similar.display = overrides,
             DisplayTarget::Headphone => self.headphones.display = overrides,
             DisplayTarget::Statistics => self.analysis.display = overrides,
             DisplayTarget::Speaker => self.view_display = overrides,
