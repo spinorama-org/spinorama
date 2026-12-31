@@ -1,7 +1,7 @@
 //! Local frequency responses, with an explicit catalogue reference.
 
 use gpui::prelude::*;
-use gpui::{Context, Div, FontWeight, PathPromptOptions, Task, div, px};
+use gpui::{Context, Div, FontWeight, PathPromptOptions, Task, div};
 use gpui_ui_kit::theme::{Theme, ThemeExt};
 use gpui_ui_kit::{Button, ButtonVariant, Input, SearchBar};
 

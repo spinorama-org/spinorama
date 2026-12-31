@@ -2,7 +2,7 @@ use super::SpinoramaApp;
 use super::catalogs::CatalogFreshness;
 use super::frequency_interaction::FrequencyInspection;
 use super::headphone_plot::HEADPHONE_PLOT_HEADER_HEIGHT;
-use super::navigation::{Page, dismiss_text_input, product_result_row};
+use super::navigation::{Page, dismiss_text_input};
 use super::plot_preferences::toggle_pin;
 use super::speaker_info::{
     fact_section, format_value, license_button, license_url, published_reviews, source_name,
@@ -20,8 +20,8 @@ use crate::speaker_search::QUALITIES;
 use crate::types::{LoadState, PlotData};
 use gpui::prelude::*;
 use gpui::{
-    App, Context, Div, ElementId, FontWeight, Role, ScrollStrategy, Stateful,
-    UniformListScrollHandle, WeakEntity, Window, div, px, uniform_list,
+    Context, Div, FontWeight, Role, ScrollStrategy, Stateful, UniformListScrollHandle, WeakEntity,
+    div, px, uniform_list,
 };
 use gpui_design::DesignExt;
 use gpui_ui_kit::theme::ThemeExt;

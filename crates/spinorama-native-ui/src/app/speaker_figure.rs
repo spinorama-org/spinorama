@@ -7,7 +7,7 @@ use crate::{
     render::generic::{render_generic_bars, render_generic_polar, render_generic_subplots},
     types::{GraphRenderer, PlotData, apply_display_options, graph_for_measurement},
 };
-use d3rs::gpu3d::{Surface3DConfig, Surface3DElement, SurfacePlotType};
+use d3rs::gpu3d::{Surface3DElement, SurfaceData as Surface3DData};
 use gpui::{
     App, Entity, FontWeight, IntoElement, RenderImage, RenderOnce, Window, div, prelude::*, px,
 };
@@ -28,7 +28,7 @@ enum Figure {
         axes: super::contour_views::ContourAxes,
         raster: Arc<RenderImage>,
     },
-    Surface(Arc<super::Surface3DData>),
+    Surface(Arc<Surface3DData>),
     Unavailable,
 }
 

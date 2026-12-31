@@ -1,6 +1,6 @@
 // Rust guideline compliant 2026-10-09
 
-use gpui::{Context, Div, FontWeight, Role, div, prelude::*, px};
+use gpui::{Context, Div, FontWeight, div, prelude::*, px};
 use gpui_ui_kit::{Button, ButtonSize, ButtonVariant, theme::ThemeExt};
 
 use super::{SpinoramaApp, navigation::Page};

@@ -3,14 +3,22 @@
 // options and compact dropdowns for the multi-choice ones, with
 // the contents depending on the graph type on screen.
 
+use super::{SpinoramaApp, contour_views, frequency_panel, navigation, viewport};
 use crate::preferences::{PlotFamily, PlotOverrides};
 use crate::types::trace::PhaseControls;
 use crate::types::{
-    ContourScaleLength, ContourScaleThickness, GraphDisplayOptions, GraphPalette, GraphRenderer,
-    LegendLabels, LegendPosition, OptionMenu, OptionMenuKind, PairedArrangement, PlotLineWidth,
-    PlotTextSize, SmoothOption, SplRangeOption, menus_for,
+    Colormap, ContourScaleLength, ContourScaleThickness, GraphDisplayOptions, GraphPalette,
+    GraphRenderer, LegendLabels, LegendPosition, OptionMenu, OptionMenuKind, PairedArrangement,
+    PlotLineWidth, PlotSection, PlotTextSize, SmoothOption, SplRangeOption, menus_for,
 };
-use gpui_ui_kit::{Button, ButtonSize, ButtonVariant, Checkbox, CheckboxSize, Select, SelectSize};
+use crate::utils::format_frequency;
+use gpui::prelude::*;
+use gpui::{deferred, *};
+use gpui_design::DesignExt;
+use gpui_ui_kit::theme::ThemeExt;
+use gpui_ui_kit::{
+    Button, ButtonSize, ButtonVariant, Checkbox, CheckboxSize, Select, SelectOption, SelectSize,
+};
 
 pub(super) fn use_phone_display(width: f32) -> bool {
     width < 500.0
@@ -27,7 +35,7 @@ const STANDARD_FREQS: [f64; 9] = [
 ];
 const STANDARD_FREQ_LABELS: [&str; 9] = ["100", "200", "500", "1k", "2k", "4k", "8k", "10k", "16k"];
 
-const COLORMAPS: [Colormap; 7] = [
+pub(super) const COLORMAPS: [Colormap; 7] = [
     Colormap::Spinorama,
     Colormap::Viridis,
     Colormap::Plasma,

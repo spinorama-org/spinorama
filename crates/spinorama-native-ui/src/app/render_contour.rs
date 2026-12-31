@@ -1,5 +1,11 @@
+use super::SpinoramaApp;
+use gpui::prelude::*;
+use gpui::*;
+use gpui_design::DesignExt;
+use gpui_ui_kit::theme::ThemeExt;
+
 impl SpinoramaApp {
-    fn render_contour_plot(&mut self, cx: &mut Context<Self>) -> Div {
+    pub(super) fn render_contour_plot(&mut self, cx: &mut Context<Self>) -> Div {
         let theme = cx.theme();
         let ds = cx.design();
         let s = self.font_scale();

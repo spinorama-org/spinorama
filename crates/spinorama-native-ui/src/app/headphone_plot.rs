@@ -12,7 +12,7 @@ use gpui::prelude::*;
 use gpui::{Context, Div, div, px};
 use gpui_design::DesignExt;
 use gpui_ui_kit::theme::ThemeExt;
-use gpui_ui_kit::{Button, ButtonSize, ButtonVariant};
+use gpui_ui_kit::{Button, ButtonSize};
 
 pub(super) const HEADPHONE_PLOT_HEADER_HEIGHT: f32 = 40.0;
 const CONTROL_ROW_HEIGHT: f32 = 40.0;

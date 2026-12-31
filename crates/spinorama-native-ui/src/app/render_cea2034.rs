@@ -1,5 +1,15 @@
+use super::{SpinoramaApp, frequency_interaction, render_speaker_freq_plot, spinorama_app};
+use crate::api::Curve;
+use crate::utils::{CEA2034_CURVES, cea2034_colors};
+use d3rs::color::D3Color;
+use gpui::prelude::*;
+use gpui::*;
+use gpui_design::DesignExt;
+use gpui_ui_kit::theme::ThemeExt;
+use std::collections::{HashMap, HashSet};
+
 impl SpinoramaApp {
-    fn render_cea2034_plot(&mut self, cx: &mut Context<Self>) -> Div {
+    pub(super) fn render_cea2034_plot(&mut self, cx: &mut Context<Self>) -> Div {
         let theme = cx.theme();
         let ds = cx.design();
         let mut colors = cea2034_colors();
@@ -382,7 +392,7 @@ fn cea_slope_fit(freq: &[f64], spl: &[f64]) -> Option<(f64, f64, f64, f64, f64, 
 
 /// Trend lines derived from the six typed CEA curves, following
 /// `cea_overlays::add_overlays`: every curve except On Axis.
-fn cea_derived_trends(
+pub(super) fn cea_derived_trends(
     curves: &HashMap<String, Curve>,
     colors: &HashMap<&'static str, D3Color>,
     hidden: &HashSet<String>,
@@ -417,7 +427,7 @@ fn cea_derived_trends(
 
 /// Recommended zones derived from the typed CEA curves:
 /// VituixCAD bounds from the Listening Window − Sound Power slope spread (ANSI/CTA-2034-A DI).
-fn cea_derived_zones(
+pub(super) fn cea_derived_zones(
     curves: &HashMap<String, Curve>,
     colors: &HashMap<&'static str, D3Color>,
     hidden: &HashSet<String>,
@@ -488,7 +498,7 @@ type CeaAnnotationSpec<'a> = (&'a str, f64, i64, &'a [&'a str], &'a str, bool);
 /// Slope annotations: placement requests from the typed curves
 /// (generator anchors), solved by the shared annotation solver at
 /// a nominal 1000x600 plot matching the backend layout stage.
-fn cea_derived_annotations(
+pub(super) fn cea_derived_annotations(
     curves: &HashMap<String, Curve>,
     colors: &HashMap<&'static str, D3Color>,
     hidden: &HashSet<String>,
@@ -736,7 +746,7 @@ fn cea_segments(
 
 /// Trend and recommended-zone traces from an already
 /// display-filtered CEA payload, in the current CEA colours.
-fn cea_overlay_traces(
+pub(super) fn cea_overlay_traces(
     plot: &crate::types::PlotData,
     colors: &HashMap<&'static str, D3Color>,
     hidden: &HashSet<String>,

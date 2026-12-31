@@ -3,11 +3,11 @@ use super::compare::{MeasurementTarget, Picker};
 use super::headphones::HeadphoneList;
 use super::icons::WebsiteIcon;
 use super::product_workspace::Section;
-use super::text_input::{with_software_keyboard, with_software_keyboard_search};
+use super::text_input::with_software_keyboard_search;
 use crate::catalog::{MeasurementRef, origin_label, version_label};
 use crate::eq::EqKind;
 use crate::speaker_search::SpeakerSearch;
-use crate::types::{LoadState, PlotSection};
+use crate::types::LoadState;
 use gpui::prelude::*;
 use gpui::{
     AccessibleAction, AnyElement, App, Bounds, Context, Div, Edges, ElementId, FontWeight,
@@ -20,7 +20,7 @@ use gpui_ui_kit::theme::ThemeExt;
 use gpui_ui_kit::{
     AppShell, Badge, BadgeSize, BadgeVariant, BreadcrumbItem, BreadcrumbSeparator, Breadcrumbs,
     Button, ButtonSet, ButtonSetOption, ButtonSetSize, ButtonSetTheme, ButtonSize, ButtonVariant,
-    EmptyState, IconButton, IconButtonSize, IconButtonVariant, Input, SearchBar, Select,
+    EmptyState, IconButton, IconButtonSize, IconButtonVariant, SearchBar, Select,
     SelectOption, SelectSize, Spinner, SpinnerSize,
 };
 use std::collections::{HashMap, VecDeque};
@@ -4871,7 +4871,7 @@ mod tests {
     use crate::types::{LoadState, PlotSection};
     use gpui::{
         Modifiers, MouseButton, PinchEvent, PointerDevice, PointerEvent, PointerPhase,
-        TestAppContext, TouchPhase, VisualTestContext, point, px, size,
+        TestAppContext, TouchPhase, VisualTestContext, px, size,
     };
 
     fn click(cx: &mut VisualTestContext, selector: &'static str) {
@@ -5211,7 +5211,6 @@ mod tests {
     async fn unified_catalog_defaults_to_grid_and_keeps_its_view_on_return(
         cx: &mut TestAppContext,
     ) {
-        use super::ProductGallery;
         cx.set_global(gpui_ui_kit::theme::ThemeState::new());
         cx.set_global(gpui_design::DesignSystemState::new());
         let window = cx.add_window(|_, cx| {

@@ -1,3 +1,17 @@
+use super::{
+    PolarContourCache, PolarContourCacheKey, PolarQuadBatch, SpinoramaApp, axis_bracket,
+};
+use crate::api::ContourPlotData;
+use crate::render::plot_text::render_glyph_text;
+use crate::types::Colormap;
+use crate::utils::format_frequency;
+use d3rs::text::GlyphTextConfig;
+use gpui::prelude::*;
+use gpui::*;
+use gpui_design::DesignExt;
+use gpui_ui_kit::theme::ThemeExt;
+use std::sync::Arc;
+
 /// Build memoized polar contour wedge quads grouped into at most 256 color bins
 /// (centered at `(0, 0)`), reducing per-frame tessellation from 19,800 individual
 /// `PathBuilder::fill()` calls to `<= 256` batched paths.
@@ -139,7 +153,7 @@ fn build_polar_contour_bins(
 
 impl SpinoramaApp {
     /// Render polar contour plot - contour in polar coordinates (r=frequency, θ=angle)
-    fn render_polar_contour_plot(&mut self, cx: &mut Context<Self>) -> Div {
+    pub(super) fn render_polar_contour_plot(&mut self, cx: &mut Context<Self>) -> Div {
         let theme = cx.theme();
         let ds = cx.design();
         let s = self.font_scale();

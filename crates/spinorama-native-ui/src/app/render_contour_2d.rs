@@ -1,6 +1,20 @@
+use super::{SpinoramaApp, contour_views, frequency_panel, navigation};
+use crate::render::plot_text::{render_axis, render_glyph_text};
+use crate::types::Colormap;
+use crate::utils::ChartTheme;
+use d3rs::axis::AxisConfig;
+use d3rs::grid::{GridConfig, render_grid};
+use d3rs::scale::LinearScale;
+use d3rs::text::GlyphTextConfig;
+use gpui::prelude::*;
+use gpui::*;
+use gpui_design::DesignSystem;
+use gpui_ui_kit::theme::Theme;
+use std::sync::Arc;
+
 impl SpinoramaApp {
     /// Render a resampled contour map from the measurement grid.
-    fn render_contour_from_contour_data(
+    pub(super) fn render_contour_from_contour_data(
         &self,
         title: &str,
         colormap: Colormap,
@@ -418,13 +432,13 @@ fn render_vertical_colorbar(
 }
 
 #[derive(Clone, Copy)]
-enum ColorbarColors {
+pub(super) enum ColorbarColors {
     Contour(contour_views::ContourColors),
     RelativeContour(contour_views::ContourColors),
 }
 
 #[derive(Clone, Copy)]
-struct ColorbarLayout {
+pub(super) struct ColorbarLayout {
     width: f32,
     font: f32,
     thickness: f32,
@@ -434,7 +448,7 @@ struct ColorbarLayout {
 impl ColorbarLayout {
     const LABEL_GAP: f32 = 2.0;
 
-    fn new(
+    pub(super) fn new(
         display: crate::types::GraphDisplayOptions,
         available: f32,
         auto_width: f32,
@@ -452,7 +466,7 @@ impl ColorbarLayout {
         }
     }
 
-    fn height(self) -> f32 {
+    pub(super) fn height(self) -> f32 {
         let strip_and_ticks = self.thickness + self.font * 1.4 + Self::LABEL_GAP;
         let title = (self.font * 1.25).ceil();
         if self.inline_gap.is_some() {
@@ -463,7 +477,7 @@ impl ColorbarLayout {
     }
 }
 
-fn render_contour_colorbar(
+pub(super) fn render_contour_colorbar(
     layout: ColorbarLayout,
     interactive: bool,
     colors: ColorbarColors,
@@ -565,7 +579,7 @@ fn render_contour_colorbar(
 /// Bracket `v` in a monotonic axis, returning the lower index and the
 /// fraction toward the next sample. Works for ascending and
 /// descending axes; positions outside the axis clamp to the ends.
-fn axis_bracket(axis: &[f64], v: f64) -> (usize, f64) {
+pub(super) fn axis_bracket(axis: &[f64], v: f64) -> (usize, f64) {
     if axis.len() < 2 {
         return (0, 0.0);
     }
@@ -585,7 +599,7 @@ fn axis_bracket(axis: &[f64], v: f64) -> (usize, f64) {
     (lo, t)
 }
 
-fn interpolate_spl(left: f64, right: f64, fraction: f64) -> f64 {
+pub(super) fn interpolate_spl(left: f64, right: f64, fraction: f64) -> f64 {
     // Unused endpoints must not erase an exact sample beside a gap.
     if fraction == 0.0 {
         left
@@ -596,7 +610,7 @@ fn interpolate_spl(left: f64, right: f64, fraction: f64) -> f64 {
     }
 }
 
-fn sample_contour_triangle(values: [f64; 4], x: f64, y: f64) -> f64 {
+pub(super) fn sample_contour_triangle(values: [f64; 4], x: f64, y: f64) -> f64 {
     // Match the mesh split and keep the measured triangle beside a gap.
     let diagonal = x + y;
     let weights = if !values[1].is_finite() || !values[2].is_finite() {
@@ -614,7 +628,7 @@ fn sample_contour_triangle(values: [f64; 4], x: f64, y: f64) -> f64 {
         .sum()
 }
 
-fn sample_contour_cell(values: [f64; 4], x: f64, y: f64) -> f64 {
+pub(super) fn sample_contour_cell(values: [f64; 4], x: f64, y: f64) -> f64 {
     let [top_left, top_right, bottom_left, bottom_right] = values;
     let top = interpolate_spl(top_left, top_right, x);
     let bottom = interpolate_spl(bottom_left, bottom_right, x);
@@ -627,7 +641,7 @@ fn sample_contour_cell(values: [f64; 4], x: f64, y: f64) -> f64 {
     }
 }
 
-fn sample_spl_field(
+pub(super) fn sample_spl_field(
     xs: &[f64],
     ys: &[f64],
     values: &[f64],
@@ -658,7 +672,7 @@ fn sample_spl_field(
 
 /// Render a full 2D contour preview (heatmap, overlaid grid, angle/frequency axes,
 /// and SPL colorbar) sized to fit an embedded gallery or details card.
-fn render_contour_2d_preview(
+pub(super) fn render_contour_2d_preview(
     contour_data: &crate::api::ContourPlotData,
     raster: Arc<RenderImage>,
     display: crate::types::GraphDisplayOptions,
@@ -869,7 +883,7 @@ fn render_contour_2d_preview(
 /// Left angle-axis configuration for contour charts. The frequency
 /// axis below the field is offset by this config's `total_size()`,
 /// so both must come from the same object.
-fn contour_angle_axis_config(label_sz: f32, title_sz: f32, ticks: Vec<f64>) -> AxisConfig {
+pub(super) fn contour_angle_axis_config(label_sz: f32, title_sz: f32, ticks: Vec<f64>) -> AxisConfig {
     AxisConfig::left()
         .with_tick_values(ticks)
         .with_formatter(|v| format!("{v:.0}°"))

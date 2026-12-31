@@ -1,10 +1,10 @@
 //! Shared offline GPUI test builder replacing repeated `cx.set_global` and fixture setup.
 
+use super::SpinoramaApp;
 use super::navigation::Page;
-use super::{LoadState, PlotSection, SpinoramaApp};
 use crate::api::{contour_plot_data, extract_cea2034_curves_original, parse_plot};
 use crate::catalog::Catalog;
-use crate::types::{GRAPH_CATALOG, PlotTextSize};
+use crate::types::{GRAPH_CATALOG, LoadState, PlotSection, PlotTextSize};
 use gpui::{Edges, Pixels, TestAppContext, VisualTestContext, WindowHandle};
 use gpui_design::{DesignSystem, DesignSystemState};
 use gpui_ui_kit::theme::{ThemeState, ThemeVariant};

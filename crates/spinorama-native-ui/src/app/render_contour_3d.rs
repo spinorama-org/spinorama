@@ -1,4 +1,14 @@
-fn watch_surface(element: Surface3DElement, cx: &mut Context<SpinoramaApp>) -> Surface3DElement {
+use super::{
+    CONTOUR_SPL_RANGE, SpinoramaApp, Surface3DConfigKey, contour_views, directivity_controls,
+};
+use crate::api::ContourPlotData;
+use d3rs::gpu3d::{Surface3DElement, Surface3DState, SurfaceData as Surface3DData};
+use gpui::prelude::*;
+use gpui::*;
+use gpui_design::DesignExt;
+use gpui_ui_kit::theme::ThemeExt;
+
+pub(super) fn watch_surface(element: Surface3DElement, cx: &mut Context<SpinoramaApp>) -> Surface3DElement {
     let app = cx.weak_entity();
     let foreground = cx.to_async();
     element.with_failure_handler(move || {
@@ -12,7 +22,7 @@ fn watch_surface(element: Surface3DElement, cx: &mut Context<SpinoramaApp>) -> S
 
 impl SpinoramaApp {
     /// Render 3D surface plot - SPL as a function of frequency and angle
-    fn render_surface_3d_plot(
+    pub(super) fn render_surface_3d_plot(
         &mut self,
         show_camera_controls: bool,
         cx: &mut Context<Self>,
@@ -248,7 +258,7 @@ impl SpinoramaApp {
     }
 }
 
-fn surface_frame_points(mesh_x: [f32; 2]) -> impl Iterator<Item = [f32; 3]> {
+pub(super) fn surface_frame_points(mesh_x: [f32; 2]) -> impl Iterator<Item = [f32; 3]> {
     // The Cartesian renderer uses x/z in [-1, 1] and y in [-0.5, 0.5].
     // Ticks extend 0.15 units past the grid. Titles project a little farther out.
     const TICK_EDGE: f32 = 1.15;
@@ -316,7 +326,7 @@ fn fit_surface(
     fit.fit(state, distance);
 }
 
-fn contour_surface_data(
+pub(super) fn contour_surface_data(
     contour_data: &ContourPlotData,
     axes: Option<contour_views::ContourAxes>,
 ) -> Surface3DData {

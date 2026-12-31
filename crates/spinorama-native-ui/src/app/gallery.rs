@@ -85,7 +85,7 @@ enum Preview {
         axes: super::contour_views::ContourAxes,
         raster: Arc<RenderImage>,
     },
-    Surface(Arc<super::Surface3DData>),
+    Surface(Arc<d3rs::gpu3d::SurfaceData>),
     Unavailable(String),
 }
 
@@ -934,7 +934,7 @@ fn graph_card(
                 cx,
                 |_, _| {
                     let config = super::Surface3DConfigKey::preview(live_options, bg).build_config();
-                    super::Surface3DElement::new((**data).clone(), config)
+                    d3rs::gpu3d::Surface3DElement::new((**data).clone(), config)
                 },
             );
             picture.child(surface.read(cx).clone())

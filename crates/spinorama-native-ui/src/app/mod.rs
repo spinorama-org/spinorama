@@ -1,44 +1,9 @@
-#![allow(
-    unused_imports,
-    reason = "r2factor facade keeps shared imports for split render modules"
-)]
-
-use super::render::{
-    legend::LegendLayout,
-    plot_text::{render_axis, render_glyph_text},
-};
-use super::types::{Colormap, DirectivityPlane, LinePoint, LoadState, PlotSection};
-use super::utils::{CEA2034_CURVES, ChartTheme, cea2034_colors, format_frequency, get_angle_range};
-use crate::api::Runtime;
-use crate::api::{
-    ContourPlotData, extract_cea2034_curves_original, fetch_available_speakers, fetch_contour_data,
-    fetch_directivity_data, fetch_measurement_plot_data,
-};
-use crate::api::{Curve, DirectivityData};
-use d3rs::axis::AxisConfig;
-use d3rs::brush::{BrushSelection, BrushState};
+use super::types::Colormap;
 use d3rs::color::D3Color;
-use d3rs::gpu3d::{
-    Surface3DConfig, Surface3DElement, Surface3DState, SurfaceData as Surface3DData,
-    SurfacePlotType,
-};
-use d3rs::grid::{GridConfig, render_grid};
-use d3rs::scale::{LinearScale, LogScale};
-use d3rs::shape::StrokeDashArray;
-use d3rs::shape::{ContourConfig, HeatmapData, render_heatmap_selected as render_heatmap};
-use d3rs::text::GlyphTextConfig;
-use d3rs::zoom::ZoomState;
-use gpui::prelude::*;
-use gpui::{deferred, *};
-use gpui_builder::{
-    Axis, ContainerNode, LayoutNode, Sizing, SlotNode, SolvedNode, solve, types::LayoutPreferences,
-};
-use gpui_design::{DesignExt, DesignSystem};
-use gpui_ui_kit::theme::{Theme, ThemeExt};
-use gpui_ui_kit::{SelectOption, Spinner, SpinnerSize};
-use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
-use std::rc::Rc;
+use d3rs::gpu3d::{Surface3DConfig, SurfacePlotType};
+use gpui::{Div, Rgba};
+use gpui_ui_kit::theme::Theme;
+use std::collections::HashSet;
 use std::sync::Arc;
 
 // Shared SPL color domain for contours, surfaces, and spheres.
@@ -247,15 +212,30 @@ pub(super) struct PolarContourCache {
     pub(super) bins: Arc<[PolarQuadBatch]>,
 }
 
-include!("render_cea2034.rs");
-include!("render_directivity.rs");
-include!("render_contour.rs");
-include!("render_contour_2d.rs");
-include!("render_contour_3d.rs");
-include!("render_contour_polar.rs");
-include!("render_legend.rs");
-include!("render_options_bar.rs");
+mod render_cea2034;
+mod render_contour;
+mod render_contour_2d;
+mod render_contour_3d;
+mod render_contour_polar;
+mod render_directivity;
+mod render_legend;
+mod render_options_bar;
 mod render_sphere;
+
+#[cfg(test)]
+use render_cea2034::{
+    cea_derived_annotations, cea_derived_trends, cea_derived_zones, cea_overlay_traces,
+};
+use render_contour_2d::{
+    ColorbarColors, ColorbarLayout, axis_bracket, contour_angle_axis_config, interpolate_spl,
+    render_contour_2d_preview, render_contour_colorbar, sample_contour_cell,
+    sample_contour_triangle, sample_spl_field,
+};
+#[cfg(test)]
+use render_contour_3d::surface_frame_points;
+use render_contour_3d::{contour_surface_data, watch_surface};
+use render_directivity::directivity_line_style;
+use render_options_bar::{COLORMAPS, use_compact_phone_display, use_phone_display};
 #[cfg(all(target_os = "macos", feature = "capture-bench"))]
 pub(crate) mod replay;
 

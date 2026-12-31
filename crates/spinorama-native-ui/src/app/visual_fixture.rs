@@ -5,7 +5,7 @@ use crate::app::frequency_interaction::FrequencyField;
 use crate::catalog::Catalog;
 use crate::comparison::{Comparison, Presentation, Request};
 use crate::headphones::{GraphView, HeadphoneCatalog, HeadphoneGraph, HeadphoneGraphKind};
-use crate::preferences::{Appearance, LocalState};
+use crate::preferences::LocalState;
 use crate::types::{GRAPH_CATALOG, PlotData};
 use crate::ui_bench::{Evidence, Workload};
 use crate::visual_matrix::{NativeCapture, Screen};

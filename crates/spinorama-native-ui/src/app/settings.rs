@@ -1,5 +1,5 @@
 use super::SpinoramaApp;
-use super::text_input::{with_software_keyboard, with_software_keyboard_search};
+use super::text_input::with_software_keyboard;
 use crate::preferences::{Appearance, GalleryColumns, PlotFamily, PlotPreset, Preferences, Units};
 use crate::types::{
     ContourScaleLength, ContourScaleThickness, GRAPH_CATALOG, GraphDisplayOptions, GraphPalette,
@@ -11,7 +11,7 @@ use gpui::{Context, Div, FontWeight, Role, Subscription, Window, WindowAppearanc
 use gpui_design::DesignExt;
 use gpui_ui_kit::theme::{Theme, ThemeExt, ThemeState, ThemeVariant};
 use gpui_ui_kit::{
-    Button, ButtonSet, ButtonSetOption, ButtonSetSize, ButtonVariant, Input, SearchBar,
+    Button, ButtonSet, ButtonSetOption, ButtonSetSize, ButtonVariant, Input,
 };
 
 pub(super) const SETTINGS_INDEX_WIDTH: f32 = 184.0;

@@ -13,7 +13,7 @@ use gpui::{
     PointerEvent, Rgba, Role, ScrollDelta, ScrollWheelEvent, TouchPhase, Window, canvas, div, fill,
     point, px, rgb, size,
 };
-use gpui_ui_kit::theme::{Theme, ThemeExt};
+use gpui_ui_kit::theme::Theme;
 use std::{cell::Cell, collections::HashSet, rc::Rc};
 
 // Category colors follow the website statistics charts.

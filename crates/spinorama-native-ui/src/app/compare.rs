@@ -16,23 +16,19 @@ use crate::links::{self, LinkAction};
 use crate::preferences::{ComparisonView, PlotOverrides, SavedComparison};
 use crate::render::{
     FrequencyCursor, frequency_domains, interactive_frequency_axis_height, legend::LegendLayout,
-    plot_text::render_axis, primary_frequency_title, render_frequency_chart,
-    render_generic_freq_chart, render_generic_polar, secondary_frequency_title,
+    primary_frequency_title, render_frequency_chart, render_generic_freq_chart,
+    render_generic_polar, secondary_frequency_title,
 };
 use crate::types::{
     GraphDisplayOptions, GraphRenderer, LegendPosition, LoadState, PairedArrangement, PlotData,
     SplRangeOption, apply_display_options, graph_for_measurement, graph_for_name,
 };
-use crate::utils::ChartTheme;
-use d3rs::axis::AxisConfig;
-use d3rs::gpu3d::{Surface3DConfig, Surface3DElement, Surface3DState, SurfacePlotType};
-use d3rs::scale::LinearScale;
+use d3rs::gpu3d::{Surface3DElement, Surface3DState};
 use gpui::prelude::*;
 use gpui::{
-    AccessibleAction, AnyElement, App, Context, Div, ElementId, FontWeight, Hsla, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, PathBuilder, PinchEvent, RenderImage,
-    Rgba, Role, ScrollDelta, ScrollHandle, ScrollWheelEvent, Stateful, Task, TouchPhase,
-    WeakEntity, canvas, div, img, point, px, uniform_list,
+    AccessibleAction, AnyElement, App, Context, Div, ElementId, FontWeight, RenderImage, Rgba,
+    Role, ScrollDelta, ScrollHandle, ScrollWheelEvent, Stateful, Task, WeakEntity, div, point, px,
+    uniform_list,
 };
 use gpui_design::DesignExt;
 use gpui_ui_kit::Select;
@@ -3144,8 +3140,8 @@ fn render_paired_globe(
 #[cfg(test)]
 mod tests {
     use super::{FrequencyField, Page, SpinoramaApp};
-    use crate::preferences::{LocalState, PlotFamily, PlotOverrides};
-    use crate::types::{GraphDisplayOptions, LoadState, PlotLineWidth, PlotTextSize};
+    use crate::preferences::PlotFamily;
+    use crate::types::{LoadState, PlotLineWidth, PlotTextSize};
     use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext, px, size};
 
     fn click(cx: &mut VisualTestContext, selector: &'static str) {

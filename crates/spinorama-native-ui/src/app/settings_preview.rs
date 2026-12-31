@@ -7,7 +7,7 @@ use crate::analytics::{Axis, Bin, Chart, Marks, Member, Scale, Series};
 use crate::catalog::Metric;
 use crate::preferences::PlotFamily;
 use crate::render::plot_text::render_axis;
-use crate::render::{legend::LegendLayout, render_generic_freq_chart, render_generic_polar};
+use crate::render::{legend::LegendLayout, render_generic_polar};
 use crate::types::trace::PhaseSamples;
 use crate::types::{
     Annotation, AxisLayout, GenericTrace, GraphDisplayOptions, PlotData, PlotLayout, TraceFill,

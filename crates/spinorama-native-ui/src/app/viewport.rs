@@ -1,7 +1,7 @@
 //! Single-pass responsive layout geometry computed once per frame from window metrics.
 
 use crate::render::generic::{
-    SMALL_GRAPH_SIDE_MARGIN, SMALL_GRAPH_WIDTH, VERY_SMALL_GRAPH_WIDTH, small_graph_side_margin,
+    SMALL_GRAPH_WIDTH, VERY_SMALL_GRAPH_WIDTH, small_graph_side_margin,
 };
 
 /// Canonical viewport width classes replacing scattered ad-hoc breakpoints.
@@ -91,7 +91,7 @@ impl ViewportLayout {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::render::generic::VERY_SMALL_GRAPH_SIDE_MARGIN;
+    use crate::render::generic::{SMALL_GRAPH_SIDE_MARGIN, VERY_SMALL_GRAPH_SIDE_MARGIN};
 
     #[test]
     fn width_classes_partition_all_viewports() {

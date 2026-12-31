@@ -9,7 +9,7 @@ use gpui::prelude::*;
 use gpui::{Context, Div, FontWeight, Role, Stateful, div, px};
 use gpui_design::DesignExt;
 use gpui_ui_kit::theme::ThemeExt;
-use gpui_ui_kit::{Button, ButtonVariant, Input};
+use gpui_ui_kit::{Button, Input};
 use std::collections::BTreeSet;
 
 impl SpinoramaApp {

@@ -1,13 +1,11 @@
 use super::SpinoramaApp;
-use super::navigation::{
-    Page, SpeakerList, SpeakerListState, dismiss_text_input, product_result_row,
-};
+use super::navigation::{Page, SpeakerListState, dismiss_text_input, product_result_row};
 use super::stat_chart::{ChartDisplay, Navigation, Viewport, render_chart};
 use super::text_input::{with_software_keyboard, with_software_keyboard_search};
 use crate::analytics::{
     Aggregate, Chart, Filter, Group, Kind, Marks, Query, Rank, Sample, Scale, View,
 };
-use crate::catalog::{Metric, Number, Summary};
+use crate::catalog::{Metric, Summary};
 use crate::links;
 use crate::preferences::{PlotFamily, PlotOverrides, SavedStatistics};
 use crate::speaker_search::{QUALITIES, SpeakerSearch};
@@ -2838,9 +2836,7 @@ fn ranking_column_sort(column_id: &str) -> Option<Rank> {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        Field, Filter, Group, Kind, Metric, Page, Scale, SpinoramaApp, StatisticsSession, View,
-    };
+    use super::{Group, Kind, Metric, Page, SpinoramaApp, StatisticsSession, View};
     use crate::preferences::{LocalState, PlotFamily, PlotOverrides};
     use crate::types::LoadState;
     use gpui::{

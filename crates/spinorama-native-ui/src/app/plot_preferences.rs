@@ -4,7 +4,7 @@ use crate::preferences::{GraphPin, PlotFamily, PlotOverrides, Preferences};
 use crate::types::{
     Colormap, ContourScaleLength, ContourScaleThickness, GRAPH_CATALOG, GraphDisplayOptions,
     GraphPalette, GraphRenderer, LegendLabels, LegendPosition, PairedArrangement, PlotLineWidth,
-    PlotSection, PlotTextSize, SmoothOption, SplRangeOption, graph_for_measurement,
+    PlotSection, PlotTextSize, SmoothOption, SplRangeOption,
 };
 
 fn alternate_graph_options(base: GraphDisplayOptions) -> GraphDisplayOptions {
@@ -649,7 +649,7 @@ mod tests {
     use super::*;
     use crate::preferences::LocalState;
     use crate::types::{LegendPosition, LoadState, PlotLineWidth, SmoothOption};
-    use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px, size};
+    use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext, px, size};
     use gpui_ui_kit::theme::ThemeState;
 
     fn click(cx: &mut VisualTestContext, selector: &'static str) {

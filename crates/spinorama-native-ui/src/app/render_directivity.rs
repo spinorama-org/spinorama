@@ -1,3 +1,10 @@
+use super::{SpinoramaApp, frequency_panel, render_speaker_freq_plot};
+use d3rs::color::D3Color;
+use gpui::prelude::*;
+use gpui::*;
+use gpui_design::{DesignExt, DesignSystem};
+use gpui_ui_kit::theme::{Theme, ThemeExt};
+
 #[derive(Clone)]
 struct DirectivityLegendItem {
     angle: f64,
@@ -7,10 +14,10 @@ struct DirectivityLegendItem {
 }
 
 #[derive(Clone, Copy)]
-struct DirectivityLineStyle {
-    color: D3Color,
-    dashed: bool,
-    stroke_width: f32,
+pub(super) struct DirectivityLineStyle {
+    pub(super) color: D3Color,
+    pub(super) dashed: bool,
+    pub(super) stroke_width: f32,
 }
 
 type DirectivitySamples<'a> = (f64, &'a ndarray::Array1<f64>, &'a ndarray::Array1<f64>);
@@ -18,7 +25,7 @@ type DirectivitySamples<'a> = (f64, &'a ndarray::Array1<f64>, &'a ndarray::Array
 // Match the displayed frequency domain when choosing rows for the Curves list.
 const DIRECTIVITY_SPL_FREQUENCIES: std::ops::RangeInclusive<f64> = 20.0..=20_000.0;
 
-fn directivity_line_style(angle: f64, max_abs_angle: f64) -> DirectivityLineStyle {
+pub(super) fn directivity_line_style(angle: f64, max_abs_angle: f64) -> DirectivityLineStyle {
     let palette = [
         D3Color::from_hex(0x4cc9f0), // cyan
         D3Color::from_hex(0x7bd88f), // green
@@ -59,7 +66,7 @@ impl SpinoramaApp {
         Some(curves)
     }
 
-    fn directivity_curve_list(&self, plane: &str, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+    pub(super) fn directivity_curve_list(&self, plane: &str, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let mut curves = self.directivity_spl_curves(plane)?;
         curves.sort_by(|(a, _, _), (b, _, _)| {
             a.abs().total_cmp(&b.abs()).then_with(|| b.total_cmp(a))
@@ -91,7 +98,7 @@ impl SpinoramaApp {
         ))
     }
 
-    fn render_directivity_plot(&mut self, plane: &str, cx: &mut Context<Self>) -> Div {
+    pub(super) fn render_directivity_plot(&mut self, plane: &str, cx: &mut Context<Self>) -> Div {
         let theme = cx.theme();
         let ds = cx.design();
         let s = self.font_scale();

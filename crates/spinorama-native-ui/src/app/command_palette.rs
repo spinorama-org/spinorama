@@ -3,7 +3,7 @@
 //! global search but for the whole app.
 
 use gpui::prelude::*;
-use gpui::{Context, Div, FontWeight, Role, SharedString, Window, div, px};
+use gpui::{Context, Div, FontWeight, Role, SharedString, Window, div};
 use gpui_ui_kit::{Button, CommandItem, CommandPalette, SearchBar, theme::ThemeExt};
 
 use super::navigation::{Page, dismiss_text_input};

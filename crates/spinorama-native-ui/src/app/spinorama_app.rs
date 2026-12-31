@@ -29,13 +29,11 @@ use crate::render::{
     render_generic_bars, render_generic_freq_chart, render_generic_polar, render_generic_subplots,
 };
 use crate::types::{GRAPH_CATALOG, GraphDef, GraphRenderer, PlotData};
-use d3rs::brush::{BrushSelection, BrushState};
 use d3rs::color::D3Color;
-use d3rs::gpu3d::{Surface3DState, SurfacePlotType};
-use d3rs::scale::{LinearScale, LogScale};
+use d3rs::gpu3d::Surface3DState;
 use d3rs::zoom::ZoomState;
 use gpui::prelude::*;
-use gpui::{deferred, *};
+use gpui::*;
 use gpui_builder::{
     Axis, ContainerNode, LayoutNode, Sizing, SlotNode, solve, types::LayoutPreferences,
 };

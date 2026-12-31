@@ -1,3 +1,15 @@
+use super::{SpinoramaApp, frequency_interaction, frequency_panel, navigation, text_input};
+use crate::types::{LegendLabels, LoadState, PlotSection};
+use crate::utils::{CEA2034_CURVES, cea2034_colors};
+use d3rs::color::D3Color;
+use gpui::prelude::*;
+use gpui::*;
+use gpui_design::DesignExt;
+use gpui_ui_kit::Button;
+use gpui_ui_kit::theme::ThemeExt;
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+
 impl SpinoramaApp {
     pub(super) fn render_plot_curve_list(
         &self,
@@ -21,7 +33,7 @@ impl SpinoramaApp {
         self.render_curve_list(curves, hidden, edit_hidden, cx)
     }
 
-    fn render_curve_list(
+    pub(super) fn render_curve_list(
         &self,
         curves: impl Iterator<Item = (String, String, D3Color)>,
         hidden: &HashSet<String>,
@@ -174,7 +186,7 @@ impl SpinoramaApp {
             .child(list)
     }
 
-    fn speaker_has_curves(&self) -> bool {
+    pub(super) fn speaker_has_curves(&self) -> bool {
         self.supports_frequency_inspection()
             && match self.current_section {
                 PlotSection::CEA2034 => {
@@ -188,7 +200,7 @@ impl SpinoramaApp {
             }
     }
 
-    fn speaker_curve_list(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+    pub(super) fn speaker_curve_list(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         match self.current_section {
             PlotSection::CEA2034 => {
                 let colors = cea2034_colors();
@@ -262,7 +274,7 @@ impl SpinoramaApp {
             })
     }
 
-    fn render_legend(
+    pub(super) fn render_legend(
         &self,
         colors: &HashMap<&'static str, D3Color>,
         layout: &crate::render::legend::LegendLayout,
