@@ -1123,7 +1123,7 @@ impl SpinoramaApp {
                 scale_width * 0.65
             },
             scale_font,
-            11.0,
+            9.0,
             (!surface_sidebar && !relative).then_some(ds.spacing.control_gap),
         );
         let header = if self.has_full_plot_picker() {

@@ -206,14 +206,18 @@ impl RenderOnce for SpeakerFigure {
                 ))
             }
             Figure::Surface(data) => {
-                let bg = cx.theme().surface;
+                let theme = cx.theme();
+                let bg = theme.surface;
                 let config = super::Surface3DConfigKey::preview(options, bg).build_config();
-                body.child(
-                    div()
-                        .w(px(width))
-                        .h(px(height))
-                        .child(Surface3DElement::new((**data).clone(), config)),
-                )
+                let viewport = window.viewport_size();
+                let portrait = f32::from(viewport.height) > f32::from(viewport.width);
+                body.child(super::render_surface_3d_with_colorbar(
+                    Surface3DElement::new((**data).clone(), config),
+                    (width, height),
+                    portrait,
+                    options,
+                    &theme,
+                ))
             }
             Figure::Plot(def, data) => {
                 body.child(plot_preview(data, def, options, width, height, cx))

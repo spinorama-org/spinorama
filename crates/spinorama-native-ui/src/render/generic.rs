@@ -223,9 +223,15 @@ fn grid_config(plot: &PlotView<'_>, log_x: bool, x_domain: (f64, f64)) -> GridCo
 }
 
 /// Minimum rendered chart width before switching to the compact layout
-/// (keeps vertical axis numbers, removes vertical axis titles; mirrors
-/// `graphSmall = 550` from archived `plot.js` and `LegendLayout`).
+/// (portrait aspect ratio, borderless gallery cards, no annotation callouts;
+/// mirrors `graphSmall = 550` from archived `plot.js` and `LegendLayout`).
 pub(crate) const SMALL_GRAPH_WIDTH: f32 = 550.0;
+/// Minimum rendered chart width required to keep rotated vertical axis titles
+/// (`SPL (dB)`, `DI (dB)`, `Phase (deg)`). Below this width (e.g. 390 px
+/// portrait phones), vertical tick numbers stay visible while titles drop so
+/// curves keep horizontal space; desktop 2-per-row gallery cards (~460-600 px)
+/// stay above this threshold and retain full vertical axis titles.
+pub(crate) const COMPACT_AXIS_TITLE_WIDTH: f32 = 450.0;
 /// Minimum rendered chart width before also hiding vertical axis numbers
 /// and minimizing side margins on very small screens.
 pub(crate) const VERY_SMALL_GRAPH_WIDTH: f32 = 360.0;
@@ -238,6 +244,10 @@ pub(crate) const VERY_SMALL_GRAPH_SIDE_MARGIN: f32 = 2.0;
 
 pub(crate) fn is_small_graph(chart_width: f32) -> bool {
     chart_width < SMALL_GRAPH_WIDTH
+}
+
+pub(crate) fn hide_vertical_axis_titles(chart_width: f32) -> bool {
+    chart_width < COMPACT_AXIS_TITLE_WIDTH
 }
 
 pub(crate) fn is_very_small_graph(chart_width: f32) -> bool {
@@ -617,9 +627,10 @@ fn frequency_chart_impl(
             .with_title_padding(super::AXIS_TITLE_PADDING)
     };
     let compact_small = is_small_graph(chart_width);
+    let omit_vertical_titles = hide_vertical_axis_titles(chart_width);
     let hide_vertical_numbers = is_very_small_graph(chart_width);
     let left_axis = vertical_axis(AxisConfig::left(), y_domain, y_step)
-        .with_title(if compact_small { "" } else { y_title });
+        .with_title(if omit_vertical_titles { "" } else { y_title });
     let mut right_axis_top_tick: Option<f64> = None;
     let right_axis = has_secondary.then(|| {
         let title = match secondary_title {
@@ -633,7 +644,7 @@ fn frequency_chart_impl(
             _ => nice_step(y2_domain.1 - y2_domain.0),
         };
         let mut axis = vertical_axis(AxisConfig::right(), y2_domain, step)
-            .with_title(if compact_small { "" } else { title });
+            .with_title(if omit_vertical_titles { "" } else { title });
         if let Some(explicit_ticks) = plot
             .y_axis2
             .map(|a| &a.tick_values)
@@ -1846,8 +1857,9 @@ fn render_generic_bars_view(
         .with_title(y_title)
         .with_label_font_size(label_size)
         .with_title_font_size(title_size)
+        .with_title_padding(super::AXIS_TITLE_PADDING)
         .with_tick_size(tick_size);
-    let axis_w = y_axis_config.total_size();
+    let axis_w = compact_axis_width(&y_axis_config);
     let chart_width = (chart_width - axis_w).max(1.0);
     let BarLayout {
         categories,
@@ -1949,7 +1961,13 @@ fn render_generic_bars_view(
             div()
                 .flex()
                 .items_start()
-                .child(render_axis(&ys, &y_axis_config, chart_height, &theme))
+                .child(render_compact_axis(
+                    &ys,
+                    &y_axis_config,
+                    chart_height,
+                    axis_w,
+                    &theme,
+                ))
                 .child(area),
         )
         // Category labels sit in slots of the same width as the bar
@@ -2214,6 +2232,10 @@ mod tests {
         assert!(is_small_graph(305.0));
         assert!(is_small_graph(549.0));
         assert!(!is_small_graph(550.0));
+        assert!(hide_vertical_axis_titles(390.0));
+        assert!(hide_vertical_axis_titles(449.0));
+        assert!(!hide_vertical_axis_titles(450.0));
+        assert!(!hide_vertical_axis_titles(520.0));
         assert!(is_very_small_graph(305.0));
         assert!(is_very_small_graph(359.0));
         assert!(!is_very_small_graph(360.0));

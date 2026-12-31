@@ -209,9 +209,20 @@ impl SpinoramaApp {
             && self.content_height >= 428.0
     }
 
-    fn comparison_plot_width(&self) -> f32 {
+    fn compare_mobile_side_margin(&self, design: &gpui_design::DesignSystem) -> Option<f32> {
+        let phone = super::use_phone_display(self.content_width);
+        (self.page == Page::Compare && phone).then(|| {
+            let win_w = self.content_width + design.spacing.card_padding * 2.0;
+            crate::render::generic::small_graph_side_margin(win_w)
+        })
+    }
+
+    fn comparison_plot_width(&self, design: &gpui_design::DesignSystem) -> f32 {
         if self.compare_controls_beside_plot() {
             self.content_width - COMPARE_CONTROLS_WIDTH - COMPARE_PANE_GAP
+        } else if let Some(side_margin) = self.compare_mobile_side_margin(design) {
+            let win_w = self.content_width + design.spacing.card_padding * 2.0;
+            (win_w - side_margin * 2.0).max(200.0)
         } else {
             self.content_width
         }
@@ -562,7 +573,7 @@ impl SpinoramaApp {
         let generation = self.compare.generation;
         let assets = self.public_assets();
         let mut options = self.comparison_options().without_paired_arrangement();
-        let plot_width = self.comparison_plot_width();
+        let plot_width = self.comparison_plot_width(&cx.design());
         options.legend_position =
             LegendLayout::position_at_width(options.legend_position, plot_width);
         let pictures = PictureOptions {
@@ -759,7 +770,12 @@ impl SpinoramaApp {
                 self.page == Page::Compare && !compare_beside && !compare_expanded,
                 |el| el.track_scroll(&self.compare.scroll),
             )
-            .p(px(design.spacing.card_padding));
+            .when_some(self.compare_mobile_side_margin(&design), |el, margin| {
+                el.py(px(design.spacing.control_gap)).px(px(margin))
+            })
+            .when(self.compare_mobile_side_margin(&design).is_none(), |el| {
+                el.p(px(design.spacing.card_padding))
+            });
         let scroll = match &self.catalog_load {
             LoadState::Loaded if self.page == Page::Similar => self.render_similar(scroll, cx),
             LoadState::Loaded => scroll.child(match self.page {
@@ -1200,6 +1216,137 @@ impl SpinoramaApp {
             })
     }
 
+    /// Single-row mobile Compare bar packing all graphs into one dropdown
+    /// and all mode/zoom/action/display options into one `Options` dropdown.
+    fn render_mobile_compare_bar(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        div()
+            .id("compare-mobile-bar")
+            .debug_selector(|| "compare-mobile-bar".into())
+            .w_full()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(self.graph_select(cx).size(gpui_ui_kit::SelectSize::Sm)),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .child(self.compare_edit_button(self.compare.controls_open, cx)),
+            )
+    }
+
+    /// Mobile Compare options dropdown contents: view mode, inspection, full screen,
+    /// zoom, normalization, swap/link actions, and chart display toggles.
+    fn render_mobile_compare_options_panel(
+        &self,
+        paste: Stateful<Div>,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let theme = cx.theme();
+        let current = self.compare.graph;
+        let normalized = comparison::is_normalized(current);
+        let can_normalize = comparison::graph_entry(current)
+            .and_then(|entry| entry.normalized)
+            .is_some();
+        let complete = self.compare.request().is_some();
+        let has_curves = matches!(self.compare.result, Some(Ok(Comparison::Curves(_))));
+        let has_difference = match &self.compare.result {
+            Some(Ok(Comparison::Curves(plots))) => {
+                graph_for_measurement(current).is_some_and(|def| {
+                    self.prepared_comparison(plots, def, self.comparison_options())
+                        .difference()
+                        .is_some()
+                })
+            }
+            _ => false,
+        };
+        let has_zoom = match &self.compare.result {
+            Some(Ok(Comparison::Curves(plots))) => {
+                graph_for_measurement(current).is_some_and(|def| {
+                    let options = self.comparison_options();
+                    let chart = self.prepared_comparison(plots, def, options);
+                    let domains = frequency_domains(&chart.overlay, def, &options);
+                    self.compare
+                        .inspection
+                        .generic_frequency_range(domains)
+                        .is_some()
+                })
+            }
+            _ => false,
+        };
+        let values_open = self.frequency_values_open();
+        let swap = Self::plot_control_action(
+            "compare-swap",
+            Button::new("compare-swap-button", "⇄ Swap")
+                .variant(ButtonVariant::Outline)
+                .size(ButtonSize::Sm)
+                .disabled(!complete),
+            "Swap measurements A and B",
+            cx,
+            |app, _, cx| app.swap_comparison(cx),
+        );
+        div()
+            .id("compare-mobile-options-dropdown")
+            .debug_selector(|| "compare-mobile-options-dropdown".into())
+            .flex()
+            .flex_col()
+            .gap_2()
+            .rounded(px(8.))
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.surface)
+            .p_2()
+            .when(
+                complete && (has_curves || comparison::supports_overlay(current)),
+                |el| {
+                    el.child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_1()
+                            .children(self.comparison_layout_buttons(cx))
+                            .when(has_difference, |row| row.child(self.difference_button(cx)))
+                            .when(has_curves, |row| {
+                                row.children(self.frequency_inspect_actions(cx))
+                                    .child(Self::expand_comparison_button(cx))
+                            }),
+                    )
+                },
+            )
+            .when(has_zoom, |el| {
+                el.child(self.comparison_zoom_controls(values_open, cx))
+            })
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .when(can_normalize, |row| {
+                        row.child(Self::plot_toggle(
+                            "compare-normalized",
+                            "Normalized",
+                            normalized,
+                            cx,
+                            |app, checked, cx| {
+                                let target =
+                                    comparison::with_normalized(app.compare.graph, checked);
+                                app.set_comparison_graph(target, cx);
+                            },
+                        ))
+                    })
+                    .child(swap)
+                    .child(self.compare_link_button(true, cx))
+                    .child(paste),
+            )
+            .child(self.render_comparison_options_panel(cx))
+    }
+
     fn render_compare(&mut self, cx: &mut Context<Self>) -> Div {
         let theme = cx.theme();
         if self.compare.load_task.is_none()
@@ -1290,27 +1437,32 @@ impl SpinoramaApp {
                         .child(self.comparison_panes(sidebar, chart, cx)),
                 );
         }
-        // Narrow / mobile / incomplete: keep A/B bar, visible graph pills, and live chart together.
-        // Toggling "Options" expands options inline WITHOUT hiding the comparison chart.
+        // Narrow / mobile / incomplete: keep A/B bar and live chart together.
+        // On mobile, pack all graphs into one dropdown and all options into a second dropdown
+        // on a single compact row above the full-width chart.
         let phone = super::use_phone_display(self.content_width);
         div()
             .flex()
             .flex_col()
             .gap_2()
             .child(measurements_bar)
-            .child(self.render_comparison_graph_pills(cx))
+            .when(phone, |el| el.child(self.render_mobile_compare_bar(cx)))
+            .when(!phone, |el| {
+                el.child(self.render_comparison_graph_pills(cx))
+            })
             .when(self.compare.controls_open || !complete, |el| {
-                el.child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_2()
-                        .when(phone, |col| {
-                            col.child(div().max_w(px(320.0)).child(self.graph_select(cx)))
-                        })
-                        .child(self.render_comparison_options_panel(cx))
-                        .child(div().flex().flex_wrap().gap_2().child(paste)),
-                )
+                if phone {
+                    el.child(self.render_mobile_compare_options_panel(paste, cx))
+                } else {
+                    el.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .child(self.render_comparison_options_panel(cx))
+                            .child(div().flex().flex_wrap().gap_2().child(paste)),
+                    )
+                }
             })
             .when_some(self.compare.link_error.clone(), |el, error| {
                 el.child(
@@ -1391,7 +1543,7 @@ impl SpinoramaApp {
             "compare-edit",
             Button::new("compare-edit", label)
                 .size(ButtonSize::Sm)
-                .variant(ButtonVariant::Secondary)
+                .variant(ButtonVariant::Outline)
                 .selected(editing),
             label,
             cx,
@@ -1404,6 +1556,7 @@ impl SpinoramaApp {
                 app.compare.inspection.clear_plot_fields();
             },
         )
+        .aria_expanded(editing)
     }
 
     fn compare_legend_select(&self, options: GraphDisplayOptions, cx: &Context<Self>) -> Div {
@@ -2044,9 +2197,11 @@ impl SpinoramaApp {
         };
         let design = cx.design();
         let expanded = self.compare.expanded;
-        let width = self.comparison_plot_width();
+        let width = self.comparison_plot_width(&design);
         let gap = design.spacing.control_gap;
-        let picture_layout = comparison::supports_overlay(request.graph)
+        let mobile_packed = super::use_phone_display(self.content_width) && !expanded;
+        let picture_layout = !mobile_packed
+            && comparison::supports_overlay(request.graph)
             && !matches!(self.compare.result, Some(Ok(Comparison::Curves(_))));
         let panel = div()
             .flex()
@@ -2290,7 +2445,7 @@ impl SpinoramaApp {
             560.0
         };
         let stacked = self.content_width < stack_at;
-        let width = self.comparison_plot_width();
+        let width = self.comparison_plot_width(&cx.design());
         let width = (if stacked { width } else { (width - gap) / 2.0 }) - 26.0;
         let font = 13.0 * self.comparison_options().text_size.scale();
         let line_height = (font * 1.25).ceil().max(COMPARE_LABEL_ROW);
@@ -2392,24 +2547,29 @@ impl SpinoramaApp {
         let design = cx.design();
         let gap = design.spacing.control_gap;
         let paired = self.compare.uses_paired_charts();
-        let plot_width = self.comparison_plot_width();
+        let plot_width = self.comparison_plot_width(&design);
+        let mobile_packed = super::use_phone_display(self.content_width) && !full;
         let (wide_pair, pair_width) =
             comparison_columns(plot_width, full, options.paired_arrangement);
         let shared_toolbar = full && plot_width >= 560.0;
         let separate_layout = full && !showing_notes && !shared_toolbar && difference.is_some();
         let show_zoom = !showing_notes && range.is_some();
-        let toolbar_rows = if separate_layout || (!shared_toolbar && show_zoom) {
+        let values_open = self.frequency_values_open();
+        let toolbar_rows = if mobile_packed {
+            if values_open { 1.0 } else { 0.0 }
+        } else if separate_layout || (!shared_toolbar && show_zoom) {
             2.0
         } else {
             1.0
         };
-        let values_open = self.frequency_values_open();
         let full_values = full && values_open && !showing_notes;
         let has_labels = !paired || values_open;
         let workspace_overhead = if full {
             0.0
         } else if self.compare_controls_beside_plot() {
             64.0
+        } else if mobile_packed {
+            116.0
         } else {
             168.0
         };
@@ -2417,7 +2577,7 @@ impl SpinoramaApp {
             - design.spacing.card_padding * 2.0
             - workspace_overhead
             - toolbar_rows * (COMPARE_CONTROL_ROW + gap);
-        if has_labels {
+        if full && has_labels {
             available -= self.comparison_labels_height(request, gap, cx) + gap;
         }
         if paired && !wide_pair && !values_open && !showing_notes {
@@ -2448,15 +2608,41 @@ impl SpinoramaApp {
                     cx,
                 );
                 let legend_height = if position.is_some() && !layout.is_side() {
-                    COMPARE_CONTROL_ROW + gap
+                    if full {
+                        COMPARE_CONTROL_ROW + gap
+                    } else {
+                        COMPARE_CONTROL_ROW * 2.0 + gap
+                    }
                 } else {
                     0.
                 };
                 let label_height = if paired { COMPARE_LABEL_ROW + 4. } else { 0. };
-                let (width, figure_height) = super::gallery::figure_size(
-                    layout.plot_width,
-                    available - label_height - legend_height,
-                );
+                let (width, figure_height) = if full {
+                    super::gallery::figure_size(
+                        layout.plot_width,
+                        available - label_height - legend_height,
+                    )
+                } else {
+                    // Fill the full available width on inline/mobile Compare instead of
+                    // shrinking horizontally when vertical height is tight.
+                    let full_w = layout.plot_width.max(1.0);
+                    let target_aspect = if paired {
+                        if wide_pair {
+                            super::gallery::FIGURE_ASPECT_RATIO
+                        } else {
+                            1.45
+                        }
+                    } else {
+                        super::frequency_panel::plot_aspect_for_viewport(
+                            full_w,
+                            self.content_height,
+                            false,
+                        )
+                    };
+                    let max_h = (available - label_height - legend_height).max(200.0);
+                    let h = (full_w / target_aspect).min(max_h).max(200.0);
+                    (full_w, h)
+                };
                 layout.plot_width = width;
                 let axis = if range.is_some() {
                     interactive_frequency_axis_height(width, options.text_size.scale())
@@ -2490,7 +2676,7 @@ impl SpinoramaApp {
                         cursor,
                     ));
                 let chart = self.bind_frequency_chart(chart, field, cx);
-                div().flex().justify_center().child(layout.arrange(
+                div().w_full().flex().justify_center().child(layout.arrange(
                     div().flex().flex_col().gap(px(gap)).max_w_full(),
                     chart,
                     legend,
@@ -2586,39 +2772,58 @@ impl SpinoramaApp {
                     cx,
                 ))
             })
-            .child(
-                div()
-                    .id("compare-plot-controls")
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .when(full, |el| {
-                        el.h(px(COMPARE_CONTROL_ROW))
-                            .flex_shrink_0()
-                            .overflow_x_scroll()
-                            .whitespace_nowrap()
-                    })
-                    .when(!full, |el| el.flex_wrap())
-                    .when(full && plot_width >= 520.0, |el| {
-                        el.child(div().w(px(164.0)).flex_none().child(self.graph_select(cx)))
-                    })
-                    .child(self.comparison_mode_control(plot_width, difference.is_some(), cx))
-                    .when(has_notes, |el| {
-                        el.child(Self::chart_notes_button(
-                            "compare-notes-toggle",
-                            showing_notes,
-                            cx,
-                        ))
-                    })
-                    .when(!separate_layout && !showing_notes, |el| {
-                        el.children(self.frequency_inspect_actions(cx))
-                    })
-                    .when(!full, |el| el.child(Self::expand_comparison_button(cx)))
-                    .when(shared_toolbar && show_zoom, |el| {
-                        el.child(self.comparison_zoom_controls(values_open, cx))
-                    }),
+            .when(!mobile_packed, |el| {
+                el.child(
+                    div()
+                        .id("compare-plot-controls")
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .when(full, |el| {
+                            el.h(px(COMPARE_CONTROL_ROW))
+                                .flex_shrink_0()
+                                .overflow_x_scroll()
+                                .whitespace_nowrap()
+                        })
+                        .when(!full, |el| el.flex_wrap())
+                        .when(full && plot_width >= 520.0, |el| {
+                            el.child(div().w(px(164.0)).flex_none().child(self.graph_select(cx)))
+                        })
+                        .child(self.comparison_mode_control(plot_width, difference.is_some(), cx))
+                        .when(has_notes, |el| {
+                            el.child(Self::chart_notes_button(
+                                "compare-notes-toggle",
+                                showing_notes,
+                                cx,
+                            ))
+                        })
+                        .when(!separate_layout && !showing_notes, |el| {
+                            el.children(self.frequency_inspect_actions(cx))
+                        })
+                        .when(!full, |el| el.child(Self::expand_comparison_button(cx)))
+                        .when(shared_toolbar && show_zoom, |el| {
+                            el.child(self.comparison_zoom_controls(values_open, cx))
+                        }),
+                )
+            })
+            .when(
+                mobile_packed && values_open && !self.compare.controls_open,
+                |el| {
+                    el.child(
+                        div()
+                            .id("compare-mobile-values-bar")
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_1()
+                            .children(self.frequency_inspect_actions(cx))
+                            .when(show_zoom, |row| {
+                                row.child(self.comparison_zoom_controls(true, cx))
+                            }),
+                    )
+                },
             )
-            .when(separate_layout, |el| {
+            .when(!mobile_packed && separate_layout, |el| {
                 el.child(
                     div()
                         .id("compare-inspect-controls")
@@ -2635,14 +2840,17 @@ impl SpinoramaApp {
                         }),
                 )
             })
-            .when(!separate_layout && !shared_toolbar && show_zoom, |el| {
-                el.child(
-                    self.comparison_zoom_controls(values_open, cx)
-                        .when(full, |el| {
-                            el.h(px(COMPARE_CONTROL_ROW)).flex_shrink_0().items_center()
-                        }),
-                )
-            })
+            .when(
+                !mobile_packed && !separate_layout && !shared_toolbar && show_zoom,
+                |el| {
+                    el.child(
+                        self.comparison_zoom_controls(values_open, cx)
+                            .when(full, |el| {
+                                el.h(px(COMPARE_CONTROL_ROW)).flex_shrink_0().items_center()
+                            }),
+                    )
+                },
+            )
             .when(!full && values_open && paired, |el| {
                 el.children(request.measurements.iter().zip(["A", "B"]).map(
                     |(measurement, side)| {
@@ -2724,17 +2932,26 @@ impl SpinoramaApp {
         let theme = cx.theme();
         let sidebar = layout.is_side();
         let options = self.comparison_options();
-        let compact = !sidebar && (self.compare.expanded || self.comparison_plot_width() <= 680.0);
+        // Full-screen expanded mode uses a single scrollable strip; normal Compare
+        // (including mobile) wraps onto multiple lines so every curve is visible.
+        let compact = !sidebar && self.compare.expanded;
         let index = match field {
             FrequencyField::Primary => 0_usize,
             FrequencyField::Secondary => 1,
         };
         let row = div()
             .id(("compare-legend-row", index))
+            .debug_selector(move || format!("compare-legend-row-{index}"))
             .flex()
-            .gap_2()
-            .when(compact, |el| el.flex_nowrap())
-            .when(!compact, |el| el.flex_wrap())
+            .when(compact, |el| el.gap_2().flex_nowrap())
+            .when(!compact && !sidebar, |el| {
+                el.flex_wrap()
+                    .justify_center()
+                    .gap_x_2()
+                    .gap_y_1()
+                    .w(px(layout.plot_width))
+            })
+            .when(sidebar, |el| el.gap_1().flex_wrap())
             .children(plot.traces.iter().enumerate().filter_map(|(i, trace)| {
                 if !trace.visible || !trace.show_legend {
                     return None;
@@ -2761,13 +2978,14 @@ impl SpinoramaApp {
                         .cursor_pointer()
                         .rounded_sm()
                         .px_1()
-                        .py_1()
+                        .py(px(if compact || sidebar { 4.0 } else { 2.0 }))
                         .hover(|el| el.bg(theme.surface_hover))
                         .when(hidden, |el| el.opacity(0.45))
                         .child(comparison_swatch(color, striped))
                         .child(
                             div()
                                 .min_w_0()
+                                .whitespace_nowrap()
                                 .text_size(px(12.0 * options.text_size.scale()))
                                 .child(comparison_curve_label(&trace.name, layout.labels)),
                         ),
@@ -2791,7 +3009,7 @@ impl SpinoramaApp {
                     .child(row.flex_col().items_start()),
             )
         } else {
-            div().child(row)
+            div().w(px(layout.plot_width)).child(row)
         }
     }
 }
@@ -2875,7 +3093,6 @@ mod tests {
                 assert_eq!(app.comparison_options().text_size, PlotTextSize::Large);
             })
             .unwrap();
-        click(&mut cx, "compare-edit");
         click(&mut cx, "compare-full-screen");
         click(&mut cx, "compare-difference-view");
         click(&mut cx, "plot-inspect-toggle");
@@ -3097,8 +3314,30 @@ mod tests {
         let chart = cx
             .debug_bounds("compare-native-overlay")
             .expect("native overlay is rendered");
-        assert!(chart.size.width <= px(390.0));
+        assert!(
+            chart.size.width >= px(360.0) && chart.size.width <= px(390.0),
+            "{chart:?}"
+        );
         assert!(chart.bottom() <= px(844.0));
+        // Mobile Compare packs curves + options into a single 2-dropdown row (no pills bar).
+        assert!(cx.debug_bounds("compare-graph-pills").is_none());
+        let bar = cx.debug_bounds("compare-mobile-bar").expect("mobile bar");
+        let curve_dd = cx
+            .debug_bounds("compare-graph-trigger")
+            .expect("curve dropdown");
+        let opt_dd = cx.debug_bounds("compare-edit").expect("options dropdown");
+        assert!(curve_dd.right() < opt_dd.left());
+        assert!((f32::from(curve_dd.center().y) - f32::from(opt_dd.center().y)).abs() < 4.0);
+        assert!(bar.right() <= px(390.0));
+        // Bottom legend wraps onto multiple lines so all traces are visible.
+        let legend = cx
+            .debug_bounds("compare-legend-row-0")
+            .expect("wrapped legend");
+        assert!(
+            legend.size.height > px(36.0),
+            "expected multi-line wrapped legend: {legend:?}"
+        );
+        assert!(legend.right() <= px(390.0));
         click(&mut cx, "frequency-cursor-area");
         let frequency = window
             .update(&mut cx, |app, _, _| app.active_frequency_cursor())
@@ -3115,7 +3354,9 @@ mod tests {
                 .unwrap(),
             frequency
         );
+        click(&mut cx, "compare-edit");
         click(&mut cx, "compare-paired-view");
+        click(&mut cx, "compare-edit");
         let a = cx.debug_bounds("compare-paired-a").expect("chart A");
         let b = cx.debug_bounds("compare-paired-b").expect("chart B");
         assert!(a.bottom() < b.top());
@@ -3142,6 +3383,7 @@ mod tests {
                 .unwrap()
         };
         let (original, cursor) = read_pair(&mut cx);
+        click(&mut cx, "compare-edit");
         click(&mut cx, "compare-swap");
         assert_eq!(
             read_pair(&mut cx),
@@ -3149,6 +3391,7 @@ mod tests {
         );
         click(&mut cx, "compare-swap");
         assert_eq!(read_pair(&mut cx), (original, cursor));
+        click(&mut cx, "compare-edit");
 
         let (range, field) = window
             .update(&mut cx, |app, _, _| {
@@ -3175,6 +3418,7 @@ mod tests {
         assert!(zoomed.0 > range.0 && zoomed.1 < range.1);
         assert!(field.contains(&at));
 
+        click(&mut cx, "compare-edit");
         click(&mut cx, "plot-values-toggle");
         assert!(cx.debug_bounds("plot-values-list").is_some());
         click(&mut cx, "compare-step-up");

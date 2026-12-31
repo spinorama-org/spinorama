@@ -64,6 +64,11 @@ impl Surface3DConfigKey {
 
     /// Standard non-interactive 3D Cartesian surface preview configuration
     /// shared by Gallery and Speaker Details cards.
+    ///
+    /// The SPL colorbar is rendered outside the WebGPU viewport by
+    /// `render_surface_3d_with_colorbar` so it stays half as wide with minimal
+    /// right margin on landscape views and moves below the graph on vertical
+    /// phone layouts.
     pub(super) fn preview(options: crate::types::GraphDisplayOptions, bg: Rgba) -> Self {
         Self {
             colormap: options.contour_palette,
@@ -78,10 +83,10 @@ impl Surface3DConfigKey {
             isolines: false,
             show_grid: options.grid,
             axis_text_scale_bits: options.text_size.scale().to_bits(),
-            show_colorbar: options.colorbar,
+            show_colorbar: false,
             billboard_labels: false,
             spherical: false,
-            camera_bits: [5.4_f32.to_bits(), 45.0_f32.to_bits(), 30.0_f32.to_bits()],
+            camera_bits: [4.6_f32.to_bits(), 45.0_f32.to_bits(), 30.0_f32.to_bits()],
         }
     }
 }
@@ -227,13 +232,14 @@ use render_cea2034::{
     cea_derived_annotations, cea_derived_trends, cea_derived_zones, cea_overlay_traces,
 };
 use render_contour_2d::{
-    ColorbarColors, ColorbarLayout, axis_bracket, contour_angle_axis_config, interpolate_spl,
-    render_contour_2d_preview, render_contour_colorbar, sample_contour_cell,
-    sample_contour_triangle, sample_spl_field,
+    ColorbarColors, ColorbarLayout, axis_bracket, contour_angle_axis_config,
+    contour_angle_axis_width, interpolate_spl, render_contour_2d_preview, render_contour_colorbar,
+    render_vertical_colorbar, sample_contour_cell, sample_contour_triangle, sample_spl_field,
+    vertical_colorbar_column,
 };
 #[cfg(test)]
 use render_contour_3d::surface_frame_points;
-use render_contour_3d::{contour_surface_data, watch_surface};
+use render_contour_3d::{contour_surface_data, render_surface_3d_with_colorbar, watch_surface};
 use render_directivity::directivity_line_style;
 use render_options_bar::{COLORMAPS, use_compact_phone_display, use_phone_display};
 #[cfg(all(target_os = "macos", feature = "capture-bench"))]

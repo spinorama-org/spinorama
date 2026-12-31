@@ -2,11 +2,14 @@
 
 use super::contour_views::ContourColors;
 use super::stat_chart::{ChartDisplay, render_chart};
-use super::{ColorbarColors, ColorbarLayout, contour_angle_axis_config, render_contour_colorbar};
+use super::{
+    ColorbarColors, ColorbarLayout, contour_angle_axis_config, contour_angle_axis_width,
+    render_contour_colorbar,
+};
 use crate::analytics::{Axis, Bin, Chart, Marks, Member, Scale, Series};
 use crate::catalog::Metric;
 use crate::preferences::PlotFamily;
-use crate::render::plot_text::render_axis;
+use crate::render::plot_text::{render_axis, render_compact_axis};
 use crate::render::{legend::LegendLayout, render_generic_polar};
 use crate::types::trace::PhaseSamples;
 use crate::types::{
@@ -345,7 +348,7 @@ fn contour_preview(options: GraphDisplayOptions, width: f32, gap: f32, theme: &T
         12.0 * text_scale,
         vec![-180.0, -90.0, 0.0, 90.0, 180.0],
     );
-    let gutter = elevation.total_size();
+    let gutter = contour_angle_axis_width(&elevation);
     let width = (width - gutter).max(1.0);
     let height = 128.0;
     // Uniform log frequencies and angles keep the example small enough to redraw as settings change.
@@ -403,7 +406,13 @@ fn contour_preview(options: GraphDisplayOptions, width: f32, gap: f32, theme: &T
             div()
                 .flex()
                 .items_start()
-                .child(render_axis(&y, &elevation, height, &axis_theme))
+                .child(render_compact_axis(
+                    &y,
+                    &elevation,
+                    height,
+                    gutter,
+                    &axis_theme,
+                ))
                 .child(
                     div()
                         .id("settings-contour-field")

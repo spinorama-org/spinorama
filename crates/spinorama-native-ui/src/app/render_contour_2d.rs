@@ -1,5 +1,7 @@
 use super::{SpinoramaApp, contour_views, frequency_panel, navigation};
-use crate::render::plot_text::{render_axis, render_glyph_text};
+use crate::render::plot_text::{
+    compact_axis_width, render_axis, render_compact_axis, render_glyph_text,
+};
 use crate::types::Colormap;
 use crate::utils::ChartTheme;
 use d3rs::axis::AxisConfig;
@@ -122,9 +124,13 @@ impl SpinoramaApp {
             .filter(|&f| f >= freq_min / 1.05 && f <= freq_max * 1.05)
             .map(f64::ln)
             .collect();
+        let angle_axis_estimate = contour_angle_axis_width(&contour_angle_axis_config(
+            label_sz,
+            title_sz,
+            vec![angle_min, angle_max],
+        ));
         let frequency_labels = if texture_axes.is_some() {
-            let plot_width = available_width
-                - contour_angle_axis_config(label_sz, title_sz, Vec::new()).total_size();
+            let plot_width = available_width - angle_axis_estimate;
             let minimum_gap = f64::from(label_sz * 3.2 / plot_width.max(1.0));
             let marks = [
                 20.0_f64, 50.0, 100.0, 200.0, 500.0, 1000.0, 2000.0, 5000.0, 10_000.0, 20_000.0,
@@ -168,14 +174,21 @@ impl SpinoramaApp {
             && display.colorbar
             && available_width >= 680.0
             && available_width > self.content_height;
-        let colorbar_column = (label_sz * 6.0).max(60.0);
+        let auto_thickness = if side_colorbar {
+            10.0
+        } else {
+            (9.0 * font_scale).clamp(7.0, 10.0)
+        };
+        let colorbar_thickness = display.contour_scale_thickness.pixels(auto_thickness);
+        let colorbar_gap = if side_colorbar { 4.0 } else { gap };
+        let colorbar_column = vertical_colorbar_column(colorbar_thickness, label_sz);
         let chart_width = if self.chart_only {
             available_width
         } else {
             (available_width
-                - contour_angle_axis_config(label_sz, title_sz, Vec::new()).total_size()
+                - angle_axis_estimate
                 - if side_colorbar {
-                    colorbar_column + gap
+                    colorbar_column + colorbar_gap + 2.0
                 } else {
                     0.0
                 })
@@ -186,7 +199,7 @@ impl SpinoramaApp {
             self.content_width,
             chart_width * 0.75,
             label_sz,
-            14.0 * font_scale,
+            auto_thickness,
             compact.then_some(gap),
         );
         let (chart_width, chart_height) = if compact {
@@ -245,6 +258,7 @@ impl SpinoramaApp {
             angle_ticks.clone()
         };
         let angle_axis_config = contour_angle_axis_config(label_sz, title_sz, angle_labels);
+        let angle_axis_width = contour_angle_axis_width(&angle_axis_config);
 
         // Create scales with data-driven ranges
         let freq_scale = LinearScale::new()
@@ -310,7 +324,8 @@ impl SpinoramaApp {
                 .child(
                     div()
                         .flex()
-                        .gap(px(gap))
+                        .gap(px(colorbar_gap))
+                        .when(side_colorbar, |el| el.pr(px(2.0)))
                         .child(
                             div()
                                 .flex()
@@ -318,10 +333,11 @@ impl SpinoramaApp {
                                 .child(
                                     div()
                                         .flex()
-                                        .child(render_axis(
+                                        .child(render_compact_axis(
                                             &angle_scale,
                                             &angle_axis_config,
                                             chart_height,
+                                            angle_axis_width,
                                             &axis_theme,
                                         ))
                                         .child(field),
@@ -332,7 +348,7 @@ impl SpinoramaApp {
                                         .child(
                                             div()
                                                 .when(!self.chart_only, |el| el.flex_none())
-                                                .w(px(angle_axis_config.total_size())),
+                                                .w(px(angle_axis_width)),
                                         )
                                         .child(render_axis(
                                             &freq_scale,
@@ -348,6 +364,7 @@ impl SpinoramaApp {
                                 colors,
                                 chart_height,
                                 colorbar_column,
+                                true,
                                 theme,
                             ))
                         }),
@@ -364,70 +381,85 @@ impl SpinoramaApp {
     }
 }
 
-fn render_vertical_colorbar(
+pub(super) fn vertical_colorbar_column(thickness: f32, font: f32) -> f32 {
+    let title_w = (font * 3.8).ceil();
+    let bar_and_ticks = thickness + 4.0 + (font * 2.1).ceil();
+    bar_and_ticks.max(title_w).ceil()
+}
+
+pub(super) fn render_vertical_colorbar(
     layout: ColorbarLayout,
     colors: contour_views::ContourColors,
     height: f32,
     column: f32,
+    with_debug_ids: bool,
     theme: &Theme,
-) -> Stateful<Div> {
+) -> Div {
     let font = layout.font;
-    let length = layout.width.min(height);
+    let title_h = (font * 1.35).ceil();
+    let length = layout.width.min((height - title_h - 4.0).max(40.0));
     let palette = colors.palette.color_scale();
     let fractions: Vec<_> = colors.colorbar_fractions().collect();
-    let labels = if length < font * 12.0 {
+    let labels = if length < font * 11.0 {
         &[3, -12, -30][..]
     } else {
         &[3, -3, -9, -15, -21, -27, -30][..]
     };
-    div()
-        .id("contour-colorbar")
-        .debug_selector(|| "contour-colorbar".into())
+    let gradient = div()
+        .when(with_debug_ids, |el| {
+            el.debug_selector(|| "contour-colorbar-gradient".into())
+        })
+        .w(px(layout.thickness))
+        .h(px(length))
+        .border_1()
+        .border_color(theme.border_hover)
         .flex()
         .flex_col()
+        .children(
+            fractions
+                .into_iter()
+                .rev()
+                .map(|fraction| div().w_full().flex_1().bg(palette(fraction).to_rgba())),
+        );
+    div()
+        .when(with_debug_ids, |el| {
+            el.debug_selector(|| "contour-colorbar".into())
+        })
+        .flex()
+        .flex_col()
+        .justify_center()
         .gap_1()
         .flex_none()
         .w(px(column))
         .child(
             div()
-                .flex()
-                .gap_1()
-                .child(
-                    div()
-                        .id("contour-colorbar-gradient")
-                        .debug_selector(|| "contour-colorbar-gradient".into())
-                        .w(px(layout.thickness))
-                        .h(px(length))
-                        .flex()
-                        .flex_col()
-                        .children(fractions.into_iter().rev().map(|fraction| {
-                            div().w_full().flex_1().bg(palette(fraction).to_rgba())
-                        })),
-                )
-                .child(
-                    div()
-                        .relative()
-                        .w_full()
-                        .h(px(length))
-                        .children(labels.iter().map(|value| {
-                            let fraction = (3 - value) as f32 / 33.0;
-                            let top = (length * fraction - font / 2.0)
-                                .clamp(0.0, (length - font).max(0.0));
-                            div()
-                                .absolute()
-                                .top(px(top))
-                                .text_size(px(font))
-                                .line_height(px(font))
-                                .text_color(theme.text_primary)
-                                .child(value.to_string())
-                        })),
-                ),
+                .text_size(px(font))
+                .line_height(px(font * 1.15))
+                .whitespace_nowrap()
+                .text_color(theme.text_secondary)
+                .child("dB SPL"),
         )
         .child(
-            div()
-                .text_size(px(font))
-                .text_color(theme.text_secondary)
-                .child("dB (SPL)"),
+            div().flex().gap_1().child(gradient).child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_w_0()
+                    .h(px(length))
+                    .children(labels.iter().map(|value| {
+                        let fraction = (3 - value) as f32 / 33.0;
+                        let top =
+                            (length * fraction - font / 2.0).clamp(0.0, (length - font).max(0.0));
+                        div()
+                            .absolute()
+                            .top(px(top))
+                            .text_size(px(font))
+                            .line_height(px(font))
+                            .whitespace_nowrap()
+                            .text_color(theme.text_primary)
+                            .child(value.to_string())
+                    })),
+            ),
         )
 }
 
@@ -464,6 +496,10 @@ impl ColorbarLayout {
             // Leave room for the SPL unit when it appears beside the scale.
             inline_gap: inline_gap.filter(|&gap| width + 6.0 * font + gap <= available),
         }
+    }
+
+    pub(super) fn thickness(self) -> f32 {
+        self.thickness
     }
 
     pub(super) fn height(self) -> f32 {
@@ -724,15 +760,19 @@ pub(super) fn render_contour_2d_preview(
         bands: display.contour_bands,
     };
 
-    let angle_axis_width = contour_angle_axis_config(label_sz, title_sz, Vec::new()).total_size();
-    let chart_width = (width - angle_axis_width - 8.0).max(40.0);
+    let angle_axis_estimate = contour_angle_axis_width(&contour_angle_axis_config(
+        label_sz,
+        title_sz,
+        vec![angle_min, angle_max],
+    ));
+    let chart_width = (width - angle_axis_estimate - 8.0).max(40.0);
 
     let colorbar_layout = ColorbarLayout::new(
         display,
         width.max(40.0),
         (chart_width * 0.78).max(80.0),
         (label_sz * 0.92).round().max(8.0),
-        (11.0 * card_scale).round().max(8.0),
+        (8.0 * card_scale).round().max(7.0),
         Some(gap),
     );
     let colorbar_height = if display.colorbar {
@@ -802,6 +842,7 @@ pub(super) fn render_contour_2d_preview(
         .filter(|a| a % angle_step == 0.0)
         .collect();
     let angle_axis_config = contour_angle_axis_config(label_sz, title_sz, angle_labels);
+    let angle_axis_width = contour_angle_axis_width(&angle_axis_config);
 
     let freq_scale = LinearScale::new()
         .domain(log_freq_min, log_freq_max)
@@ -850,10 +891,11 @@ pub(super) fn render_contour_2d_preview(
                 .child(
                     div()
                         .flex()
-                        .child(render_axis(
+                        .child(render_compact_axis(
                             &angle_scale,
                             &angle_axis_config,
                             chart_height,
+                            angle_axis_width,
                             &axis_theme,
                         ))
                         .child(field),
@@ -861,7 +903,7 @@ pub(super) fn render_contour_2d_preview(
                 .child(
                     div()
                         .flex()
-                        .child(div().flex_none().w(px(angle_axis_config.total_size())))
+                        .child(div().flex_none().w(px(angle_axis_width)))
                         .child(render_axis(
                             &freq_scale,
                             &frequency_axis,
@@ -881,8 +923,9 @@ pub(super) fn render_contour_2d_preview(
 }
 
 /// Left angle-axis configuration for contour charts. The frequency
-/// axis below the field is offset by this config's `total_size()`,
-/// so both must come from the same object.
+/// axis below the field is offset by [`contour_angle_axis_width`],
+/// so both the left axis and spacer stay aligned while keeping the
+/// vertical title snug against the degree labels.
 pub(super) fn contour_angle_axis_config(
     label_sz: f32,
     title_sz: f32,
@@ -894,31 +937,64 @@ pub(super) fn contour_angle_axis_config(
         .with_title("Angle (deg)")
         .with_label_font_size(label_sz)
         .with_title_font_size(title_sz)
+        .with_tick_size(4.0)
+        .with_tick_padding(2.0)
+        .with_title_padding(crate::render::AXIS_TITLE_PADDING)
+}
+
+/// Tight pixel width for a contour angle axis, measured from its actual tick
+/// labels instead of `AxisConfig::total_size()`'s hardcoded 60 px label slot.
+pub(super) fn contour_angle_axis_width(axis: &AxisConfig) -> f32 {
+    if axis.tick_values.as_deref().is_none_or(<[f64]>::is_empty) {
+        let probe = axis.clone().with_tick_values(vec![-180.0, 180.0]);
+        compact_axis_width(&probe)
+    } else {
+        compact_axis_width(axis)
+    }
 }
 
 #[cfg(test)]
 mod contour_axis_alignment_tests {
-    use super::contour_angle_axis_config;
+    use super::{contour_angle_axis_config, contour_angle_axis_width, vertical_colorbar_column};
 
     #[test]
-    fn angle_axis_width_is_the_config_total_size() {
-        // Regression: the frequency-axis spacer was hard-coded to
-        // 80 * font_scale while the left axis renders
-        // total_size() wide, shifting every frequency tick right
-        // of its gridline (~14 logical px at font_scale 1.2).
-        let font_scale = 1.2_f32;
-        let label_sz = (10.0 * font_scale).round();
-        let title_sz = (12.0 * font_scale).round();
+    fn angle_axis_width_is_compact_and_removes_excess_title_gap() {
+        let label_sz = 11.0_f32;
+        let title_sz = 12.0_f32;
         let config = contour_angle_axis_config(label_sz, title_sz, vec![-180.0, 0.0, 180.0]);
-        let legacy_spacer = (80.0 * font_scale).round();
+        let compact = contour_angle_axis_width(&config);
+        // Compact width measures actual "-180°" labels + AXIS_TITLE_PADDING instead
+        // of d3rs's legacy default (60 px label slot + 20 px title padding + 12 px = 92 px),
+        // keeping the "Angle (deg)" title snug against the degree ticks.
+        let legacy_default = d3rs::axis::AxisConfig::left()
+            .with_title("Angle (deg)")
+            .with_label_font_size(label_sz)
+            .with_title_font_size(title_sz)
+            .total_size();
         assert!(
-            (config.total_size() - legacy_spacer).abs() > 5.0,
-            "test premise: legacy spacer {} must differ from axis width {}",
-            legacy_spacer,
+            compact <= legacy_default - 16.0,
+            "compact width {compact} should save >=16 px over legacy total_size {legacy_default}"
+        );
+        assert!(
+            compact < config.total_size(),
+            "compact width {compact} should be narrower than config.total_size() {}",
             config.total_size()
         );
-        // Left-axis width formula: label room + title padding + title.
-        let expected = 60.0 + config.title_padding + title_sz;
-        assert!((config.total_size() - expected).abs() < 0.01);
+        assert!(
+            (48.0..=66.0).contains(&compact),
+            "unexpected compact angle-axis width: {compact}"
+        );
+        // Empty-tick probe matches the populated-tick width for the full ±180° range.
+        let empty = contour_angle_axis_config(label_sz, title_sz, Vec::new());
+        assert_eq!(contour_angle_axis_width(&empty), compact);
+    }
+
+    #[test]
+    fn vertical_colorbar_column_is_slim() {
+        let col = vertical_colorbar_column(10.0, 11.0);
+        assert!(
+            (36.0..=48.0).contains(&col),
+            "slim vertical colorbar column expected in 36..=48 px, got {col}"
+        );
     }
 }

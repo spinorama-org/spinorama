@@ -1039,6 +1039,7 @@ impl SpinoramaApp {
             .gap(px(cx.design().spacing.section_gap))
             .child(Self::settings_heading("Spinorama", cx))
             .child(format!("Version {}", env!("CARGO_PKG_VERSION")))
+            .children(self.catalog_source(cx))
             .child(Self::plot_control_action(
                 "settings-help",
                 Button::new("settings-help", "Help"),

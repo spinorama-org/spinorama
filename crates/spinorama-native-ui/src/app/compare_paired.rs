@@ -161,11 +161,11 @@ pub(super) fn paired_data_views(
                             isolines: surface.isolines,
                             show_grid: surface.show_grid,
                             axis_text_scale_bits: text_scale.to_bits(),
-                            show_colorbar: options.colorbar,
+                            show_colorbar: false,
                             billboard_labels: false,
                             spherical: false,
                             camera_bits: [
-                                5.0_f32.to_bits(),
+                                4.6_f32.to_bits(),
                                 45.0_f32.to_bits(),
                                 30.0_f32.to_bits(),
                             ],
@@ -195,8 +195,7 @@ pub(super) fn paired_data_views(
                             .id(("compare-surface-3d", index))
                             .debug_selector(move || format!("compare-surface-3d-{index}"))
                             .relative()
-                            .w(px(surface_w))
-                            .h(px(surface_h))
+                            .size_full()
                             .bg(bg)
                             .overflow_hidden()
                             .child(element);
@@ -206,39 +205,44 @@ pub(super) fn paired_data_views(
                             None,
                             cx,
                         );
+                        let orbit_pane = pane.on_scroll_wheel(cx.listener(
+                            move |app, event: &ScrollWheelEvent, _, cx| {
+                                if app.orbit_touches.is_active() {
+                                    cx.stop_propagation();
+                                    return;
+                                }
+                                let mut state = scroll_state.borrow_mut();
+                                if event.modifiers.shift && !event.modifiers.control {
+                                    let (dx, dy) =
+                                        directivity_controls::wheel_pixel_delta(event.delta);
+                                    directivity_controls::pan_orbit(
+                                        &mut state,
+                                        gpui::Point::default(),
+                                        gpui::point(px(dx), px(dy)),
+                                        viewport_height.get(),
+                                    );
+                                } else {
+                                    let delta = match event.delta {
+                                        ScrollDelta::Lines(lines) => lines.y * 0.5,
+                                        ScrollDelta::Pixels(pixels) => f32::from(pixels.y) * 0.01,
+                                    };
+                                    state.controls.zoom(delta);
+                                    state.update_camera();
+                                }
+                                cx.notify();
+                            },
+                        ));
                         div()
                             .w_full()
                             .flex()
                             .justify_center()
-                            .child(pane.on_scroll_wheel(cx.listener(
-                                move |app, event: &ScrollWheelEvent, _, cx| {
-                                    if app.orbit_touches.is_active() {
-                                        cx.stop_propagation();
-                                        return;
-                                    }
-                                    let mut state = scroll_state.borrow_mut();
-                                    if event.modifiers.shift && !event.modifiers.control {
-                                        let (dx, dy) =
-                                            directivity_controls::wheel_pixel_delta(event.delta);
-                                        directivity_controls::pan_orbit(
-                                            &mut state,
-                                            gpui::Point::default(),
-                                            gpui::point(px(dx), px(dy)),
-                                            viewport_height.get(),
-                                        );
-                                    } else {
-                                        let delta = match event.delta {
-                                            ScrollDelta::Lines(lines) => lines.y * 0.5,
-                                            ScrollDelta::Pixels(pixels) => {
-                                                f32::from(pixels.y) * 0.01
-                                            }
-                                        };
-                                        state.controls.zoom(delta);
-                                        state.update_camera();
-                                    }
-                                    cx.notify();
-                                },
-                            )))
+                            .child(super::render_surface_3d_with_colorbar(
+                                orbit_pane,
+                                (surface_w, surface_h),
+                                !wide,
+                                options,
+                                &theme,
+                            ))
                             .into_any_element()
                     }
                     (Some(PairedPlot::Contour(grid)), Some(GraphRenderer::Contour)) => {

@@ -264,8 +264,30 @@ async fn speaker_cea2034_dark_large_text_respects_layout_invariants(cx: &mut Tes
 async fn browse_shell_is_stable_across_viewport_matrix(cx: &mut TestAppContext) {
     let (window, mut cx) = TestAppBuilder::new().browse(cx);
     for &(name, w, h) in &VIEWPORT_MATRIX {
-        let check = InvariantCheck::for_viewport(name, (w, h));
+        let mut check = InvariantCheck::for_viewport(name, (w, h));
+        check.inside_viewport = &[
+            "browse-header",
+            "browse-search",
+            "browse-filters",
+            "browse-sort-menu",
+            "browse-grid",
+            "browse-list",
+            "command-palette-open",
+        ];
+        check.horizontal_rows = &[&[
+            "open-root-menu",
+            "browse-search",
+            "browse-filters",
+            "browse-sort-menu",
+            "browse-grid",
+            "browse-list",
+            "command-palette-open",
+        ]];
         assert_layout_invariants(window, &mut cx, &check);
+        assert!(
+            cx.debug_bounds("catalog-source").is_none(),
+            "{name}: catalog-source should not occupy the Browse top row"
+        );
     }
 }
 

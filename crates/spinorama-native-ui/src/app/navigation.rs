@@ -1413,7 +1413,7 @@ impl SpinoramaApp {
     fn context_actions_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         Self::plot_control_action(
             "open-root-menu",
-            Button::new("open-root-menu-button", "⋯")
+            Button::new("open-root-menu-button", "...")
                 .variant(ButtonVariant::Outline)
                 .size(ButtonSize::Sm)
                 .selected(self.root_menu_open),

@@ -389,11 +389,14 @@ pub(crate) fn run(directory: &Path, scenario: &str, viewport: &str) -> Result<()
                 .as_ref()
                 .is_some_and(|catalog| catalog.default_measurement("Fixture New Monitor").is_some())
         })?;
+        ui.click("open-settings")?;
+        ui.click("settings-about")?;
         ui.click("catalog-source")?;
         ui.bounds("catalog-source-details")?;
         ui.wait("source count and last successful refresh", |app| {
             app.catalog_source_count == Some(1) && app.catalog_checked_at.is_some()
         })?;
+        ui.click("sidebar-browse")?;
         ui.click("browse-speaker-0")?;
         return ui.wait("opened local speaker", |app| {
             app.selected_speaker.as_deref() == Some("Fixture New Monitor")

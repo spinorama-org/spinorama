@@ -1395,6 +1395,27 @@ impl SpinoramaApp {
                         ),
                 )
             })
+            .when(
+                !ranking && !super::use_phone_display(self.content_width),
+                |el| {
+                    el.child(self.section_switcher(
+                        "browse-inline-layout",
+                        "Catalogue layout",
+                        [
+                            (true, "browse-grid", "Grid"),
+                            (false, "browse-list", "List"),
+                        ],
+                        self.browse.grid,
+                        cx,
+                        |app, grid, _, _| {
+                            if app.browse.grid != grid {
+                                app.browse.grid = grid;
+                                app.browse.reset_scroll();
+                            }
+                        },
+                    ))
+                },
+            )
             .when(!self.uses_mobile_palette(), |el| {
                 el.child(self.command_search_button_sized(true, cx))
             });
@@ -1559,21 +1580,6 @@ impl SpinoramaApp {
             && !self.catalog_refreshing
             && ((show_speakers && matches!(state, LoadState::Error(_)))
                 || (show_headphones && matches!(self.headphones.load, LoadState::Error(_))));
-        let status = if show_speakers
-            && self.catalog.is_none()
-            && self.catalog_preview.is_some()
-            && count > 0
-        {
-            format!("{count} initial results")
-        } else if count == 0 && loading {
-            "Loading products…".into()
-        } else if count == 0 {
-            "No products match your search.".into()
-        } else if count == 1 {
-            "1 product".into()
-        } else {
-            format!("{count} products")
-        };
         let mut errors = errors;
         if show_speakers && let LoadState::Error(error) = state {
             errors.push(format!("Could not load speakers. {error}"));
@@ -1610,25 +1616,6 @@ impl SpinoramaApp {
         }
         let catalog_error = !errors.is_empty();
 
-        let show_inline_switches = !super::use_phone_display(self.content_width);
-        let layout_bar = show_inline_switches.then(|| {
-            self.section_switcher(
-                "browse-inline-layout",
-                "Catalogue layout",
-                [
-                    (true, "browse-grid", "Grid"),
-                    (false, "browse-list", "List"),
-                ],
-                self.browse.grid,
-                cx,
-                |app, grid, _, _| {
-                    if app.browse.grid != grid {
-                        app.browse.grid = grid;
-                        app.browse.reset_scroll();
-                    }
-                },
-            )
-        });
         div()
             .size_full()
             .relative()
@@ -1643,47 +1630,6 @@ impl SpinoramaApp {
                     .min_h_0()
                     .p(px(design.spacing.card_padding))
                     .gap(px(design.spacing.control_gap))
-                    .when(
-                        show_inline_switches || count > 0 || crate::api::dev_site().is_some(),
-                        |el| {
-                            el.child(
-                                div()
-                                    .flex()
-                                    .flex_wrap()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap_2()
-                                    .when(show_inline_switches, |row| {
-                                        row.child(
-                                            div()
-                                                .flex()
-                                                .flex_wrap()
-                                                .items_center()
-                                                .gap_2()
-                                                .children(layout_bar),
-                                        )
-                                    })
-                                    .when(count > 0 || crate::api::dev_site().is_some(), |row| {
-                                        row.child(
-                                            div()
-                                                .flex()
-                                                .flex_wrap()
-                                                .gap_2()
-                                                .items_center()
-                                                .children(self.catalog_source(cx))
-                                                .when(count > 0, |status_row| {
-                                                    status_row.child(
-                                                        div()
-                                                            .text_sm()
-                                                            .text_color(theme.text_secondary)
-                                                            .child(status.clone()),
-                                                    )
-                                                }),
-                                        )
-                                    }),
-                            )
-                        },
-                    )
                     .when_some(self.browse.return_measurement.clone(), |el, measurement| {
                         let label = format!("Back to {}", measurement.speaker);
                         el.child(
@@ -1716,7 +1662,7 @@ impl SpinoramaApp {
                                 .gap_2()
                                 .text_color(theme.text_secondary)
                                 .when(loading, |el| el.child(Spinner::new().size(SpinnerSize::Sm)))
-                                .when(count == 0 && loading, |el| el.child(status))
+                                .when(count == 0 && loading, |el| el.child("Loading products…"))
                                 .when(retry, |el| {
                                     el.child(Self::catalog_refresh_button(
                                         "browse-retry",

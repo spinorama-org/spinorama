@@ -1,12 +1,107 @@
 use super::{
-    CONTOUR_SPL_RANGE, SpinoramaApp, Surface3DConfigKey, contour_views, directivity_controls,
+    CONTOUR_SPL_RANGE, ColorbarColors, ColorbarLayout, SpinoramaApp, Surface3DConfigKey,
+    contour_views, directivity_controls, render_contour_colorbar, render_vertical_colorbar,
+    vertical_colorbar_column,
 };
 use crate::api::ContourPlotData;
 use d3rs::gpu3d::{Surface3DElement, Surface3DState, SurfaceData as Surface3DData};
 use gpui::prelude::*;
 use gpui::*;
 use gpui_design::DesignExt;
-use gpui_ui_kit::theme::ThemeExt;
+use gpui_ui_kit::theme::{Theme, ThemeExt};
+
+/// Whether a 3D surface colorbar should sit vertically on the right (`true`)
+/// or horizontally below the graph (`false`).
+///
+/// Vertical phone / portrait layouts and narrow containers place the colorbar
+/// underneath so the 3D view keeps full horizontal width.
+pub(super) fn surface_3d_side_colorbar(width: f32, height: f32, portrait_viewport: bool) -> bool {
+    !portrait_viewport && width >= 480.0 && width > height
+}
+
+/// Wraps a 3D surface viewport with a slim responsive SPL colorbar:
+/// - Wide / horizontal layouts: slim vertical bar (`10 px` default width, half
+///   of `d3rs`'s baked-in `20 px` bar) flush to the right edge with a tight
+///   margin so the 3D scene gets more horizontal space.
+/// - Vertical / narrow layouts (such as a phone in portrait orientation):
+///   horizontal bar underneath the 3D scene.
+pub(super) fn render_surface_3d_with_colorbar(
+    surface: impl IntoElement,
+    (width, height): (f32, f32),
+    portrait_viewport: bool,
+    display: crate::types::GraphDisplayOptions,
+    theme: &Theme,
+) -> Div {
+    if !display.colorbar {
+        return div()
+            .w(px(width))
+            .h(px(height))
+            .flex()
+            .flex_col()
+            .child(div().flex_1().min_h_0().w_full().child(surface));
+    }
+    let card_scale = (width / 460.0).clamp(0.78, 1.0);
+    let font = (10.5 * display.text_size.scale() * card_scale)
+        .round()
+        .max(8.0);
+    let colors = contour_views::ContourColors {
+        palette: display.contour_palette,
+        bands: display.contour_bands,
+    };
+    let gap = 4.0_f32;
+    if surface_3d_side_colorbar(width, height, portrait_viewport) {
+        let auto_thickness = 10.0_f32;
+        let colorbar_layout = ColorbarLayout::new(
+            display,
+            height,
+            (height * 0.68).clamp(80.0, 260.0),
+            font,
+            auto_thickness,
+            None,
+        );
+        let column = vertical_colorbar_column(colorbar_layout.thickness(), font);
+        div()
+            .w(px(width))
+            .h(px(height))
+            .flex()
+            .items_center()
+            .gap(px(gap))
+            .pr(px(2.0))
+            .child(div().flex_1().min_w_0().h_full().child(surface))
+            .child(render_vertical_colorbar(
+                colorbar_layout,
+                colors,
+                height,
+                column,
+                false,
+                theme,
+            ))
+    } else {
+        let auto_thickness = (8.0 * card_scale).round().max(7.0);
+        let colorbar_layout = ColorbarLayout::new(
+            display,
+            width,
+            (width * 0.72).clamp(120.0, 320.0),
+            font,
+            auto_thickness,
+            Some(gap),
+        );
+        div()
+            .w(px(width))
+            .h(px(height))
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(gap))
+            .child(div().w_full().flex_1().min_h_0().child(surface))
+            .child(render_contour_colorbar(
+                colorbar_layout,
+                true,
+                ColorbarColors::Contour(colors),
+                theme,
+            ))
+    }
+}
 
 pub(super) fn watch_surface(
     element: Surface3DElement,
@@ -68,7 +163,7 @@ impl SpinoramaApp {
         } else {
             0
         };
-        let show_colorbar = !interactive_contour && (self.chart_only || display.colorbar);
+        let show_colorbar = self.chart_only;
         let config_key = Surface3DConfigKey {
             colormap: display.contour_palette,
             color_bands,
@@ -239,14 +334,13 @@ impl SpinoramaApp {
                         self.render_camera_controls(directivity_controls::OrbitPlot::Surface, cx),
                     ))
                 })
-                .child(
-                    div()
-                        .w(px(standalone_w))
-                        .h(px(standalone_h))
-                        .flex()
-                        .flex_col()
-                        .child(surface_view),
-                );
+                .child(render_surface_3d_with_colorbar(
+                    surface_view,
+                    (standalone_w, standalone_h),
+                    self.content_height > self.content_width,
+                    display,
+                    &theme,
+                ));
         }
 
         div()
@@ -401,5 +495,21 @@ pub(super) fn contour_surface_data(
             ])
             .with_y_ticks(vec![-180.0, -120.0, -60.0, 0.0, 60.0, 120.0, 180.0])
             .with_z_ticks(vec![-30.0, -20.0, -10.0, 0.0, 3.0])
+    }
+}
+
+#[cfg(test)]
+mod surface_3d_colorbar_tests {
+    use super::surface_3d_side_colorbar;
+
+    #[test]
+    fn vertical_phone_places_3d_colorbar_below_and_wide_desktop_places_it_on_right() {
+        // Portrait phone gallery card or vertical viewport -> horizontal bar underneath.
+        assert!(!surface_3d_side_colorbar(390.0, 310.0, true));
+        assert!(!surface_3d_side_colorbar(540.0, 340.0, true));
+        assert!(!surface_3d_side_colorbar(420.0, 420.0, false));
+        // Wide landscape desktop card -> slim vertical bar flush on the right.
+        assert!(surface_3d_side_colorbar(560.0, 350.0, false));
+        assert!(surface_3d_side_colorbar(960.0, 540.0, false));
     }
 }

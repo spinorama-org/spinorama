@@ -913,19 +913,24 @@ fn graph_card(
             ))
         }
         Some(Preview::Surface(data)) => {
-            let generation = app
+            let (generation, portrait_viewport) = app
                 .upgrade()
-                .map(|app| app.read(cx).gallery.generation)
+                .map(|app| {
+                    let app = app.read(cx);
+                    (
+                        app.gallery.generation,
+                        app.content_height > app.content_width,
+                    )
+                })
                 .unwrap_or_default();
             let bg = theme.surface;
             let surface = window.use_keyed_state(
                 format!(
-                    "gallery-surface-{generation}-{index}-{:?}-{:?}-{}-{}-{}-{:?}",
+                    "gallery-surface-{generation}-{index}-{:?}-{:?}-{}-{}-{:?}",
                     theme.variant,
                     live_options.contour_palette,
                     live_options.contour_bands,
                     live_options.grid,
-                    live_options.colorbar,
                     live_options.text_size,
                 ),
                 cx,
@@ -935,7 +940,13 @@ fn graph_card(
                     d3rs::gpu3d::Surface3DElement::new((**data).clone(), config)
                 },
             );
-            picture.child(surface.read(cx).clone())
+            picture.child(super::render_surface_3d_with_colorbar(
+                surface.read(cx).clone(),
+                (plot_w, height),
+                portrait_viewport,
+                live_options,
+                &theme,
+            ))
         }
         Some(Preview::Unavailable(reason)) => {
             let retry_app = app.clone();
