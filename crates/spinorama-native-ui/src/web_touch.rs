@@ -221,17 +221,22 @@ mod wasm {
         window_handle: AnyWindowHandle,
         async_cx: AsyncApp,
         canvas: web_sys::Element,
+        cached_origin: (f64, f64),
         tracker: WebTouchTracker,
+    }
+
+    fn refresh_canvas_origin(state: &mut BridgeState) {
+        let rect = state.canvas.get_bounding_client_rect();
+        state.cached_origin = (rect.left(), rect.top());
     }
 
     fn pointer_id_u64(raw_id: i32) -> u64 {
         u64::from(u32::from_ne_bytes(raw_id.to_ne_bytes()))
     }
 
-    fn canvas_position(canvas: &web_sys::Element, event: &web_sys::PointerEvent) -> Point<Pixels> {
-        let rect = canvas.get_bounding_client_rect();
-        let x = (f64::from(event.client_x()) - rect.left()) as f32;
-        let y = (f64::from(event.client_y()) - rect.top()) as f32;
+    fn canvas_position(origin: (f64, f64), event: &web_sys::PointerEvent) -> Point<Pixels> {
+        let x = (f64::from(event.client_x()) - origin.0) as f32;
+        let y = (f64::from(event.client_y()) - origin.1) as f32;
         point(px(x), px(y))
     }
 
@@ -309,10 +314,12 @@ mod wasm {
         };
         INSTALLED.with(|flag| flag.set(true));
 
+        let initial_rect = canvas.get_bounding_client_rect();
         let shared = Rc::new(RefCell::new(BridgeState {
             window_handle,
             async_cx: cx.to_async(),
             canvas: canvas.clone(),
+            cached_origin: (initial_rect.left(), initial_rect.top()),
             tracker: WebTouchTracker::default(),
         }));
         let canvas_target: &web_sys::EventTarget = canvas.as_ref();
@@ -329,8 +336,9 @@ mod wasm {
                 }
                 let raw_id = event.pointer_id();
                 let position = {
-                    let state = shared.borrow();
-                    canvas_position(&state.canvas, &event)
+                    let mut state = shared.borrow_mut();
+                    refresh_canvas_origin(&mut state);
+                    canvas_position(state.cached_origin, &event)
                 };
                 let modifiers = pointer_modifiers(&event);
                 let gpui_event = PlatformInput::Pointer(PointerEvent {
@@ -392,12 +400,9 @@ mod wasm {
                     return;
                 }
                 let raw_id = event.pointer_id();
-                let position = {
-                    let state = shared.borrow();
-                    canvas_position(&state.canvas, &event)
-                };
                 let modifiers = pointer_modifiers(&event);
                 let mut state = shared.borrow_mut();
+                let position = canvas_position(state.cached_origin, &event);
                 state.tracker.upsert_touch(raw_id, position);
 
                 if let Some(pinch) = state.tracker.update_pinch() {
@@ -450,12 +455,9 @@ mod wasm {
                     return;
                 }
                 let raw_id = event.pointer_id();
-                let position = {
-                    let state = shared.borrow();
-                    canvas_position(&state.canvas, &event)
-                };
                 let modifiers = pointer_modifiers(&event);
                 let mut state = shared.borrow_mut();
+                let position = canvas_position(state.cached_origin, &event);
                 state.tracker.remove_touch(raw_id);
 
                 if let Some(ended_pinch) = state.tracker.end_pinch_if_needed(position) {
@@ -492,6 +494,18 @@ mod wasm {
                     consume_dom_event(event.as_ref());
                 }
             });
+        }
+
+        // Refresh cached canvas origin on viewport resize/scroll so pointermove avoids layout reflows.
+        {
+            let window_target: &web_sys::EventTarget = browser_window.as_ref();
+            for ev in ["resize", "scroll"] {
+                let shared = Rc::clone(&shared);
+                attach_capture_listener(window_target, ev, move |_| {
+                    let mut state = shared.borrow_mut();
+                    refresh_canvas_origin(&mut state);
+                });
+            }
         }
 
         // Clear all tracked touches if the browser window loses focus mid-gesture.
