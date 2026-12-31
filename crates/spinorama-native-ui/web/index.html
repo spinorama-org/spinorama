@@ -63,6 +63,11 @@
         animation: gpui-spin 0.9s linear infinite;
       }
       #gpui-splash .error { color: var(--err); max-width: 560px; }
+      #gpui-splash .fallback-link {
+        display: inline-block; margin-top: 8px; padding: 10px 18px;
+        border-radius: 8px; border: 1px solid var(--border); color: var(--fg);
+        text-decoration: none; font-weight: 500;
+      }
       @keyframes gpui-spin { to { transform: rotate(360deg); } }
     </style>
   </head>
@@ -82,11 +87,30 @@
         setTimeout(() => splash.remove(), 300);
       }
 
+      function staticFallbackUrl() {
+        const open = new URLSearchParams(window.location.search).get('open');
+        if (open && open.startsWith('/') && !open.startsWith('//')) {
+          const url = new URL(open, window.location.origin);
+          if (url.origin === window.location.origin) {
+            url.searchParams.set('static', '1');
+            return url.toString();
+          }
+        }
+        return new URL('/?static=1', window.location.origin).toString();
+      }
+
       function fail(message) {
         if (spinner) spinner.remove();
         if (status) {
           status.className = 'error';
           status.textContent = message;
+        }
+        if (splash && !splash.querySelector('.fallback-link')) {
+          const link = document.createElement('a');
+          link.className = 'fallback-link';
+          link.href = staticFallbackUrl();
+          link.textContent = 'Open standard website';
+          splash.appendChild(link);
         }
       }
 
@@ -130,15 +154,6 @@
       window.addEventListener('touchmove', (e) => {
         if (e.touches.length > 1 && e.cancelable) e.preventDefault();
       }, { passive: false });
-
-      function staticFallbackUrl() {
-        const open = new URLSearchParams(window.location.search).get('open');
-        if (!open || !open.startsWith('/') || open.startsWith('//')) return null;
-        const url = new URL(open, window.location.origin);
-        if (url.origin !== window.location.origin) return null;
-        url.searchParams.set('static', '1');
-        return url.toString();
-      }
 
       function setStatus(message) {
         if (status && status.className !== 'error') {
