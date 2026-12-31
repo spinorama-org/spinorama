@@ -1216,12 +1216,103 @@ impl SpinoramaApp {
             })
     }
 
+    /// Vector dropdown chevron matching `gpui_ui_kit::Select` without relying on
+    /// font glyphs that may be missing from embedded WASM fonts.
+    fn dropdown_chevron(open: bool, color: gpui::Rgba) -> impl IntoElement {
+        gpui::canvas(
+            |_, _, _| (),
+            move |bounds, (), window, _| {
+                let cx = f32::from(bounds.origin.x) + f32::from(bounds.size.width) * 0.5;
+                let cy = f32::from(bounds.origin.y) + f32::from(bounds.size.height) * 0.5;
+                let half_w = 3.8_f32;
+                let half_h = 2.4_f32;
+                let mut builder = gpui::PathBuilder::fill();
+                if open {
+                    builder.move_to(gpui::point(px(cx - half_w), px(cy + half_h)));
+                    builder.line_to(gpui::point(px(cx + half_w), px(cy + half_h)));
+                    builder.line_to(gpui::point(px(cx), px(cy - half_h)));
+                } else {
+                    builder.move_to(gpui::point(px(cx - half_w), px(cy - half_h)));
+                    builder.line_to(gpui::point(px(cx + half_w), px(cy - half_h)));
+                    builder.line_to(gpui::point(px(cx), px(cy + half_h)));
+                }
+                builder.close();
+                if let Ok(path) = builder.build() {
+                    window.paint_path(path, color);
+                }
+            },
+        )
+        .w(px(10.0))
+        .h(px(10.0))
+        .flex_none()
+    }
+
     /// Single-row mobile Compare bar packing all graphs into one dropdown
-    /// and all mode/zoom/action/display options into one `Options` dropdown.
-    fn render_mobile_compare_bar(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+    /// and all mode/zoom/action/display options into a matching `Options` dropdown.
+    fn render_mobile_compare_bar(
+        &self,
+        complete: bool,
+        paste: Stateful<Div>,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let theme = cx.theme();
+        let open = self.compare.controls_open;
+        let chevron_color = if open { theme.accent } else { theme.text_muted };
+        let toggle_a11y = cx.entity().downgrade();
+        let options_trigger = div()
+            .id("compare-edit")
+            .debug_selector(|| "compare-edit".into())
+            .role(Role::Button)
+            .aria_label(if open { "Hide options" } else { "Options" })
+            .aria_expanded(open)
+            .tab_index(0)
+            .h(gpui_ui_kit::ComponentSize::Sm.control_height_rems(&cx.design()))
+            .px_2()
+            .rounded_md()
+            .border_1()
+            .border_color(if open { theme.accent } else { theme.border })
+            .bg(if open {
+                theme.accent_muted
+            } else {
+                theme.surface
+            })
+            .text_sm()
+            .text_color(if open {
+                theme.accent
+            } else {
+                theme.text_primary
+            })
+            .cursor_pointer()
+            .hover(|el| el.border_color(theme.border_hover))
+            .flex()
+            .items_center()
+            .gap_2()
+            .on_click(cx.listener(|app, _, _, cx| {
+                app.compare.controls_open = !app.compare.controls_open;
+                if app.compare.controls_open {
+                    app.close_display_panel();
+                }
+                app.compare.picker = None;
+                app.compare.inspection.clear_plot_fields();
+                cx.notify();
+            }))
+            .on_a11y_action(AccessibleAction::Click, move |_, _, cx| {
+                let _ = toggle_a11y.update(cx, |app, cx| {
+                    app.compare.controls_open = !app.compare.controls_open;
+                    if app.compare.controls_open {
+                        app.close_display_panel();
+                    }
+                    app.compare.picker = None;
+                    app.compare.inspection.clear_plot_fields();
+                    cx.notify();
+                });
+            })
+            .child("Options")
+            .child(Self::dropdown_chevron(open, chevron_color));
         div()
             .id("compare-mobile-bar")
             .debug_selector(|| "compare-mobile-bar".into())
+            .relative()
             .w_full()
             .flex()
             .items_center()
@@ -1232,11 +1323,25 @@ impl SpinoramaApp {
                     .min_w_0()
                     .child(self.graph_select(cx).size(gpui_ui_kit::SelectSize::Sm)),
             )
-            .child(
-                div()
-                    .flex_none()
-                    .child(self.compare_edit_button(self.compare.controls_open, cx)),
-            )
+            .child(div().flex_none().child(options_trigger))
+            .when(complete && open, |el| {
+                el.child(
+                    gpui::deferred(
+                        div()
+                            .absolute()
+                            .top_full()
+                            .left_0()
+                            .right_0()
+                            .mt_1()
+                            .shadow_lg()
+                            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                                cx.stop_propagation();
+                            })
+                            .child(self.render_mobile_compare_options_panel(paste, cx)),
+                    )
+                    .with_priority(1),
+                )
+            })
     }
 
     /// Mobile Compare options dropdown contents: view mode, inspection, full screen,
@@ -1441,28 +1546,50 @@ impl SpinoramaApp {
         // On mobile, pack all graphs into one dropdown and all options into a second dropdown
         // on a single compact row above the full-width chart.
         let phone = super::use_phone_display(self.content_width);
+        let mut bar_paste = Some(paste);
         div()
             .flex()
             .flex_col()
             .gap_2()
             .child(measurements_bar)
-            .when(phone, |el| el.child(self.render_mobile_compare_bar(cx)))
+            .when(phone, |el| {
+                let paste = if complete { bar_paste.take() } else { None };
+                el.child(self.render_mobile_compare_bar(
+                    complete,
+                    paste.unwrap_or_else(|| {
+                        Self::plot_control_action(
+                            "compare-paste-link",
+                            Button::new(
+                                "compare-paste-link",
+                                self.tr(crate::strings::Text::PasteLink),
+                            )
+                            .size(ButtonSize::Sm)
+                            .variant(ButtonVariant::Secondary),
+                            "Paste link",
+                            cx,
+                            |app, _, cx| app.paste_comparison(cx),
+                        )
+                    }),
+                    cx,
+                ))
+            })
             .when(!phone, |el| {
                 el.child(self.render_comparison_graph_pills(cx))
             })
-            .when(self.compare.controls_open || !complete, |el| {
-                if phone {
-                    el.child(self.render_mobile_compare_options_panel(paste, cx))
-                } else {
-                    el.child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_2()
-                            .child(self.render_comparison_options_panel(cx))
-                            .child(div().flex().flex_wrap().gap_2().child(paste)),
-                    )
-                }
+            .when(!complete && phone, |el| {
+                let paste = bar_paste.take().expect("paste action available");
+                el.child(self.render_mobile_compare_options_panel(paste, cx))
+            })
+            .when(!phone && (self.compare.controls_open || !complete), |el| {
+                let paste = bar_paste.take().expect("paste action available");
+                el.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(self.render_comparison_options_panel(cx))
+                        .child(div().flex().flex_wrap().gap_2().child(paste)),
+                )
             })
             .when_some(self.compare.link_error.clone(), |el, error| {
                 el.child(

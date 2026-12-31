@@ -872,16 +872,14 @@ impl SpinoramaApp {
         let ranking = &self.analysis.ranking;
         let search = &ranking.search;
         let theme = cx.theme();
-        let (rows, status, valid) = match search.search(catalog, &ranking.query) {
+        let (rows, error_status) = match search.search(catalog, &ranking.query) {
             Ok(rows) => {
-                let status = match rows.len() {
-                    0 => "No speakers match these filters.".into(),
-                    1 => "1 speaker".into(),
-                    count => format!("{count} speakers"),
-                };
-                (rows, status, true)
+                let empty = rows
+                    .is_empty()
+                    .then(|| "No speakers match these filters.".to_owned());
+                (rows, empty)
             }
-            Err(error) => (Vec::new(), error, false),
+            Err(error) => (Vec::new(), Some(error)),
         };
         let count = rows.len();
         let metrics_width: f32 = RANKING_METRICS.iter().map(|(_, _, width)| width).sum();
@@ -893,33 +891,22 @@ impl SpinoramaApp {
             - RANKING_REVIEW_MIN_WIDTH;
         let compact = spare_width < 0.;
         let review_width = RANKING_REVIEW_MIN_WIDTH + (spare_width * 0.4).clamp(0., 112.);
-        let status = if compact {
-            format!("{status} · Default measurements")
-        } else {
-            format!("{status} · Default measurement in bold")
-        };
         div()
             .size_full()
             .flex()
             .flex_col()
             .gap_1()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        div()
-                            .id("ranking-result-count")
-                            .role(Role::Group)
-                            .aria_label(status.clone())
-                            .flex_1()
-                            .text_sm()
-                            .text_color(theme.text_secondary)
-                            .child(status),
-                    )
-                    .when(valid, |el| el.children(self.ranking_link_button(cx))),
-            )
+            .when_some(error_status, |el, status| {
+                el.child(
+                    div()
+                        .id("ranking-result-count")
+                        .role(Role::Group)
+                        .aria_label(status.clone())
+                        .text_sm()
+                        .text_color(theme.text_secondary)
+                        .child(status),
+                )
+            })
             .when(count > 0, |el| {
                 // The full comparison table needs more width than the compact result view.
                 const PAGE_SIZE: usize = 20;
@@ -1138,14 +1125,29 @@ impl SpinoramaApp {
             })
     }
 
-    fn ranking_link_button(&self, cx: &mut Context<Self>) -> Option<gpui::Stateful<Div>> {
+    pub(super) fn ranking_link_button(
+        &self,
+        compact: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::Stateful<Div>> {
+        let catalog = self.catalog.as_ref()?;
         let ranking = &self.analysis.ranking;
+        if ranking.search.search(catalog, &ranking.query).is_err() {
+            return None;
+        }
         let url = links::speaker_search_url("scores.html", &ranking.search, &ranking.query)?;
         Some(self.website_link_button(
             "ranking-copy-link",
             url,
-            |action| {
-                Button::new("ranking-copy-link", action.label()).variant(ButtonVariant::Secondary)
+            move |action| {
+                let label = if compact {
+                    action.compact_label()
+                } else {
+                    action.label()
+                };
+                Button::new("ranking-copy-link", label)
+                    .size(gpui_ui_kit::ButtonSize::Sm)
+                    .variant(ButtonVariant::Secondary)
             },
             cx,
         ))

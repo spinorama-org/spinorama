@@ -1341,16 +1341,9 @@ impl SpinoramaApp {
             .aria_expanded(false)
         });
         let save = self.save_display_button(cx);
-        let control_btn_size = if display_panel {
-            ButtonSize::Md
-        } else {
-            ButtonSize::Sm
-        };
-        let gear_size = if display_panel {
-            gpui_ui_kit::IconButtonSize::Md
-        } else {
-            gpui_ui_kit::IconButtonSize::Sm
-        };
+        let control_btn_size = ButtonSize::Sm;
+        // Match `SelectSize::Sm` height (28 px) so the gear icon aligns with the graph dropdown.
+        let gear_size = gpui_ui_kit::IconButtonSize::Sm;
         let reset = self.reset_display_button(control_btn_size, cx);
         if display_panel || !fits_inline {
             let controls = menus

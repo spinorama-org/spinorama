@@ -991,11 +991,10 @@ impl SpinoramaApp {
         } else {
             format!("Filters ({filter_count})")
         };
-        let status = match (error, count) {
-            (Some(error), _) => error.into(),
-            (None, 0) => "No headphones match your search.".into(),
-            (None, 1) => "1 headphone".into(),
-            (None, count) => format!("{count} headphones"),
+        let error_status = match (error, count) {
+            (Some(error), _) => Some(error.to_owned()),
+            (None, 0) => Some("No headphones match your search.".to_owned()),
+            _ => None,
         };
         let (other_list, switch_label) = if ranking {
             (HeadphoneList::Browse, "Browse headphones")
@@ -1072,22 +1071,7 @@ impl SpinoramaApp {
                                 cx.notify();
                             },
                         ))
-                    }),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        div()
-                            .id("headphone-result-count")
-                            .role(Role::Group)
-                            .aria_label(status.clone())
-                            .flex_1()
-                            .text_color(theme.text_secondary)
-                            .child(status),
-                    )
+                    })
                     .when_some(share, |row, url| {
                         row.child(self.website_link_button(
                             "headphone-copy-list",
@@ -1100,6 +1084,16 @@ impl SpinoramaApp {
                         ))
                     }),
             )
+            .when_some(error_status, |el, status| {
+                el.child(
+                    div()
+                        .id("headphone-result-count")
+                        .role(Role::Group)
+                        .aria_label(status.clone())
+                        .text_color(theme.text_secondary)
+                        .child(status),
+                )
+            })
             .when(count > 0, |el| {
                 let total_pages = count.div_ceil(HEADPHONE_PAGE_SIZE).max(1);
                 let page = search.page.clamp(1, total_pages);
@@ -1779,41 +1773,35 @@ impl SpinoramaApp {
         let toggle = cx.entity().downgrade();
         let change = toggle.clone();
         let highlight = toggle.clone();
-        field
-            .flex()
-            .items_center()
-            .gap_1()
-            .child(
-                div().flex_1().min_w_0().child(
-                    Select::new("headphone-graph-picker")
-                        .aria_label("Headphone graph")
-                        .is_open(self.graph_dropdown_open)
-                        .highlighted_index(self.menu_highlight.or(Some(selected)))
-                        .options(options)
-                        .selected(selected.to_string())
-                        .on_highlight(move |index, _, cx| {
-                            let _ = highlight.update(cx, |app, _| app.menu_highlight = index);
-                        })
-                        .on_toggle(move |open, _, cx| {
-                            let _ = toggle.update(cx, |app, cx| {
-                                app.set_graph_dropdown_open(open);
-                                if open {
-                                    app.menu_highlight = Some(selected);
-                                }
-                                cx.notify();
-                            });
-                        })
-                        .on_change(move |value, _, cx| {
-                            if let Some(&kind) =
-                                value.parse::<usize>().ok().and_then(|i| kinds.get(i))
-                            {
-                                let _ = change
-                                    .update(cx, |app, cx| app.select_headphone_graph(kind, cx));
+        field.flex().items_center().gap_1().child(
+            div().flex_1().min_w_0().child(
+                Select::new("headphone-graph-picker")
+                    .aria_label("Headphone graph")
+                    .is_open(self.graph_dropdown_open)
+                    .highlighted_index(self.menu_highlight.or(Some(selected)))
+                    .options(options)
+                    .selected(selected.to_string())
+                    .on_highlight(move |index, _, cx| {
+                        let _ = highlight.update(cx, |app, _| app.menu_highlight = index);
+                    })
+                    .on_toggle(move |open, _, cx| {
+                        let _ = toggle.update(cx, |app, cx| {
+                            app.set_graph_dropdown_open(open);
+                            if open {
+                                app.menu_highlight = Some(selected);
                             }
-                        }),
-                ),
-            )
-            .child(self.graph_search_button(cx))
+                            cx.notify();
+                        });
+                    })
+                    .on_change(move |value, _, cx| {
+                        if let Some(&kind) = value.parse::<usize>().ok().and_then(|i| kinds.get(i))
+                        {
+                            let _ =
+                                change.update(cx, |app, cx| app.select_headphone_graph(kind, cx));
+                        }
+                    }),
+            ),
+        )
     }
 
     fn render_headphone_detail(&self, cx: &mut Context<Self>) -> Div {
@@ -2347,7 +2335,6 @@ mod tests {
                 .update(&mut cx, |_, window, _| window.debug_a11y_tree_json())
                 .unwrap()
                 .expect("enabled accessibility tree");
-            assert!(tree.contains("1 headphone"), "{tree}");
             assert!(tree.contains("Browse headphones"), "{tree}");
         }
         click(&mut cx, "headphone-filter-button");

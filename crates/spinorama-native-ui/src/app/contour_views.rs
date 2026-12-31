@@ -1107,6 +1107,14 @@ impl SpinoramaApp {
         let surface_sidebar = (view == ContourView::Surface && compact
             || view == ContourView::Globe)
             && self.content_width >= 2.0 * inspection_width;
+        // On wide landscape desktop views, place the 3D surface colorbar vertically
+        // flush on the right edge (half-width bar, minimal margin); on portrait phones
+        // and compact layouts, keep it horizontally below the graph.
+        let side_surface_colorbar = view == ContourView::Surface
+            && surface_colorbar
+            && !surface_sidebar
+            && self.content_width >= 680.0
+            && self.content_width > self.content_height;
         let camera_in_header = self.surface_camera_in_header();
         let scale_font = 11.0 * display.text_size.scale();
         let scale_width = if surface_sidebar {
@@ -1123,7 +1131,7 @@ impl SpinoramaApp {
                 scale_width * 0.65
             },
             scale_font,
-            9.0,
+            if side_surface_colorbar { 9.0 } else { 8.0 },
             (!surface_sidebar && !relative).then_some(ds.spacing.control_gap),
         );
         let header = if self.has_full_plot_picker() {
@@ -1249,13 +1257,20 @@ impl SpinoramaApp {
                 unreachable!("radiation returns before measuring the contour")
             }
             ContourView::Surface => {
+                let side_bar_col = if side_surface_colorbar {
+                    super::vertical_colorbar_column(scale_layout.thickness(), scale_font)
+                } else {
+                    0.0
+                };
                 let available_width = self.content_width
                     - if surface_sidebar {
                         inspection_width + f32::from(gap)
+                    } else if side_surface_colorbar {
+                        side_bar_col + 6.0
                     } else {
                         0.0
                     };
-                let legend_height = if surface_colorbar {
+                let legend_height = if surface_colorbar && !side_surface_colorbar {
                     scale_layout.height() + ds.spacing.control_gap
                 } else {
                     0.0
@@ -1269,31 +1284,60 @@ impl SpinoramaApp {
                     (self.content_height - 124.0 - legend_height - controls_height).max(160.0)
                 };
                 let min_h = if surface_sidebar { 128.0 } else { 160.0 };
+                let surface_aspect = if surface_sidebar {
+                    super::frequency_panel::LANDSCAPE_SURFACE_3D_ASPECT
+                } else {
+                    super::frequency_panel::surface_3d_aspect(
+                        self.content_width,
+                        self.content_height,
+                    )
+                };
                 let (surface_w, height) = spinorama_dsp::plot_style::fit_aspect_box(
                     available_width,
                     max_height,
-                    spinorama_dsp::plot_style::SURFACE_3D_ASPECT,
+                    surface_aspect,
                     min_h,
                 );
                 let surface_w = surface_w.max(available_width.min(200.0));
+                let field = div()
+                    .id("contour-surface-field")
+                    .debug_selector(|| "contour-surface-field".into())
+                    .relative()
+                    .overflow_hidden()
+                    .w(px(surface_w))
+                    .h(px(height))
+                    .child(if render_failed {
+                        self.render_3d_fallback(view, cx)
+                    } else {
+                        self.render_surface_3d_plot(!camera_in_header, cx)
+                    });
+                let side_bar = side_surface_colorbar.then(|| {
+                    let vertical_layout = super::ColorbarLayout::new(
+                        display,
+                        height,
+                        (height * 0.68).clamp(80.0, 280.0),
+                        scale_font,
+                        9.0,
+                        None,
+                    );
+                    super::render_vertical_colorbar(
+                        vertical_layout,
+                        colors,
+                        height,
+                        side_bar_col,
+                        true,
+                        &theme,
+                    )
+                });
                 div()
                     .w_full()
                     .flex()
+                    .items_center()
                     .justify_center()
-                    .child(
-                        div()
-                            .id("contour-surface-field")
-                            .debug_selector(|| "contour-surface-field".into())
-                            .relative()
-                            .overflow_hidden()
-                            .w(px(surface_w))
-                            .h(px(height))
-                            .child(if render_failed {
-                                self.render_3d_fallback(view, cx)
-                            } else {
-                                self.render_surface_3d_plot(!camera_in_header, cx)
-                            }),
-                    )
+                    .gap(px(4.0))
+                    .when(side_surface_colorbar, |el| el.pr(px(2.0)))
+                    .child(field)
+                    .children(side_bar)
                     .into_any_element()
             }
         };
@@ -1350,7 +1394,7 @@ impl SpinoramaApp {
                 cx,
                 |app| app.contour_inspection.point = None,
             ));
-        let colorbar = surface_colorbar.then(|| {
+        let colorbar = (surface_colorbar && !side_surface_colorbar).then(|| {
             super::render_contour_colorbar(
                 scale_layout,
                 true,

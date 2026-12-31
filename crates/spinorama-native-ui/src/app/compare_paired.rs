@@ -165,7 +165,7 @@ pub(super) fn paired_data_views(
                             billboard_labels: false,
                             spherical: false,
                             camera_bits: [
-                                4.6_f32.to_bits(),
+                                4.0_f32.to_bits(),
                                 45.0_f32.to_bits(),
                                 30.0_f32.to_bits(),
                             ],
@@ -184,10 +184,15 @@ pub(super) fn paired_data_views(
                             elements[index] = Some((created.clone(), config_key));
                             created
                         };
+                        let surface_aspect = if wide {
+                            super::frequency_panel::LANDSCAPE_SURFACE_3D_ASPECT
+                        } else {
+                            super::frequency_panel::PORTRAIT_SURFACE_3D_ASPECT
+                        };
                         let (surface_w, surface_h) = spinorama_dsp::plot_style::fit_aspect_box(
                             pane_width,
                             plot_height,
-                            spinorama_dsp::plot_style::SURFACE_3D_ASPECT,
+                            surface_aspect,
                             160.0,
                         );
                         let scroll_state = surface_state.clone();

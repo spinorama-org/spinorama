@@ -584,7 +584,11 @@ impl SpinoramaApp {
             )
             .aria_label("Graph type")
             .size(gpui_ui_kit::SelectSize::Sm)
-            .width(self.content_width.min(260.0))
+            .width(if super::use_phone_display(self.content_width) {
+                (self.content_width - 170.0).clamp(136.0, 200.0)
+            } else {
+                self.content_width.min(260.0)
+            })
         });
         let columns_picker = (graphs.len() > 1
             && fitted_columns(GalleryColumns::Four, self.content_width, gap) > 1)

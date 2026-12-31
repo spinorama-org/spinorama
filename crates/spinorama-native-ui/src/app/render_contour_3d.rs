@@ -16,7 +16,7 @@ use gpui_ui_kit::theme::{Theme, ThemeExt};
 /// Vertical phone / portrait layouts and narrow containers place the colorbar
 /// underneath so the 3D view keeps full horizontal width.
 pub(super) fn surface_3d_side_colorbar(width: f32, height: f32, portrait_viewport: bool) -> bool {
-    !portrait_viewport && width >= 480.0 && width > height
+    !portrait_viewport && width >= 420.0 && width > height
 }
 
 /// Wraps a 3D surface viewport with a slim responsive SPL colorbar:
@@ -50,7 +50,7 @@ pub(super) fn render_surface_3d_with_colorbar(
     };
     let gap = 4.0_f32;
     if surface_3d_side_colorbar(width, height, portrait_viewport) {
-        let auto_thickness = 10.0_f32;
+        let auto_thickness = 9.0_f32;
         let colorbar_layout = ColorbarLayout::new(
             display,
             height,
@@ -163,7 +163,7 @@ impl SpinoramaApp {
         } else {
             0
         };
-        let show_colorbar = self.chart_only;
+        let show_colorbar = false;
         let config_key = Surface3DConfigKey {
             colormap: display.contour_palette,
             color_bands,
@@ -288,8 +288,10 @@ impl SpinoramaApp {
         };
 
         // Headless (chart-only) pictures carry the payload title and
-        // no interactive controls.
+        // no interactive controls, using the same slim responsive colorbar.
         if self.chart_only {
+            let chart_w = self.content_width.max(240.0);
+            let chart_h = (self.content_height - 40.0).max(200.0);
             return div()
                 .size_full()
                 .flex()
@@ -302,14 +304,28 @@ impl SpinoramaApp {
                         .text_color(theme.text_primary)
                         .child(self.title_override.clone().unwrap_or_default()),
                 )
-                .child(surface_view);
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .child(render_surface_3d_with_colorbar(
+                            surface_view,
+                            (chart_w, chart_h),
+                            chart_h >= chart_w,
+                            display,
+                            &theme,
+                        )),
+                );
         }
 
         if !interactive_contour {
+            let aspect =
+                super::frequency_panel::surface_3d_aspect(self.content_width, self.content_height);
             let (standalone_w, standalone_h) = spinorama_dsp::plot_style::fit_aspect_box(
                 self.content_width,
                 (self.content_height - 80.0).max(200.0),
-                spinorama_dsp::plot_style::SURFACE_3D_ASPECT,
+                aspect,
                 200.0,
             );
             return div()
@@ -358,9 +374,9 @@ impl SpinoramaApp {
 pub(super) fn surface_frame_points(mesh_x: [f32; 2]) -> impl Iterator<Item = [f32; 3]> {
     // The Cartesian renderer uses x/z in [-1, 1] and y in [-0.5, 0.5].
     // Ticks extend 0.15 units past the grid. Titles project a little farther out.
-    const TICK_EDGE: f32 = 1.15;
-    const TITLE_EDGE: f32 = 1.4;
-    const ANGLE_TITLE_EDGE: f32 = 1.3;
+    const TICK_EDGE: f32 = 1.12;
+    const TITLE_EDGE: f32 = 1.24;
+    const ANGLE_TITLE_EDGE: f32 = 1.18;
     let left = mesh_x[0].min(-TICK_EDGE);
     let right = mesh_x[1].max(TICK_EDGE);
     let corners = [left, right].into_iter().flat_map(|x| {
@@ -403,7 +419,7 @@ fn fit_surface(
     let [target_x, target_y, target_z] = camera.target.to_array();
 
     // A centered axis title needs about half its width beyond its anchor.
-    const LABEL_GUTTER: f32 = 20.0;
+    const LABEL_GUTTER: f32 = 12.0;
     let gutter = (LABEL_GUTTER * text_scale).min(width.min(height) * 0.2);
     let slope_per_pixel = (camera.fov / 2.0).tan() / height;
     let horizontal = slope_per_pixel * (width - 2.0 * gutter);
@@ -508,7 +524,8 @@ mod surface_3d_colorbar_tests {
         assert!(!surface_3d_side_colorbar(390.0, 310.0, true));
         assert!(!surface_3d_side_colorbar(540.0, 340.0, true));
         assert!(!surface_3d_side_colorbar(420.0, 420.0, false));
-        // Wide landscape desktop card -> slim vertical bar flush on the right.
+        // Wide landscape desktop card / side-by-side compare pane -> slim vertical bar on the right.
+        assert!(surface_3d_side_colorbar(440.0, 320.0, false));
         assert!(surface_3d_side_colorbar(560.0, 350.0, false));
         assert!(surface_3d_side_colorbar(960.0, 540.0, false));
     }

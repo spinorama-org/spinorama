@@ -1395,6 +1395,11 @@ impl SpinoramaApp {
                         ),
                 )
             })
+            .when(ranking && have_catalog, |el| {
+                el.children(
+                    self.ranking_link_button(super::use_phone_display(self.content_width), cx),
+                )
+            })
             .when(
                 !ranking && !super::use_phone_display(self.content_width),
                 |el| {
@@ -1450,15 +1455,18 @@ impl SpinoramaApp {
             .when(!self.desktop_rail_visible, |el| {
                 el.child(self.menu_button(cx))
             })
-            .when(ranking, |el| {
-                el.child(
-                    div()
-                        .flex_none()
-                        .text_sm()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child("Ranking"),
-                )
-            })
+            .when(
+                ranking && !super::use_phone_display(self.content_width),
+                |el| {
+                    el.child(
+                        div()
+                            .flex_none()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("Ranking"),
+                    )
+                },
+            )
             .when(
                 !ranking && !self.desktop_rail_visible && self.content_width >= 640.,
                 |el| {

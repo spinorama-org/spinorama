@@ -842,8 +842,6 @@ impl SpinoramaApp {
         let app = cx.entity().downgrade();
         let toggle = app.clone();
         let highlight = app.clone();
-        let show_search_button =
-            native && !(self.content_width < 380.0 && self.contour_view().is_some());
         let mut picker = gpui_ui_kit::Select::new("speaker-graph-picker")
             .aria_label("Graph")
             .size(gpui_ui_kit::SelectSize::Sm)
@@ -880,16 +878,14 @@ impl SpinoramaApp {
                 });
             });
         // Size the Select explicitly on narrow phones so its trigger never
-        // overflows onto the adjacent search icon or directivity dropdowns.
+        // overflows onto the adjacent directivity dropdowns or gear icon.
         let fixed_phone_width = if self.content_width < 500.0 {
             let reserved = if self.contour_view().is_some() {
-                216.0
-            } else if show_search_button {
-                124.0
+                188.0
             } else {
-                84.0
+                56.0
             };
-            let picker_w = (self.content_width - reserved).clamp(96.0, 260.0);
+            let picker_w = (self.content_width - reserved).clamp(96.0, 320.0);
             picker = picker.width(picker_w);
             Some(picker_w)
         } else {
@@ -909,9 +905,6 @@ impl SpinoramaApp {
             .items_center()
             .gap_1()
             .child(picker_slot)
-            .when(show_search_button, |el| {
-                el.child(self.graph_search_button(cx))
-            })
     }
 
     pub(super) fn render_welcome(&self, cx: &mut Context<Self>) -> Div {

@@ -572,7 +572,9 @@ impl SpinoramaApp {
             .gap_1()
             .child(row("Theme", theme_toggle))
             .child(row("Units", units))
-            .child(row("Columns", columns))
+            .when(!super::use_phone_display(self.content_width), |el| {
+                el.child(row("Columns", columns))
+            })
     }
 
     fn navigation_item(
@@ -1391,6 +1393,58 @@ impl SpinoramaApp {
             .when(self.palette_open && !self.uses_mobile_palette(), |el| {
                 el.child(self.render_command_palette(cx))
             })
+    }
+
+    /// Crisp vector `<` / `>` navigation chevron matching the weight and size
+    /// of the adjacent menu and home icons without relying on small text arrows.
+    fn nav_chevron(
+        pointing_right: bool,
+        box_px: f32,
+        stroke: f32,
+        color: gpui::Rgba,
+    ) -> AnyElement {
+        gpui::canvas(
+            |_, _, _| (),
+            move |bounds, (), window, _| {
+                let cx = f32::from(bounds.origin.x) + f32::from(bounds.size.width) * 0.5;
+                let cy = f32::from(bounds.origin.y) + f32::from(bounds.size.height) * 0.5;
+                let half_h = box_px * 0.34;
+                let half_w = box_px * 0.22;
+                let mut builder = gpui::PathBuilder::stroke(px(stroke));
+                if pointing_right {
+                    builder.move_to(gpui::point(px(cx - half_w), px(cy - half_h)));
+                    builder.line_to(gpui::point(px(cx + half_w), px(cy)));
+                    builder.line_to(gpui::point(px(cx - half_w), px(cy + half_h)));
+                } else {
+                    builder.move_to(gpui::point(px(cx + half_w), px(cy - half_h)));
+                    builder.line_to(gpui::point(px(cx - half_w), px(cy)));
+                    builder.line_to(gpui::point(px(cx + half_w), px(cy + half_h)));
+                }
+                if let Ok(path) = builder.build() {
+                    window.paint_path(path, color);
+                }
+            },
+        )
+        .w(px(box_px))
+        .h(px(box_px))
+        .flex_none()
+        .into_any_element()
+    }
+
+    fn back_chevron_button(&self, label: String, cx: &mut Context<Self>) -> Stateful<Div> {
+        let color = cx.theme().text_primary;
+        Self::icon_control_action(
+            "navigation-back",
+            IconButton::with_child(
+                "navigation-back-button",
+                Self::nav_chevron(false, 20.0, 2.4, color),
+            )
+            .variant(IconButtonVariant::Ghost)
+            .size(IconButtonSize::Md),
+            label,
+            cx,
+            Self::navigate_back,
+        )
     }
 
     pub(super) fn menu_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -2507,15 +2561,7 @@ impl SpinoramaApp {
                 self.back_destination()
                     .filter(|(_, target)| self.page != Page::Compare || *target != Page::Browse),
                 |first, (label, _)| {
-                    first.child(Self::plot_control_action(
-                        "navigation-back",
-                        Button::new("navigation-back", "←")
-                            .variant(ButtonVariant::Ghost)
-                            .size(ButtonSize::Sm),
-                        format!("Back to {label}"),
-                        cx,
-                        Self::navigate_back,
-                    ))
+                    first.child(self.back_chevron_button(format!("Back to {label}"), cx))
                 },
             )
             .when(!compact_product && !self.desktop_rail_visible, |first| {
@@ -2528,23 +2574,49 @@ impl SpinoramaApp {
                 )
             })
             .when(self.desktop_rail_visible, |first| {
+                let back_enabled = self.history.can_go_back();
+                let fwd_enabled = self.history.can_go_forward();
                 first
-                    .child(Self::plot_control_action(
+                    .child(Self::icon_control_action(
                         "history-back",
-                        Button::new("history-back", "‹")
-                            .variant(ButtonVariant::Ghost)
-                            .size(ButtonSize::Sm)
-                            .disabled(!self.history.can_go_back()),
+                        IconButton::with_child(
+                            "history-back-button",
+                            Self::nav_chevron(
+                                false,
+                                16.0,
+                                2.0,
+                                if back_enabled {
+                                    theme.text_primary
+                                } else {
+                                    theme.text_muted
+                                },
+                            ),
+                        )
+                        .variant(IconButtonVariant::Ghost)
+                        .size(IconButtonSize::Sm)
+                        .disabled(!back_enabled),
                         "Go back in history",
                         cx,
                         Self::history_back,
                     ))
-                    .child(Self::plot_control_action(
+                    .child(Self::icon_control_action(
                         "history-forward",
-                        Button::new("history-forward", "›")
-                            .variant(ButtonVariant::Ghost)
-                            .size(ButtonSize::Sm)
-                            .disabled(!self.history.can_go_forward()),
+                        IconButton::with_child(
+                            "history-forward-button",
+                            Self::nav_chevron(
+                                true,
+                                16.0,
+                                2.0,
+                                if fwd_enabled {
+                                    theme.text_primary
+                                } else {
+                                    theme.text_muted
+                                },
+                            ),
+                        )
+                        .variant(IconButtonVariant::Ghost)
+                        .size(IconButtonSize::Sm)
+                        .disabled(!fwd_enabled),
                         "Go forward in history",
                         cx,
                         Self::history_forward,
@@ -2650,8 +2722,12 @@ impl SpinoramaApp {
                     ));
                 let sections = self.product_sections(true, self.headphone_section, None, cx);
                 if path_width < Self::STACK_SECTIONS {
+                    let trailing_display = display_button.take();
+                    let trailing_help = help_button.take();
+                    let has_trailing = trailing_display.is_some() || trailing_help.is_some();
                     let row2 = row()
-                        .justify_between()
+                        .when(has_trailing, |r| r.justify_between())
+                        .when(!has_trailing, |r| r.justify_center())
                         .child(
                             div()
                                 .id("headphone-sections-scroll")
@@ -2659,15 +2735,17 @@ impl SpinoramaApp {
                                 .overflow_x_scroll()
                                 .child(sections),
                         )
-                        .child(
-                            div()
-                                .flex_none()
-                                .flex()
-                                .items_center()
-                                .gap_1()
-                                .children(display_button.take())
-                                .children(help_button.take()),
-                        );
+                        .when(has_trailing, |r| {
+                            r.child(
+                                div()
+                                    .flex_none()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .children(trailing_display)
+                                    .children(trailing_help),
+                            )
+                        });
                     bar = bar.child(first).child(row2);
                 } else {
                     bar = bar.child(first.child(Self::path_separator(cx)).child(sections));
@@ -2731,6 +2809,7 @@ impl SpinoramaApp {
                     bar = bar.child(first).child(
                         row()
                             .id("speaker-sections-scroll")
+                            .justify_center()
                             .overflow_x_scroll()
                             .child(sections),
                     );
@@ -2855,11 +2934,12 @@ impl SpinoramaApp {
                 self.back_destination()
                     .filter(|(_, target)| self.page != Page::Compare || *target != Page::Browse),
                 |el, (label, _)| {
-                    let back = if self.product_path_section().is_some()
+                    if self.product_path_section().is_some()
                         && !super::use_phone_display(self.content_width)
                     {
-                        Button::new("navigation-back", "←").size(ButtonSize::Sm)
-                    } else if compact_statistics {
+                        return el.child(self.back_chevron_button(label.to_owned(), cx));
+                    }
+                    let back = if compact_statistics {
                         Button::new("navigation-back", "Back")
                             .size(ButtonSize::Sm)
                             .icon_left("‹")

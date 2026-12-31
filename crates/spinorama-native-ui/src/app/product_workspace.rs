@@ -1,6 +1,6 @@
 // Rust guideline compliant 2026-10-09
 
-use gpui::{Context, Div, FontWeight, div, prelude::*, px};
+use gpui::{Context, Div, FontWeight, div, prelude::*};
 use gpui_ui_kit::{Button, ButtonSize, ButtonVariant, theme::ThemeExt};
 
 use super::{SpinoramaApp, navigation::Page};
@@ -155,36 +155,9 @@ impl SpinoramaApp {
             .child(self.graph_eq_gallery(cx))
     }
 
-    pub(super) fn graph_search_button(&self, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
-        Self::icon_control_action(
-            "open-graph-search",
-            gpui_ui_kit::IconButton::with_child(
-                "open-graph-search-button",
-                super::icons::WebsiteIcon::Search
-                    .element(px(14.0))
-                    .text_color(cx.theme().text_secondary),
-            )
-            .variant(gpui_ui_kit::IconButtonVariant::Outline)
-            .size(gpui_ui_kit::IconButtonSize::Sm),
-            "Search graphs",
-            cx,
-            |app, window, cx| {
-                super::navigation::dismiss_text_input(window, cx);
-                app.graph_dropdown_open = false;
-                app.close_display_panel();
-                app.graph_search = Some(String::new());
-                cx.notify();
-            },
-        )
-    }
-
     pub(super) fn close_graph_search(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
         self.graph_search = None;
         super::navigation::dismiss_text_input(window, cx);
-        window.focus(
-            &Button::focus_handle_for("open-graph-search-button", cx),
-            cx,
-        );
         cx.notify();
     }
 

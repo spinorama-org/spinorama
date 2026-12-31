@@ -678,7 +678,24 @@ mod tests {
         cx.simulate_window_resize(window.into(), size(px(390.0), px(844.0)));
         let mut phone = VisualTestContext::from_window(window.into(), cx);
         phone.run_until_parked();
-        click(&mut phone, "open-graph-search");
+        // Redundant graph-search icon is removed from the options bar, and the gear icon
+        // matches the height of the graph dropdown.
+        assert!(phone.debug_bounds("open-graph-search").is_none());
+        let dropdown = phone
+            .debug_bounds("speaker-graph-select")
+            .expect("graph dropdown");
+        let gear = phone.debug_bounds("phone-display").expect("gear icon");
+        assert!(
+            (f32::from(dropdown.size.height) - f32::from(gear.size.height)).abs() <= 1.5,
+            "dropdown {dropdown:?} and gear {gear:?} heights should match"
+        );
+        window
+            .update(&mut phone, |app, _, cx| {
+                app.graph_search = Some(String::new());
+                cx.notify();
+            })
+            .unwrap();
+        phone.run_until_parked();
         click(&mut phone, "graph-search-input");
         phone.simulate_input("Group Delay");
         phone.run_until_parked();

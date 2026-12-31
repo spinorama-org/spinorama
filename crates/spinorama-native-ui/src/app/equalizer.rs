@@ -596,10 +596,12 @@ impl SpinoramaApp {
         let results = self.eq_names(library);
         let reset = !have_catalog && results.is_err();
         let url = url.filter(|_| results.is_ok());
-        let status = match &results {
-            Ok(names) if names.is_empty() => "No products with EQ match your search.".to_owned(),
-            Ok(names) => format!("{} with EQ presets", names.len()),
-            Err(error) => error.clone(),
+        let error_status = match &results {
+            Ok(names) if names.is_empty() => {
+                Some("No products with EQ match your search.".to_owned())
+            }
+            Ok(_) => None,
+            Err(error) => Some(error.clone()),
         };
         let products: Vec<_> = results
             .unwrap_or_default()
@@ -652,22 +654,43 @@ impl SpinoramaApp {
                         });
                     }),
             ))
-            .when(have_catalog, |el| {
-                el.child(div().flex().child(Self::plot_control_action(
-                    "eq-filters",
-                    Button::new("eq-filters", filters.clone()).variant(ButtonVariant::Secondary),
-                    filters,
-                    cx,
-                    move |app, window, cx| {
-                        dismiss_text_input(window, cx);
-                        app.close_analysis_select();
-                        if let Page::HeadphoneFilters(list) = filter_page {
-                            app.open_headphone_filters(list);
-                        } else {
-                            app.page = filter_page;
-                        }
-                    },
-                )))
+            .when(have_catalog || url.is_some(), |el| {
+                el.child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .when(have_catalog, |row| {
+                            row.child(Self::plot_control_action(
+                                "eq-filters",
+                                Button::new("eq-filters", filters.clone())
+                                    .variant(ButtonVariant::Secondary),
+                                filters,
+                                cx,
+                                move |app, window, cx| {
+                                    dismiss_text_input(window, cx);
+                                    app.close_analysis_select();
+                                    if let Page::HeadphoneFilters(list) = filter_page {
+                                        app.open_headphone_filters(list);
+                                    } else {
+                                        app.page = filter_page;
+                                    }
+                                },
+                            ))
+                        })
+                        .when_some(url, |row, url| {
+                            row.child(self.website_link_button(
+                                "eq-copy-library-link",
+                                url,
+                                |action| {
+                                    Button::new("eq-copy-library-link", action.label())
+                                        .variant(ButtonVariant::Secondary)
+                                },
+                                cx,
+                            ))
+                        }),
+                )
             })
             .when(reset, |el| {
                 el.child(
@@ -693,32 +716,16 @@ impl SpinoramaApp {
                     )),
                 )
             })
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        div()
-                            .id("eq-result-count")
-                            .role(Role::Group)
-                            .aria_label(status.clone())
-                            .flex_1()
-                            .text_color(theme.text_secondary)
-                            .child(status),
-                    )
-                    .when_some(url, |el, url| {
-                        el.child(self.website_link_button(
-                            "eq-copy-library-link",
-                            url,
-                            |action| {
-                                Button::new("eq-copy-library-link", action.label())
-                                    .variant(ButtonVariant::Secondary)
-                            },
-                            cx,
-                        ))
-                    }),
-            )
+            .when_some(error_status, |el, status| {
+                el.child(
+                    div()
+                        .id("eq-result-count")
+                        .role(Role::Group)
+                        .aria_label(status.clone())
+                        .text_color(theme.text_secondary)
+                        .child(status),
+                )
+            })
             .when(count > 0, |el| {
                 el.child(
                     uniform_list("eq-products", count, move |range, _, cx| {

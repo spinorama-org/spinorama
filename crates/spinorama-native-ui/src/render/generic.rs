@@ -231,7 +231,7 @@ pub(crate) const SMALL_GRAPH_WIDTH: f32 = 550.0;
 /// portrait phones), vertical tick numbers stay visible while titles drop so
 /// curves keep horizontal space; desktop 2-per-row gallery cards (~460-600 px)
 /// stay above this threshold and retain full vertical axis titles.
-pub(crate) const COMPACT_AXIS_TITLE_WIDTH: f32 = 450.0;
+pub(crate) const COMPACT_AXIS_TITLE_WIDTH: f32 = 430.0;
 /// Minimum rendered chart width before also hiding vertical axis numbers
 /// and minimizing side margins on very small screens.
 pub(crate) const VERY_SMALL_GRAPH_WIDTH: f32 = 360.0;
@@ -2233,8 +2233,8 @@ mod tests {
         assert!(is_small_graph(549.0));
         assert!(!is_small_graph(550.0));
         assert!(hide_vertical_axis_titles(390.0));
-        assert!(hide_vertical_axis_titles(449.0));
-        assert!(!hide_vertical_axis_titles(450.0));
+        assert!(hide_vertical_axis_titles(429.0));
+        assert!(!hide_vertical_axis_titles(430.0));
         assert!(!hide_vertical_axis_titles(520.0));
         assert!(is_very_small_graph(305.0));
         assert!(is_very_small_graph(359.0));

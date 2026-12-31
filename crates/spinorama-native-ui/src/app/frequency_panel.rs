@@ -12,8 +12,23 @@ pub(super) const MIN_FIELD_HEIGHT: f32 = 96.0;
 pub(super) const COMPACT_HEIGHT: f32 = 360.0;
 // Mirrors `graphSmall = 550` from archived `plot.js`.
 pub(super) const NARROW_PORTRAIT_WIDTH: f32 = 550.0;
-// Taller portrait plot aspect so narrow mobile charts keep readable dB resolution.
-pub(super) const PORTRAIT_PLOT_ASPECT: f32 = 1.25;
+// Standard Spinorama SPL-vs-frequency proportions on narrow portrait screens
+// (slightly narrower than desktop 1.60, avoiding an overly square chart).
+pub(super) const PORTRAIT_PLOT_ASPECT: f32 = 1.55;
+// Taller 3D viewport aspect on portrait/narrow screens so perspective projection
+// is width-constrained and fills the full horizontal width instead of leaving
+// wide blank side margins.
+pub(super) const PORTRAIT_SURFACE_3D_ASPECT: f32 = 0.95;
+// Balanced 3D aspect on wide landscape viewports so the isometric box fills the pane.
+pub(super) const LANDSCAPE_SURFACE_3D_ASPECT: f32 = 1.2;
+
+pub(super) fn surface_3d_aspect(width: f32, height: f32) -> f32 {
+    if width < NARROW_PORTRAIT_WIDTH || height >= width {
+        PORTRAIT_SURFACE_3D_ASPECT
+    } else {
+        LANDSCAPE_SURFACE_3D_ASPECT
+    }
+}
 
 pub(super) fn plot_aspect_for_viewport(width: f32, height: f32, chart_only: bool) -> f32 {
     if !chart_only && width < NARROW_PORTRAIT_WIDTH && height >= width {

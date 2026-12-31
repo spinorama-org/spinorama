@@ -175,9 +175,9 @@ impl SpinoramaApp {
             && available_width >= 680.0
             && available_width > self.content_height;
         let auto_thickness = if side_colorbar {
-            10.0
+            9.0
         } else {
-            (9.0 * font_scale).clamp(7.0, 10.0)
+            (8.0 * font_scale).clamp(7.0, 9.0)
         };
         let colorbar_thickness = display.contour_scale_thickness.pixels(auto_thickness);
         let colorbar_gap = if side_colorbar { 4.0 } else { gap };
@@ -981,7 +981,7 @@ mod contour_axis_alignment_tests {
             config.total_size()
         );
         assert!(
-            (48.0..=66.0).contains(&compact),
+            (40.0..=58.0).contains(&compact),
             "unexpected compact angle-axis width: {compact}"
         );
         // Empty-tick probe matches the populated-tick width for the full ±180° range.

@@ -86,7 +86,7 @@ impl Surface3DConfigKey {
             show_colorbar: false,
             billboard_labels: false,
             spherical: false,
-            camera_bits: [4.6_f32.to_bits(), 45.0_f32.to_bits(), 30.0_f32.to_bits()],
+            camera_bits: [4.0_f32.to_bits(), 45.0_f32.to_bits(), 30.0_f32.to_bits()],
         }
     }
 }

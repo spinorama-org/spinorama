@@ -9,6 +9,20 @@ pub(crate) use d3rs::text::{paint_chart_text_at, render_glyph_text};
 // Keep rotated titles and tick labels clear of the edge of the axis.
 const AXIS_EDGE_PADDING: f32 = 2.0;
 
+/// Tight advance-width estimate for axis tick labels (`-180°`, `-45`, `20k`),
+/// avoiding `d3rs::measure_glyph_text`'s inflated `heuristic_text_width` floor
+/// so rotated vertical axis titles sit snugly next to the tick values.
+fn compact_tick_label_width(label: &str, font_size: f32) -> f32 {
+    label
+        .chars()
+        .map(|ch| match ch {
+            '-' | '−' | '+' | '.' | ',' | '°' | ' ' => font_size * 0.36,
+            '0'..='9' => font_size * 0.56,
+            _ => font_size * 0.58,
+        })
+        .sum()
+}
+
 pub(crate) fn compact_axis_width(axis: &AxisConfig) -> f32 {
     let widest = axis
         .tick_values
@@ -19,7 +33,7 @@ pub(crate) fn compact_axis_width(axis: &AxisConfig) -> f32 {
             let label = axis
                 .tick_format
                 .map_or_else(|| value.to_string(), |fmt| fmt(value));
-            measure_glyph_text(&label, axis.label_font_size).width
+            compact_tick_label_width(&label, axis.label_font_size)
         })
         .fold(0.0_f32, f32::max);
     let tick_length = if axis.ticks_inside {
@@ -107,6 +121,7 @@ where
         AxisOrientation::Bottom | AxisOrientation::Right => 1.0_f32,
         AxisOrientation::Top | AxisOrientation::Left => -1.0_f32,
     };
+    let title_padding = config.title_padding;
     let boundary = if outside > 0.0 {
         line_width / 2.0
     } else {
@@ -147,6 +162,7 @@ where
                 line(window, at(0.0, boundary), at(span, boundary));
             }
             let mut label_extents = Vec::new();
+            let mut max_vertical_label_width = 0.0_f32;
             for tick in layout.all_ticks() {
                 let fraction = (tick.position - first) / (last - first);
                 if !(0.0..=1.0).contains(&fraction) {
@@ -201,6 +217,10 @@ where
                         AxisOrientation::Right => (H::Start, V::Middle),
                     };
                     let p = at(label_at, boundary + outside * label_distance);
+                    if !horizontal {
+                        max_vertical_label_width = max_vertical_label_width
+                            .max(compact_tick_label_width(label, font_size));
+                    }
                     let label_config = GlyphTextConfig::rotated(font_size, text_color, rotation);
                     paint_chart_text_at(
                         window,
@@ -216,14 +236,26 @@ where
             }
             if let Some(title) = layout.title.as_ref().filter(|title| !title.text.is_empty()) {
                 let outside_center = title_size / 2.0 + AXIS_EDGE_PADDING;
-                let p = at(
-                    span / 2.0,
+                let across = if horizontal {
                     if outside > 0.0 {
                         thickness - outside_center
                     } else {
                         outside_center
-                    },
-                );
+                    }
+                } else {
+                    // Anchor rotated vertical axis titles directly beside the rendered
+                    // tick labels instead of pushing them to the outer edge of the gutter.
+                    let snug_offset = label_distance
+                        + max_vertical_label_width
+                        + title_padding
+                        + title_size * 0.42;
+                    if outside > 0.0 {
+                        (boundary + snug_offset).min(thickness - outside_center)
+                    } else {
+                        (boundary - snug_offset).max(outside_center)
+                    }
+                };
+                let p = at(span / 2.0, across);
                 let rotation = if horizontal {
                     0.0
                 } else {

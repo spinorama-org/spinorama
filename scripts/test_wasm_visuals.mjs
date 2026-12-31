@@ -84,6 +84,15 @@ const DESKTOP_AND_TABLET_CAPTURES = [
     waitMs: 2800,
   },
   {
+    name: "contour3d-desktop-1200",
+    width: 1200,
+    height: 900,
+    scale: 2,
+    colorScheme: "light",
+    open: "https://www.spinorama.org/speakers/KEF%20R3/ASR/asr/SPL%20Horizontal%20Contour%203D.html",
+    waitMs: 3000,
+  },
+  {
     name: "compare-contour3d-desktop-1200",
     width: 1200,
     height: 900,
