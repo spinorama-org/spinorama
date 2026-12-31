@@ -509,7 +509,7 @@ impl SpinoramaApp {
     pub(super) fn speaker_graph_choices(&self) -> Vec<usize> {
         let Some(measurement) = self
             .selected_published_plot()
-            .filter(|_| self.pictures_only())
+            .filter(|_| !self.online_requests)
         else {
             return self.ordered_speaker_graphs();
         };
@@ -525,7 +525,7 @@ impl SpinoramaApp {
     pub(super) fn prefer_published_speaker_graph(&mut self, cx: &mut Context<Self>) {
         if let Some(measurement) = self
             .selected_published_plot()
-            .filter(|_| self.pictures_only())
+            .filter(|_| !self.online_requests)
         {
             let order = self.speaker_image_graphs(&measurement);
             if let Some(&first) = order.first()
@@ -565,7 +565,14 @@ impl SpinoramaApp {
             .collect();
         let show_export = self.has_curve_data() && self.data_export_open;
         let show_picker = !self.has_full_plot_picker();
-        let show_fallback_actions = self.pictures_only();
+        let rendered_by_plot = (self.is_generic_section() && self.contour_view().is_none())
+            || (!self.is_generic_section()
+                && self.base_plot_ready()
+                && matches!(
+                    self.current_section,
+                    PlotSection::CEA2034 | PlotSection::HorizontalSPL | PlotSection::VerticalSPL
+                ));
+        let show_fallback_actions = !rendered_by_plot && !self.chart_only;
         let has_content = !quick_links.is_empty()
             || show_export
             || show_picker
@@ -1061,7 +1068,6 @@ mod tests {
 
         let initial = window
             .update(&mut cx, |app, _, _| {
-                assert!(app.pictures_only());
                 assert_eq!(app.page, Page::Speaker);
                 assert_eq!(app.current_section, PlotSection::CEA2034);
                 app.selected_published_plot().unwrap()
@@ -1142,7 +1148,6 @@ mod tests {
         window
             .update(&mut cx, |app, _, cx| {
                 assert_eq!(app.picture_measurement(), "On Axis");
-                assert!(app.pictures_only());
                 assert_eq!(app.ordered_speaker_graphs()[..2], [0, axis]);
                 app.page = Page::Settings;
                 cx.notify();

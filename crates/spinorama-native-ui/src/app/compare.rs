@@ -6,13 +6,11 @@ use super::frequency_interaction::{
     FrequencyField, FrequencyInspection, chart_notes, has_chart_notes,
 };
 use super::navigation::{Page, matching_speakers};
-use super::published_picture::plot_picture;
-use super::saved_views::{SavedKind, SavedViews};
 use super::text_input::with_software_keyboard;
 use crate::catalog::{Catalog, MeasurementRef};
 use crate::comparison::{
-    self, Comparison, ComparisonChart, DIFFERENCE_GRAPH, PairedPictures, PairedPlot,
-    PictureOptions, Presentation, Request,
+    self, Comparison, ComparisonChart, DIFFERENCE_GRAPH, PairedPlot, PictureOptions, Presentation,
+    Request,
 };
 use crate::links::{self, LinkAction};
 use crate::preferences::{ComparisonView, PlotOverrides, SavedComparison};
@@ -68,8 +66,6 @@ pub(super) struct Compare {
     pub(super) display: PlotOverrides,
     pub(super) side_display: [PlotOverrides; 2],
     layer_panel_open: bool,
-    pub(super) saved: SavedViews,
-    pub(super) saved_panel: bool,
     generation: u64,
     return_to: Page,
     copied: bool,
@@ -132,8 +128,6 @@ impl Compare {
             display: PlotOverrides::default(),
             side_display: Default::default(),
             layer_panel_open: false,
-            saved: SavedViews::default(),
-            saved_panel: false,
             generation: 0,
             return_to: Page::Browse,
             copied: false,
@@ -231,21 +225,13 @@ impl SpinoramaApp {
 
     pub(super) fn comparison_interactive(&self) -> bool {
         self.page == Page::Compare
-            && !self.compare.saved_panel
             && self.compare.picker.is_none()
             && matches!(self.compare.result, Some(Ok(Comparison::Curves(_))))
     }
 
     pub(super) fn comparison_display_available(&self) -> bool {
-        !self.compare.saved_panel
-            && (self.comparison_interactive() || self.comparison_has_paired_pictures())
-    }
-
-    pub(super) fn comparison_has_paired_pictures(&self) -> bool {
-        matches!(
-            self.compare.result,
-            Some(Ok(Comparison::Pair(_) | Comparison::PairedData(_)))
-        )
+        self.comparison_interactive()
+            || matches!(self.compare.result, Some(Ok(Comparison::PairedData(_))))
     }
 
     pub(super) fn comparison_curve_list(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
@@ -293,7 +279,6 @@ impl SpinoramaApp {
 
     pub(super) fn set_comparison_expanded(&mut self, expanded: bool) {
         self.compare.expanded = expanded;
-        self.compare.saved_panel = false;
         self.close_display_panel();
         self.compare.picker = None;
         self.compare.inspection.set_notes_open(false);
@@ -456,12 +441,6 @@ impl SpinoramaApp {
 
     pub(super) fn invalidate_comparison_display(&mut self) {
         self.compare.invalidate_prepared();
-        if matches!(
-            &self.compare.result,
-            Some(Ok(Comparison::Overlay(_) | Comparison::Pair(_)))
-        ) {
-            self.compare.clear_result();
-        }
     }
 
     fn edit_comparison_display(
@@ -478,7 +457,7 @@ impl SpinoramaApp {
     pub(super) fn set_comparison_display(
         &mut self,
         display: PlotOverrides,
-        cx: &mut Context<Self>,
+        _cx: &mut Context<Self>,
     ) {
         let previous = self.comparison_options();
         self.compare.display = display;
@@ -487,14 +466,6 @@ impl SpinoramaApp {
         if previous.group_delay != current.group_delay {
             self.compare.inspection.set_notes_open(false);
             self.compare.difference_open = false;
-        }
-        if previous.without_paired_arrangement() != current.without_paired_arrangement()
-            && matches!(
-                &self.compare.result,
-                Some(Ok(Comparison::Overlay(_) | Comparison::Pair(_)))
-            )
-        {
-            self.load_comparison(cx);
         }
     }
 
@@ -541,11 +512,7 @@ impl SpinoramaApp {
                 Page::Explore
             };
         } else if page == Page::Statistics && self.page != Page::Statistics {
-            self.analysis.statistics_back = if self.page == Page::Saved {
-                Page::Saved
-            } else {
-                Page::Explore
-            };
+            self.analysis.statistics_back = Page::Explore;
         }
         if self.page != page {
             self.close_display_panel();
@@ -607,17 +574,10 @@ impl SpinoramaApp {
         let pictures = PictureOptions {
             display: options,
             dark: cx.theme().variant == ThemeVariant::Dark,
-            wide: plot_width > 760.0,
-            fit_cell: false,
-            static_images: request.static_images(self.catalog.as_ref()),
             public_figures: request
                 .measurements
                 .each_ref()
                 .map(|m| self.has_public_figure_source(m)),
-            restricted: request.measurements.each_ref().map(|m| {
-                self.browse_catalog()
-                    .is_some_and(|c| c.measurement_is_restricted(&m.speaker, &m.version))
-            }),
             presentation: self.compare.presentation,
         };
         self.compare.picture_dark = Some(pictures.dark);
@@ -730,7 +690,6 @@ impl SpinoramaApp {
         self.compare.controls_open = false;
         self.set_comparison_expanded(view.is_some_and(|view| view.expanded));
         self.compare.scroll.set_offset(point(px(0.0), px(0.0)));
-        self.compare.saved.name = None;
         self.load_comparison(cx);
         if let Some(view) = view {
             self.compare.difference_open = view.difference_open;
@@ -746,6 +705,7 @@ impl SpinoramaApp {
         self.open_comparison_request(request, Presentation::default(), None, cx);
     }
 
+    #[cfg(any(target_os = "android", target_os = "ios", test))]
     pub(super) fn comparison_view(&self) -> ComparisonView {
         ComparisonView {
             expanded: self.compare.expanded,
@@ -756,6 +716,7 @@ impl SpinoramaApp {
         }
     }
 
+    #[cfg(any(target_os = "android", target_os = "ios", test))]
     pub(super) fn comparison_snapshot(
         &self,
         view: Option<ComparisonView>,
@@ -767,24 +728,6 @@ impl SpinoramaApp {
             presentation: self.compare.presentation,
             view,
         })
-    }
-
-    pub(super) fn reopen_comparison(
-        &mut self,
-        saved: &SavedComparison,
-        cx: &mut Context<Self>,
-    ) -> Result<(), String> {
-        let catalog = self
-            .catalog
-            .as_ref()
-            .ok_or("The speaker catalog is unavailable.")?;
-        let (request, _) = Request::from_website_link(&saved.link, catalog)?;
-        if self.page != Page::Compare {
-            self.compare.return_to = self.page;
-            self.page = Page::Compare;
-        }
-        self.open_comparison_request(request, saved.presentation, Some(saved), cx);
-        Ok(())
     }
 
     pub(super) fn render_explore(&mut self, cx: &mut Context<Self>) -> Div {
@@ -1155,8 +1098,7 @@ impl SpinoramaApp {
                     })
                     .children(swap)
                     .child(self.compare_edit_button(self.compare.controls_open, cx))
-                    .child(self.compare_link_button(true, cx))
-                    .child(self.open_saved_comparisons_button(cx)),
+                    .child(self.compare_link_button(true, cx)),
             )
     }
 
@@ -1265,9 +1207,6 @@ impl SpinoramaApp {
     }
 
     fn render_compare(&mut self, cx: &mut Context<Self>) -> Div {
-        if self.compare.saved_panel {
-            return div().child(self.render_saved_views(SavedKind::Comparison, cx));
-        }
         let theme = cx.theme();
         if self.compare.load_task.is_none()
             && self
@@ -1334,8 +1273,7 @@ impl SpinoramaApp {
                         .flex_wrap()
                         .gap_1()
                         .child(self.compare_link_button(true, cx))
-                        .child(paste)
-                        .child(self.open_saved_comparisons_button(cx)),
+                        .child(paste),
                 )
                 .when_some(self.compare.link_error.clone(), |el, error| {
                     el.child(
@@ -1451,20 +1389,6 @@ impl SpinoramaApp {
         } else {
             self.load_comparison(cx);
         }
-    }
-
-    fn open_saved_comparisons_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
-        Self::plot_control(
-            "compare-open-saved",
-            Button::new("compare-open-saved-button", "Saved").size(ButtonSize::Sm),
-            "Saved comparisons",
-            cx,
-            |app| {
-                app.compare.saved_panel = true;
-                app.compare.saved.open = true;
-                app.compare.picker = None;
-            },
-        )
     }
 
     fn compare_edit_button(&self, editing: bool, cx: &mut Context<Self>) -> impl IntoElement {
@@ -2170,24 +2094,6 @@ impl SpinoramaApp {
                 - gap
                 - layout_height
         };
-        let picture_caption = |caption, zoom: Option<Stateful<Div>>, cx: &mut Context<Self>| {
-            div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .justify_between()
-                .gap_2()
-                .child(
-                    div()
-                        .id("compare-picture-caption")
-                        .role(Role::Group)
-                        .aria_label(caption)
-                        .text_sm()
-                        .child(caption),
-                )
-                .children(zoom)
-                .when(!expanded, |el| el.child(Self::expand_comparison_button(cx)))
-        };
         match &self.compare.result {
             None => panel.child(
                 div()
@@ -2215,35 +2121,6 @@ impl SpinoramaApp {
             Some(Ok(Comparison::Curves(plots))) => {
                 panel.child(self.render_comparison_curves(&request, plots, cx))
             }
-            Some(Ok(Comparison::Overlay(image))) => {
-                let caption = if image.saved {
-                    "Saved comparison image"
-                } else {
-                    "Published comparison image"
-                };
-                let labels_height = self.comparison_labels_height(&request, gap, cx);
-                let caption_extra = COMPARE_CONTROL_ROW - COMPARE_LABEL_ROW;
-                let zoom = expanded.then(|| {
-                    let [a, b] = &request.measurements;
-                    let title = format!(
-                        "{} · A · {} · {} · B · {} · {}",
-                        request.graph,
-                        a.speaker,
-                        a.label(),
-                        b.speaker,
-                        b.label(),
-                    );
-                    Self::picture_zoom_button("compare-overlay-zoom", &title, image, cx)
-                });
-                panel
-                    .child(picture_caption(caption, zoom, cx))
-                    .when(expanded, |el| {
-                        el.child(self.expanded_comparison_labels(&request, false, gap, cx))
-                    })
-                    .child(plot_picture(image.value.clone(), width).max_h(px(
-                        (image_height - labels_height - gap - caption_extra).max(1.),
-                    )))
-            }
             Some(Ok(Comparison::PairedData(plots))) => {
                 let options = self.comparison_options();
                 panel.child(paired_data_views(
@@ -2266,39 +2143,6 @@ impl SpinoramaApp {
                     &self.compare.surface_elements,
                     cx,
                 ))
-            }
-            Some(Ok(Comparison::Pair(images))) => {
-                let overlay_missing =
-                    picture_layout && self.compare.presentation == Presentation::Overlay;
-                let caption = match (images, overlay_missing) {
-                    (PairedPictures::SharedAxes(_), true) => {
-                        "Overlay unavailable. Paired images share axes."
-                    }
-                    (PairedPictures::SharedAxes(_), false) => {
-                        "Paired measurement images · Shared axes"
-                    }
-                    (PairedPictures::Independent(_), true) => {
-                        "Overlay unavailable. Paired images have independent axes."
-                    }
-                    (PairedPictures::Independent(_), false) => {
-                        "Published measurement images · Independent axes"
-                    }
-                };
-                panel
-                    .child(picture_caption(caption, None, cx))
-                    .child(paired_pictures(
-                        &request,
-                        images,
-                        width,
-                        if expanded {
-                            PairLayout::Expanded(image_height)
-                        } else {
-                            PairLayout::Inline(image_height)
-                        },
-                        self.comparison_options().paired_arrangement,
-                        self.catalog.as_ref(),
-                        cx,
-                    ))
             }
         }
     }
@@ -3319,116 +3163,11 @@ fn render_paired_globe(
     contour_views::globe::render_globe_preview(axes, raster, options, (width, height), theme)
 }
 
-pub(super) fn paired_pictures(
-    request: &Request,
-    images: &PairedPictures,
-    width: f32,
-    layout: PairLayout,
-    arrangement: PairedArrangement,
-    catalog: Option<&Catalog>,
-    cx: &mut Context<SpinoramaApp>,
-) -> Div {
-    let published = request.static_images(catalog);
-    let (wide, width) = comparison_columns(
-        width,
-        matches!(layout, PairLayout::Expanded(_)),
-        arrangement,
-    );
-    let show_zoom = !matches!(layout, PairLayout::Inline(_));
-    let expanded = matches!(layout, PairLayout::Expanded(_));
-    let height = match layout {
-        PairLayout::Inline(h) | PairLayout::Preview(h) | PairLayout::Expanded(h) => h,
-    };
-    let per_image = if !wide && expanded {
-        (height - PAIR_GAP) * 0.5
-    } else {
-        height
-    };
-    let image_height = (per_image - COMPARE_CONTROL_ROW - COMPARE_LABEL_ROW - 16.).max(1.);
-    div()
-        .flex()
-        .gap(px(PAIR_GAP))
-        .when(!wide, |el| el.flex_col())
-        .children(
-            images
-                .images()
-                .into_iter()
-                .zip(&request.measurements)
-                .enumerate()
-                .map(|(index, (image, measurement))| {
-                    let (side, id) =
-                        [("A", "compare-picture-a"), ("B", "compare-picture-b")][index];
-                    let identity =
-                        format!("{side} · {} · {}", measurement.speaker, measurement.label());
-                    let zoom = image.filter(|_| show_zoom).map(|image| {
-                        let title = format!("{} · {identity}", request.graph);
-                        let id = ["compare-picture-a-zoom", "compare-picture-b-zoom"][index];
-                        SpinoramaApp::picture_zoom_button(id, &title, image, cx)
-                    });
-                    div()
-                        .id(id)
-                        .debug_selector(move || id.into())
-                        .role(Role::Group)
-                        .aria_label(identity.clone())
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap_2()
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .min_w_0()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .when(expanded, |el| el.text_sm().truncate())
-                                        .child(identity),
-                                )
-                                .children(zoom),
-                        )
-                        .when_some(image, |el, image| {
-                            el.when(image.saved, |el| {
-                                el.child(
-                                    div()
-                                        .id("comparison-picture-source")
-                                        .role(Role::Status)
-                                        .aria_label(format!("{side} · Saved measurement image"))
-                                        .text_sm()
-                                        .when(expanded, |el| el.h(px(COMPARE_LABEL_ROW)))
-                                        .child("Saved measurement image"),
-                                )
-                            })
-                            .child(plot_picture(image.value.clone(), width).max_h(px(image_height)))
-                        })
-                        .when(image.is_none(), |el| {
-                            let status = if published[index] == Some(false) {
-                                "No published plot image for this measurement."
-                            } else {
-                                "Graph image unavailable."
-                            };
-                            el.child(
-                                div()
-                                    .id(("missing-comparison-image", index))
-                                    .role(Role::Group)
-                                    .aria_label(format!("{side} · {status}"))
-                                    .child(status),
-                            )
-                        })
-                }),
-        )
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{FrequencyField, Page, PairedPictures, SavedKind, SpinoramaApp};
+    use super::{FrequencyField, Page, SpinoramaApp};
     use crate::preferences::{LocalState, PlotFamily, PlotOverrides};
-    use crate::types::{
-        GraphDisplayOptions, LoadState, PairedArrangement, PlotLineWidth, PlotTextSize,
-    };
+    use crate::types::{GraphDisplayOptions, LoadState, PlotLineWidth, PlotTextSize};
     use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext, px, size};
 
     fn click(cx: &mut VisualTestContext, selector: &'static str) {
@@ -3562,372 +3301,6 @@ mod tests {
                 );
                 assert!(!app.comparison_options().trend);
                 assert_eq!(app.comparison_options().text_size, PlotTextSize::Large);
-            })
-            .unwrap();
-    }
-
-    #[gpui::test]
-    async fn public_comparison_switches_and_restores_its_paired_layout(cx: &mut TestAppContext) {
-        use crate::comparison::{Comparison, Presentation};
-        use sha2::{Digest, Sha256};
-
-        cx.set_global(gpui_ui_kit::theme::ThemeState::new());
-        cx.set_global(gpui_design::DesignSystemState::new());
-        let directory = tempfile::tempdir().unwrap();
-        let local = LocalState::open(Some(directory.path()));
-        let catalog = br#"{
-            "Test A":{"brand":"Test","model":"A","default_measurement":"asr","measurements":{"asr":{"origin":"ASR"}}},
-            "Test B":{"brand":"Test","model":"B","default_measurement":"asr","measurements":{"asr":{"origin":"ASR"}}}
-        }"#;
-        let link = "https://www.spinorama.org/compare.html?speaker0=Test%20A&speaker1=Test%20B&measurement=On%20Axis";
-        let cache = local.public_asset_directory().unwrap();
-        std::fs::create_dir_all(&cache).unwrap();
-        let overlay = concat!(
-            "https://www.spinorama.org/compare-render/compare.webp?",
-            "a_speaker=Test%20A&a_origin=ASR&a_version=asr&b_speaker=Test%20B&b_origin=ASR&b_version=asr",
-            "&measurement=On%20Axis&w=900&trend=1&zones=1&annotations=1&grid=1&legend=1&phase=1&markers=0&smooth=0&splrange=0&colorful=1",
-        );
-        let save_image = |url: &str| {
-            image::RgbaImage::from_pixel(2, 2, image::Rgba([42, 90, 180, 255]))
-                .save_with_format(
-                    cache.join(format!("{:x}.asset", Sha256::digest(url))),
-                    image::ImageFormat::Png,
-                )
-                .unwrap();
-        };
-        save_image(overlay);
-        let window = cx.add_window(|_, cx| {
-            let mut app = SpinoramaApp::with_local_state(local, cx);
-            app.catalog = Some(crate::catalog::Catalog::parse(catalog).unwrap());
-            app.catalog_load = LoadState::Loaded;
-            app.open_website_link(link, cx);
-            app
-        });
-        cx.simulate_window_resize(window.into(), size(px(390.0), px(844.0)));
-        let mut cx = VisualTestContext::from_window(window.into(), cx);
-        cx.run_until_parked();
-        window.update(&mut cx, |app, _, _| {
-            assert!(matches!(&app.compare.result, Some(Ok(Comparison::Overlay(image))) if image.saved));
-        }).unwrap();
-        let assert_measurements = |cx: &mut VisualTestContext| {
-            if std::env::var("GPUI_A11Y_ACTIVE").as_deref() != Ok("0") {
-                let tree = window
-                    .update(cx, |_, window, _| window.debug_a11y_tree_json())
-                    .unwrap()
-                    .expect("enabled accessibility tree");
-                for identity in [
-                    "A · Test A · Audio Science Review",
-                    "B · Test B · Audio Science Review",
-                ] {
-                    assert!(tree.contains(identity), "Missing {identity} in {tree}");
-                }
-            }
-        };
-        assert_measurements(&mut cx);
-        click(&mut cx, "compare-full-screen");
-        assert_measurements(&mut cx);
-        assert!(cx.debug_bounds("compare-difference-view").is_none());
-        assert!(cx.debug_bounds("compare-display").is_none());
-        click(&mut cx, "compare-overlay-zoom");
-        assert!(cx.debug_bounds("picture-viewer-viewport").is_some());
-        cx.simulate_keystrokes("escape");
-        cx.run_until_parked();
-        assert!(cx.debug_bounds("compare-overlay-zoom").is_some());
-        click(&mut cx, "compare-paired-view");
-        window.update(&mut cx, |app, _, _| {
-            assert!(matches!(&app.compare.result, Some(Err(message)) if message == "Connect to load the individual plot images."));
-        }).unwrap();
-        save_image("https://www.spinorama.org/speakers/Test%20A/ASR/asr/On%20Axis.webp");
-        save_image("https://www.spinorama.org/speakers/Test%20B/ASR/asr/On%20Axis.webp");
-        click(&mut cx, "compare-overlay-view");
-        click(&mut cx, "compare-paired-view");
-        let generation = window.update(&mut cx, |app, _, _| {
-            assert!(matches!(&app.compare.result, Some(Ok(Comparison::Pair(PairedPictures::Independent([Some(a), Some(b)])))) if a.saved && b.saved));
-            assert_eq!(app.comparison_snapshot(None).unwrap().presentation, Presentation::Paired);
-            app.compare.generation
-        }).unwrap();
-        assert_measurements(&mut cx);
-        let a = cx.debug_bounds("compare-picture-a").unwrap();
-        let b = cx.debug_bounds("compare-picture-b").unwrap();
-        assert_eq!(a.left(), b.left());
-        assert!(b.top() >= a.bottom());
-        click(&mut cx, "compare-picture-b-zoom");
-        let viewport = cx.debug_bounds("picture-viewer-viewport").unwrap();
-        assert!(viewport.size.width > px(350.0));
-        click(&mut cx, "picture-viewer-zoom-in");
-        for phase in [
-            gpui::TouchPhase::Started,
-            gpui::TouchPhase::Moved,
-            gpui::TouchPhase::Ended,
-        ] {
-            cx.simulate_event(gpui::PinchEvent {
-                position: viewport.center(),
-                delta: if phase == gpui::TouchPhase::Moved {
-                    1.0
-                } else {
-                    0.0
-                },
-                phase,
-                modifiers: Modifiers::default(),
-            });
-        }
-        cx.run_until_parked();
-        if std::env::var("GPUI_A11Y_ACTIVE").as_deref() != Ok("0") {
-            let tree = window
-                .update(&mut cx, |_, window, _| window.debug_a11y_tree_json())
-                .unwrap()
-                .expect("enabled accessibility tree");
-            assert!(tree.contains("On Axis · B · Test B · Audio Science Review"));
-            assert!(tree.contains("400% zoom"));
-        }
-        cx.simulate_window_resize(window.into(), size(px(780.0), px(360.0)));
-        cx.run_until_parked();
-        assert!(
-            cx.debug_bounds("picture-viewer-viewport")
-                .unwrap()
-                .size
-                .width
-                > px(700.0)
-        );
-        click(&mut cx, "picture-viewer-done");
-        let a = cx.debug_bounds("compare-picture-a").unwrap();
-        let b = cx.debug_bounds("compare-picture-b").unwrap();
-        assert_eq!(a.top(), b.top());
-        assert!(b.left() >= a.right());
-        click(&mut cx, "compare-display");
-        assert!(cx.debug_bounds("display-curves").is_none());
-        assert!(cx.debug_bounds("compare-legend-trigger").is_none());
-        pick(&mut cx, "compare-paired-arrangement-trigger", 1);
-        click(&mut cx, "compare-display");
-        let a = cx.debug_bounds("compare-picture-a").unwrap();
-        let b = cx.debug_bounds("compare-picture-b").unwrap();
-        assert_eq!(a.left(), b.left());
-        assert!(b.top() >= a.bottom());
-        let saved = window
-            .update(&mut cx, |app, _, _| {
-                assert_eq!(app.compare.generation, generation);
-                assert_eq!(
-                    app.comparison_options().paired_arrangement,
-                    PairedArrangement::Stacked
-                );
-                app.activity_session().unwrap().encode().unwrap()
-            })
-            .unwrap();
-        cx.simulate_window_resize(window.into(), size(px(390.0), px(844.0)));
-        cx.run_until_parked();
-        click(&mut cx, "navigation-back");
-        click(&mut cx, "compare-edit");
-        click(&mut cx, "compare-copy-link");
-        let shared = cx.read_from_clipboard().unwrap().text().unwrap();
-        let url = crate::links::website_url(&shared).unwrap();
-        let params = crate::links::params(&url);
-        assert_eq!(params["layout"], "paired");
-        assert_eq!(params["measurement"], "On Axis");
-        assert_eq!(params["version0"], "asr");
-        assert_eq!(params["origin1"], "ASR");
-        click(&mut cx, "compare-edit");
-        click(&mut cx, "compare-full-screen");
-        click(&mut cx, "compare-overlay-view");
-        window
-            .update(&mut cx, |app, _, _| {
-                assert!(matches!(
-                    &app.compare.result,
-                    Some(Ok(Comparison::Overlay(_)))
-                ));
-            })
-            .unwrap();
-
-        window
-            .update(&mut cx, |app, _, cx| app.open_website_link(&shared, cx))
-            .unwrap();
-        cx.run_until_parked();
-        assert!(cx.debug_bounds("compare-picture-b").is_some());
-        window
-            .update(&mut cx, |app, _, cx| app.open_website_link(link, cx))
-            .unwrap();
-        cx.run_until_parked();
-        assert!(cx.debug_bounds("compare-picture-b").is_none());
-        click(&mut cx, "compare-edit");
-        click(&mut cx, "compare-paste-link");
-        assert!(cx.debug_bounds("compare-picture-b").is_some());
-
-        let restored = cx.add_window(|_, cx| {
-            let mut app =
-                SpinoramaApp::with_local_state(LocalState::open(Some(directory.path())), cx);
-            app.catalog = Some(crate::catalog::Catalog::parse(catalog).unwrap());
-            app.catalog_load = LoadState::Loaded;
-            app.restore_activity_session(
-                crate::app::session::ActivitySession::decode(&saved).unwrap(),
-                cx,
-            );
-            app
-        });
-        cx.run_until_parked();
-        restored
-            .update(&mut cx, |app, _, _| {
-                assert!(app.compare.expanded);
-                assert_eq!(
-                    app.comparison_options().paired_arrangement,
-                    PairedArrangement::Stacked
-                );
-                assert!(matches!(
-                    &app.compare.result,
-                    Some(Ok(Comparison::Pair(PairedPictures::Independent([
-                        Some(_),
-                        Some(_)
-                    ]))))
-                ));
-            })
-            .unwrap();
-
-        let mut session: serde_json::Value = serde_json::from_str(&saved).unwrap();
-        assert!(session["view"]["Compare"].get("difference_open").is_none());
-        session["view"]["Compare"]["difference_open"] = serde_json::Value::Bool(true);
-        restored
-            .update(&mut cx, |app, _, cx| {
-                use crate::app::session::ActivitySession;
-                app.restore_activity_session(
-                    ActivitySession::decode(&session.to_string()).unwrap(),
-                    cx,
-                );
-            })
-            .unwrap();
-        cx.run_until_parked();
-        restored
-            .update(&mut cx, |app, _, _| {
-                assert!(app.compare.expanded);
-                assert!(app.compare.uses_paired_charts());
-                assert!(matches!(
-                    &app.compare.result,
-                    Some(Ok(Comparison::Pair(PairedPictures::Independent([
-                        Some(_),
-                        Some(_)
-                    ]))))
-                ));
-            })
-            .unwrap();
-    }
-
-    #[gpui::test]
-    async fn saved_comparison_reopens_the_zoomed_view_after_restart(cx: &mut TestAppContext) {
-        use crate::api::parse_plot;
-        use crate::comparison::Comparison;
-
-        cx.set_global(gpui_ui_kit::theme::ThemeState::new());
-        cx.set_global(gpui_design::DesignSystemState::new());
-        let directory = tempfile::tempdir().unwrap();
-        let raw =
-            serde_json::from_str(include_str!("../../tests/fixtures/kef-r3-asr-cea2034.json"))
-                .unwrap();
-        let fixture = parse_plot(&raw).unwrap();
-        let curves = || Comparison::Curves(Box::new([fixture.clone(), fixture.clone()]));
-        let initial = cx.add_window(|_, cx| {
-            let mut app =
-                SpinoramaApp::with_local_state(LocalState::open(Some(directory.path())), cx);
-            let catalog: crate::catalog::Catalog =
-                serde_json::from_str(crate::catalog::FIXTURE).unwrap();
-            app.compare.selections = [
-                catalog
-                    .measurements("A & B / One")
-                    .find(|measurement| measurement.version == "v2_eq"),
-                catalog.default_measurement("Other Two"),
-            ];
-            app.page = Page::Compare;
-            app.catalog = Some(catalog);
-            app.catalog_load = LoadState::Loaded;
-            app.compare.graph = "CEA2034";
-            app.compare.presentation = super::Presentation::Paired;
-            let defaults = app.graph_defaults(app.compare.graph);
-            app.compare.display = PlotOverrides::between(
-                defaults,
-                GraphDisplayOptions {
-                    trend: false,
-                    ..defaults
-                },
-            );
-            app.compare.result = Some(Ok(curves()));
-            app
-        });
-        cx.simulate_window_resize(initial.into(), size(px(390.0), px(844.0)));
-        let mut phone = VisualTestContext::from_window(initial.into(), cx);
-        phone.run_until_parked();
-        click(&mut phone, "compare-full-screen");
-        click(&mut phone, "compare-difference-view");
-        click(&mut phone, "plot-inspect-toggle");
-        click(&mut phone, "compare-zoom-in");
-        initial
-            .update(&mut phone, |app, _, _| {
-                app.compare.hidden.insert("Sound Power".into());
-            })
-            .unwrap();
-        click(&mut phone, "plot-values-toggle");
-        let (cursor, range) = initial
-            .update(&mut phone, |app, _, _| {
-                assert!(app.compare.difference_open);
-                (
-                    app.active_frequency_cursor().unwrap(),
-                    app.visible_frequency_range().unwrap(),
-                )
-            })
-            .unwrap();
-        click(&mut phone, "compare-saved-panel");
-        click(&mut phone, "save-current");
-        click(&mut phone, "saved-view-name");
-        phone.simulate_keystrokes(if cfg!(target_os = "macos") {
-            "cmd-a"
-        } else {
-            "ctrl-a"
-        });
-        phone.simulate_input("  Listening room  ");
-        phone.run_until_parked();
-        click(&mut phone, "confirm-save");
-        assert!(phone.debug_bounds("saved-comparison-0").is_some());
-        click(&mut phone, "navigation-back");
-        assert!(phone.debug_bounds("plot-values-list").is_some());
-        let window = cx.add_window(|_, cx| {
-            let mut app =
-                SpinoramaApp::with_local_state(LocalState::open(Some(directory.path())), cx);
-            app.page = Page::Compare;
-            app.catalog = Some(serde_json::from_str(crate::catalog::FIXTURE).unwrap());
-            app.catalog_load = LoadState::Loaded;
-            app.edit_plot_defaults(Some(PlotFamily::Spinorama), |options| {
-                options.text_size = PlotTextSize::Large;
-            });
-            app.compare.saved.open = true;
-            app
-        });
-        cx.simulate_window_resize(window.into(), size(px(390.0), px(844.0)));
-        let mut cx = VisualTestContext::from_window(window.into(), cx);
-        cx.run_until_parked();
-        click(&mut cx, "compare-open-saved");
-        assert!(cx.debug_bounds("saved-comparison-0").is_some());
-        window
-            .update(&mut cx, |app, _, cx| {
-                let saved = app.local_state.values().comparisons["Listening room"].clone();
-                app.reopen_comparison(&saved, cx).unwrap();
-                // Finish the saved view's request with the same comparison curves.
-                app.compare.generation += 1;
-                app.finish_comparison_load(Ok(curves()), cx);
-                let restored = app.compare.request().unwrap();
-                assert_eq!(restored.graph, "CEA2034");
-                assert_eq!(restored.measurements[0].origin, "Vendors-A & B");
-                assert_eq!(restored.measurements[0].version, "v2_eq");
-                assert_eq!(restored.measurements[1].speaker, "Other Two");
-                assert!(!app.comparison_options().trend);
-                assert_eq!(app.comparison_options().text_size, PlotTextSize::default());
-                assert_eq!(app.compare.presentation, super::Presentation::Paired);
-                assert!(app.graph_options.trend);
-            })
-            .unwrap();
-        cx.run_until_parked();
-        assert!(cx.debug_bounds("compare-difference-view").is_some());
-        assert!(cx.debug_bounds("plot-values-list").is_some());
-        window
-            .update(&mut cx, |app, _, _| {
-                assert!(app.compare.difference_open);
-                assert_eq!(app.active_frequency_cursor(), Some(cursor));
-                assert_eq!(app.visible_frequency_range(), Some(range));
-                assert!(app.compare.hidden.contains("Sound Power"));
             })
             .unwrap();
     }

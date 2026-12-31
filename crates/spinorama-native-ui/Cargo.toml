@@ -48,7 +48,6 @@ reqwest = { workspace = true, features = ["json"] }
 futures-util = { version = "0.3", default-features = false, features = ["async-await"] }
 sha2.workspace = true
 image.workspace = true
-zip.workspace = true
 
 [target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
 raw-window-handle.workspace = true

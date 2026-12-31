@@ -7449,7 +7449,6 @@ dependencies = [
  "wasm-bindgen",
  "web-sys",
  "webpki-root-certs",
- "zip",
 ]
 
 [[package]]

@@ -334,7 +334,6 @@ fn install_fixture(
             appearance: Appearance::Light,
             text_size: PlotTextSize::Standard,
         },
-        None,
         cx,
     )
 }

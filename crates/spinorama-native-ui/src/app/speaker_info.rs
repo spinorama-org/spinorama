@@ -63,7 +63,7 @@ impl SpinoramaApp {
         name: &str,
         version: &str,
     ) -> Option<[MeasurementRef; 2]> {
-        if self.online_requests && !self.picture_mode {
+        if self.online_requests {
             self.measurement_pair(name, version)
         } else {
             self.catalog_eq_pair(name, version)

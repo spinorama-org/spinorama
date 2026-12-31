@@ -361,15 +361,6 @@ impl LegendLabels {
         }
     }
 
-    pub(crate) fn query_value(self) -> &'static str {
-        match self {
-            Self::Auto => "default",
-            Self::Published => "default",
-            Self::Short => "short",
-            Self::Full => "long",
-        }
-    }
-
     pub(crate) fn format(self, name: &str) -> &str {
         let side = match self {
             Self::Auto | Self::Published => return name,

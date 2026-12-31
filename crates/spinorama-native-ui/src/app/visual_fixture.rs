@@ -2,18 +2,15 @@ use super::{LoadState, Page, PlotSection, SpinoramaApp};
 use crate::api::{contour_plot_data, extract_cea2034_curves_original, parse_plot};
 use crate::app::contour_views::ContourView;
 use crate::app::frequency_interaction::FrequencyField;
-use crate::app::published_picture::PublishedPicture;
 use crate::catalog::Catalog;
-use crate::comparison::{Comparison, Presentation, Request, image_url};
+use crate::comparison::{Comparison, Presentation, Request};
 use crate::headphones::{GraphView, HeadphoneCatalog, HeadphoneGraph, HeadphoneGraphKind};
 use crate::preferences::{Appearance, LocalState};
-use crate::public_assets::{PlotImage, Published};
 use crate::types::{GRAPH_CATALOG, PlotData};
 use crate::ui_bench::{Evidence, Workload};
 use crate::visual_matrix::{NativeCapture, Screen};
-use gpui::{Bounds, Context, Image, Pixels};
+use gpui::{Bounds, Context, Pixels};
 use serde_json::{Map, Value, json};
-use std::sync::Arc;
 use std::time::Instant;
 
 const SPEAKER: &str = "KEF R3";
@@ -142,7 +139,6 @@ impl SpinoramaApp {
     pub(crate) fn install_capture(
         &mut self,
         capture: &NativeCapture,
-        saved_picture: Option<Arc<Image>>,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
         self.local_state.update(|preferences| {
@@ -279,27 +275,14 @@ impl SpinoramaApp {
                     crate::app::product_workspace::Section::Graphs
                 };
             }
-            screen => self.install_speaker_capture(screen, saved_picture, cx)?,
+            screen => self.install_speaker_capture(screen, cx)?,
         }
-        Ok(())
-    }
-
-    pub(crate) fn install_capture_picture_source(&mut self) -> Result<(), String> {
-        // The image fallback uses the same chart-only renderer as published plots.
-        self.chart_only = true;
-        self.local_state.update(|preferences| {
-            preferences.appearance = Some(Appearance::Light);
-            Ok(())
-        })?;
-        self.selected_speaker = Some(SPEAKER.into());
-        self.install_cea_fixture()?;
         Ok(())
     }
 
     fn install_speaker_capture(
         &mut self,
         screen: Screen,
-        saved_picture: Option<Arc<Image>>,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
         let catalog = if screen == Screen::GraphGallery {
@@ -377,8 +360,7 @@ impl SpinoramaApp {
             | Screen::CompareFull
             | Screen::ComparePairedFull
             | Screen::CompareDifference
-            | Screen::CompareDifferenceValues
-            | Screen::ComparePartialPair => {
+            | Screen::CompareDifferenceValues => {
                 let variant = self
                     .catalog
                     .as_ref()
@@ -388,31 +370,14 @@ impl SpinoramaApp {
                             .find(|item| item.version == "fixture_eq")
                     })
                     .ok_or("The comparison fixture has no alternate measurement.")?;
-                let partial_pair = screen == Screen::ComparePartialPair;
-                let result = if partial_pair {
-                    Comparison::Pair(crate::comparison::PairedPictures::Independent([
-                        Some(Published {
-                            value: saved_picture
-                                .ok_or("The comparison fixture has no saved picture.")?,
-                            saved: true,
-                        }),
-                        None,
-                    ]))
-                } else {
-                    Comparison::Curves(comparison_curves()?)
-                };
+                let result = Comparison::Curves(comparison_curves()?);
                 self.compare.install_capture(
                     Request {
                         measurements: [measurement, variant],
-                        graph: if partial_pair { "CEA2034" } else { "On Axis" },
+                        graph: "On Axis",
                     },
                     result,
-                    if matches!(
-                        screen,
-                        Screen::ComparePaired
-                            | Screen::ComparePairedFull
-                            | Screen::ComparePartialPair
-                    ) {
+                    if matches!(screen, Screen::ComparePaired | Screen::ComparePairedFull) {
                         Presentation::Paired
                     } else {
                         Presentation::Overlay
@@ -425,7 +390,6 @@ impl SpinoramaApp {
                         | Screen::ComparePairedFull
                         | Screen::CompareDifference
                         | Screen::CompareDifferenceValues
-                        | Screen::ComparePartialPair
                 ));
                 self.compare.difference_open = matches!(
                     screen,
@@ -434,21 +398,6 @@ impl SpinoramaApp {
                 if screen == Screen::CompareDifferenceValues {
                     self.compare.inspection.capture_values_at(1000.0);
                 }
-            }
-            Screen::SavedPicture | Screen::MissingPicture => {
-                let url = image_url(&measurement, self.picture_measurement());
-                let result: Result<PlotImage, String> = if screen == Screen::SavedPicture {
-                    Ok(Published {
-                        value: saved_picture
-                            .ok_or("The saved picture fixture was not generated.")?,
-                        saved: true,
-                    })
-                } else {
-                    Err("Open it while connected to save a copy on this device.".into())
-                };
-                self.picture_mode = true;
-                self.show_published_measurement(measurement);
-                self.published_picture = PublishedPicture::capture(url, result);
             }
             _ => unreachable!("non-speaker screens are installed separately"),
         }

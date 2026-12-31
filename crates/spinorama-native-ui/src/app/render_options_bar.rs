@@ -932,10 +932,7 @@ impl SpinoramaApp {
         }
         let target = self.display_target();
         let (prefix, _) = target.panel()?;
-        let paired_pictures =
-            target == DisplayTarget::Compare && self.comparison_has_paired_pictures();
-        let has_curves =
-            matches!(target, DisplayTarget::Compare | DisplayTarget::Headphone) && !paired_pictures;
+        let has_curves = matches!(target, DisplayTarget::Compare | DisplayTarget::Headphone);
         let curves_open = has_curves && self.display_curves_open;
         let curves = if curves_open {
             match target {
@@ -998,7 +995,6 @@ impl SpinoramaApp {
             OptionMenu::SplRange,
         ]
         .into_iter()
-        .filter(|&menu| !paired_pictures || menu == OptionMenu::PairedArrangement)
         .filter(|&menu| match menu {
             OptionMenu::LegendLabels => {
                 target == DisplayTarget::Compare
@@ -1007,8 +1003,7 @@ impl SpinoramaApp {
                     && self.comparison_has_legend_aliases()
             }
             OptionMenu::PairedArrangement => {
-                target == DisplayTarget::Compare
-                    && (paired_pictures || self.compare.uses_paired_charts())
+                target == DisplayTarget::Compare && self.compare.uses_paired_charts()
             }
             OptionMenu::LineWidth => has_strokes,
             OptionMenu::Smooth => !statistics,
@@ -1028,18 +1023,16 @@ impl SpinoramaApp {
             .flex()
             .flex_col()
             .gap_2()
-            .when(!paired_pictures, |el| {
-                el.child(
-                    div()
-                        .flex()
-                        .flex_shrink_0()
-                        .gap_2()
-                        .child(self.render_option_toggle(OptionMenu::Grid, cx))
-                        .when(!statistics, |el| {
-                            el.child(self.render_option_toggle(OptionMenu::Markers, cx))
-                        }),
-                )
-            })
+            .child(
+                div()
+                    .flex()
+                    .flex_shrink_0()
+                    .gap_2()
+                    .child(self.render_option_toggle(OptionMenu::Grid, cx))
+                    .when(!statistics, |el| {
+                        el.child(self.render_option_toggle(OptionMenu::Markers, cx))
+                    }),
+            )
             .when(phase.show, |el| {
                 el.child(
                     div().flex().flex_shrink_0().flex_wrap().gap_2().children(
@@ -1335,9 +1328,6 @@ impl SpinoramaApp {
             .when(self.display_open, |el| {
                 el.on_key_down(cx.listener(Self::close_display_on_escape))
             });
-        if self.pictures_only() {
-            return bar.children(picker);
-        }
 
         let kind = self.option_menu_kind();
         let phase = PhaseControls::for_plots(self.generic_plot.iter());

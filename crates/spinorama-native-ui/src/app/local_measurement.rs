@@ -5,7 +5,7 @@ use gpui::{Context, Div, FontWeight, PathPromptOptions, Task, div, px};
 use gpui_ui_kit::theme::{Theme, ThemeExt};
 use gpui_ui_kit::{Button, ButtonVariant, Input, SearchBar};
 
-use super::navigation::{Page, SavedCategory, dismiss_text_input};
+use super::navigation::{Page, dismiss_text_input};
 use super::spinorama_app::SpinoramaApp;
 use super::text_input::{with_software_keyboard, with_software_keyboard_search};
 use crate::api::{SpeakerPlots, parse_plot};
@@ -47,6 +47,12 @@ pub(super) struct LocalMeasurementUi {
     pub(super) status: Option<String>,
 }
 
+impl LocalMeasurementUi {
+    pub(super) fn has_detail(&self) -> bool {
+        self.index.is_some() || self.preview.is_some()
+    }
+}
+
 impl SpinoramaApp {
     #[cfg(all(target_os = "macos", feature = "capture-bench"))]
     pub(super) fn install_local_capture(
@@ -67,13 +73,12 @@ impl SpinoramaApp {
                 })
                 .collect(),
         };
-        self.open_saved_category(SavedCategory::Measurements);
+        self.open_local_measurements_list();
         if screen == Screen::ImportPreview {
             self.local_measurement.preview = Some(ImportPreview {
                 entry,
                 point_count: 920,
             });
-            self.page = Page::LocalMeasurement;
         } else {
             let index = self.local_state.values().imported_measurements.len();
             self.local_state.update(|preferences| {
@@ -85,6 +90,14 @@ impl SpinoramaApp {
             }
         }
         Ok(())
+    }
+
+    pub(super) fn open_local_measurements_list(&mut self) {
+        self.record_history();
+        self.local_measurement.index = None;
+        self.local_measurement.preview = None;
+        self.local_measurement.panel = MeasurementPanel::Closed;
+        self.page = Page::LocalMeasurement;
     }
 
     #[cfg(not(target_family = "wasm"))]
@@ -154,7 +167,7 @@ impl SpinoramaApp {
                     Err(error) => {
                         app.local_measurement.status = Some(error);
                         if app.page != Page::LocalMeasurement {
-                            app.open_saved_category(SavedCategory::Measurements);
+                            app.open_local_measurements_list();
                         }
                     }
                 }
@@ -215,7 +228,7 @@ impl SpinoramaApp {
         }) {
             Ok(()) if name.is_none() => {
                 self.local_measurement = LocalMeasurementUi::default();
-                self.open_saved_category(SavedCategory::Measurements);
+                self.open_local_measurements_list();
             }
             Ok(()) => {
                 self.local_measurement.panel = MeasurementPanel::Closed;
@@ -394,7 +407,7 @@ impl SpinoramaApp {
                             |app, _, window, cx| {
                                 dismiss_text_input(window, cx);
                                 app.local_measurement = LocalMeasurementUi::default();
-                                app.open_saved_category(SavedCategory::Measurements);
+                                app.open_local_measurements_list();
                                 cx.notify();
                             },
                         )),
@@ -715,10 +728,7 @@ impl SpinoramaApp {
                         .child(div().flex_1().min_w_0().child("Details").child(details)),
                 )
         } else {
-            div()
-                .child("Choose a TXT or CSV measurement with frequency and sound level columns.")
-                .children(self.local_status(&theme))
-                .child(self.choose_import_file(cx))
+            self.render_local_measurements_section(cx)
         };
         div()
             .size_full()
@@ -781,7 +791,7 @@ fn local_chart(
 
 #[cfg(test)]
 mod tests {
-    use super::super::navigation::{Page, SavedCategory};
+    use super::super::navigation::Page;
     use super::super::spinorama_app::SpinoramaApp;
     use crate::preferences::{ImportedMeasurement, LocalState};
     use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext, px, size};
@@ -799,7 +809,7 @@ mod tests {
         let window = cx.add_window(|_, cx| {
             let mut app =
                 SpinoramaApp::with_local_state(LocalState::open(Some(directory.path())), cx);
-            app.open_saved_category(SavedCategory::Measurements);
+            app.open_local_measurements_list();
             app
         });
         window
@@ -810,7 +820,8 @@ mod tests {
         cx.run_until_parked();
         window
             .update(cx, |app, _, cx| {
-                assert_eq!(app.page, Page::Saved);
+                assert_eq!(app.page, Page::LocalMeasurement);
+                assert!(app.local_measurement.preview.is_none());
                 assert!(app.local_measurement.status.is_none());
                 app.import_measurement(cx);
             })
@@ -872,7 +883,7 @@ mod tests {
                     .unwrap();
             app.cea2034_curves =
                 crate::api::extract_cea2034_curves_original(&plot, "CEA2034").unwrap();
-            app.open_saved_category(SavedCategory::Measurements);
+            app.open_local_measurements_list();
             app
         });
         cx.simulate_window_resize(window.into(), size(px(1200.0), px(900.0)));

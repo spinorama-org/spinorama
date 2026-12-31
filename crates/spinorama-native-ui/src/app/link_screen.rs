@@ -271,9 +271,7 @@ impl SpinoramaApp {
             .speaker_graph_index()
             .and_then(|index| GRAPH_CATALOG.get(index));
         let (title, explanation) = Self::graph_help(graph);
-        let controls = if self.pictures_only() {
-            "Use Zoom image to enlarge the axes and legend on the published plot."
-        } else if self.supports_frequency_inspection() {
+        let controls = if self.supports_frequency_inspection() {
             "Use Inspect to choose a frequency. Open Values to read each visible curve and its unit."
         } else if graph.is_some_and(|graph| graph.renderer == GraphRenderer::Sphere) {
             "Tap the measured globe or use the arrow keys to move the probe. The 3D estimate combines both measured planes at the selected frequency. Open Camera to rotate or zoom, and use Reset view to fit it again."
@@ -303,7 +301,6 @@ impl SpinoramaApp {
         session: Option<LinkSession>,
         cx: &mut Context<Self>,
     ) {
-        self.picture_viewer = None;
         self.expanded_eq_graph = None;
         if self.page != Page::OpenLink {
             self.links.back = self.page;
@@ -590,22 +587,7 @@ impl SpinoramaApp {
         };
         let body = page.when(
             matches!(self.links.status, Some(Status::Failed { .. })),
-            |el| {
-                el.child(self.render_link_entry(cx))
-                    .when(!self.online_requests, |el| {
-                        el.child(
-                            Button::new("link-show-saved", "Browse saved views").on_click_event(
-                                cx.listener(|app, _, _, cx| {
-                                    app.links.status = None;
-                                    app.open_saved_category(
-                                        super::navigation::SavedCategory::Views,
-                                    );
-                                    cx.notify();
-                                }),
-                            ),
-                        )
-                    })
-            },
+            |el| el.child(self.render_link_entry(cx)),
         );
         self.render_help_body(body, cx)
     }
@@ -936,7 +918,7 @@ mod tests {
                 .unwrap()
                 .unwrap();
             assert!(tree.contains("Read the on-axis response"));
-            assert!(tree.contains("Use Zoom image"));
+            assert!(tree.contains("Use the plot picker"));
         }
         window
             .update(&mut cx, |app, _, cx| {

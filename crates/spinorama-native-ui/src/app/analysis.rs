@@ -2,7 +2,6 @@ use super::SpinoramaApp;
 use super::navigation::{
     Page, SpeakerList, SpeakerListState, dismiss_text_input, product_result_row,
 };
-use super::saved_views::{SavedKind, SavedViews};
 use super::stat_chart::{ChartDisplay, Navigation, Viewport, render_chart};
 use super::text_input::{with_software_keyboard, with_software_keyboard_search};
 use crate::analytics::{
@@ -34,7 +33,6 @@ pub(super) struct Analysis {
     pub(super) rank_measurements: Option<String>,
     pub(super) ranking_measurements_back: Page,
     stats_filter: Filter,
-    pub(super) saved: SavedViews,
     query: Query,
     numbers: [String; 8],
     statistics_draft: Option<StatisticsDraft>,
@@ -72,7 +70,6 @@ impl Default for Analysis {
             rank_measurements: None,
             ranking_measurements_back: Page::Ranking,
             stats_filter: Filter::default(),
-            saved: SavedViews::default(),
             query: Query::default(),
             numbers: Default::default(),
             statistics_draft: None,
@@ -203,6 +200,7 @@ impl StatisticsResults {
         self.scroll.scroll_to_item_strict(0, ScrollStrategy::Top);
     }
 
+    #[cfg(any(target_os = "android", target_os = "ios", test))]
     fn offset_y(&self) -> f32 {
         self.scroll.0.borrow().base_handle.offset().y.into()
     }
@@ -465,12 +463,7 @@ impl Analysis {
         })
     }
 
-    pub(super) fn snapshot_view(&self) -> Result<SavedStatistics, String> {
-        let mut saved = self.snapshot()?;
-        saved.view = Some(self.statistics_view());
-        Ok(saved)
-    }
-
+    #[cfg(any(target_os = "android", target_os = "ios", test))]
     fn statistics_view(&self) -> StatisticsView {
         StatisticsView {
             expanded: self.statistics_expanded,
@@ -1608,7 +1601,6 @@ impl SpinoramaApp {
                     .when(view == View::Custom, |el| {
                         el.child(self.configure_statistics_button(cx))
                     })
-                    .child(self.render_saved_views(SavedKind::Statistics, cx))
                     .children(self.statistics_link_button(cx));
                 panel.child(queries)
             })
@@ -1632,7 +1624,6 @@ impl SpinoramaApp {
                     .items_center()
                     .gap_2()
                     .when(have_chart, |el| el.child(self.statistics_screen_picker(cx)))
-                    .child(self.render_saved_views(SavedKind::Statistics, cx))
                     .child(filter_button)
                     .children(self.statistics_link_button(cx)),
             )
@@ -2848,8 +2839,7 @@ fn ranking_column_sort(column_id: &str) -> Option<Rank> {
 #[cfg(test)]
 mod tests {
     use super::{
-        Field, Filter, Group, Kind, Metric, Page, SavedKind, Scale, SpinoramaApp,
-        StatisticsSession, View,
+        Field, Filter, Group, Kind, Metric, Page, Scale, SpinoramaApp, StatisticsSession, View,
     };
     use crate::preferences::{LocalState, PlotFamily, PlotOverrides};
     use crate::types::LoadState;
@@ -3091,96 +3081,6 @@ mod tests {
                 assert!(app.analysis.query.subwoofer);
             })
             .unwrap();
-    }
-
-    #[gpui::test]
-    async fn a_saved_statistics_query_restores_controls_and_samples(cx: &mut TestAppContext) {
-        cx.set_global(gpui_ui_kit::theme::ThemeState::new());
-        cx.set_global(gpui_design::DesignSystemState::new());
-        let directory = tempfile::tempdir().unwrap();
-        let initial = cx.add_window(|_, cx| {
-            let mut app =
-                SpinoramaApp::with_local_state(LocalState::open(Some(directory.path())), cx);
-            app.analysis.query.view = View::Custom;
-            app.analysis.query.kind = Kind::Histogram;
-            app.analysis.query.x = Metric::Score;
-            app.analysis.query.x_scale = Scale::Linear;
-            app.analysis.query.group = Group::Brand;
-            app.analysis.numbers[Field::Bins as usize] = "5".into();
-            app.analysis.numbers[Field::BinStart as usize] = "0".into();
-            app.analysis.numbers[Field::BinEnd as usize] = "10".into();
-            app.analysis.stats_filter = Filter {
-                shape: "bookshelves".into(),
-                quality: "high".into(),
-                ..Filter::default()
-            };
-            app.analysis.viewport.navigate(super::Navigation::zoom(2.0));
-            app.analysis.saved.name = Some("Bookshelf score spread".into());
-            app.save_view(SavedKind::Statistics, cx);
-            app
-        });
-        let window = cx.add_window(|_, cx| {
-            let mut app =
-                SpinoramaApp::with_local_state(LocalState::open(Some(directory.path())), cx);
-            app.open_saved_category(super::super::navigation::SavedCategory::Views);
-            app.catalog = Some(serde_json::from_str(crate::analytics::FIXTURE).unwrap());
-            app.catalog_load = LoadState::Loaded;
-            app
-        });
-        cx.simulate_window_resize(window.into(), size(px(390.0), px(844.0)));
-        let mut cx = VisualTestContext::from_window(window.into(), cx);
-        cx.run_until_parked();
-        click(&mut cx, "saved-statistics-0");
-        window
-            .update(&mut cx, |app, _, _| {
-                let restored = app.analysis.snapshot().unwrap();
-                assert_eq!(app.page, Page::Statistics);
-                assert_eq!(app.analysis.statistics_back, Page::Saved);
-                let saved = &app.local_state.values().statistics_queries["Bookshelf score spread"];
-                assert_eq!(restored.query, saved.query);
-                assert_eq!(restored.filter, saved.filter);
-                assert!(app.analysis.viewport.zoomed());
-                assert_eq!(app.analysis.numbers[Field::BinEnd as usize], "10");
-                assert_eq!(restored.query.bins.count, 5);
-                assert_eq!(app.analysis.statistics_filter_count(), 2);
-                let chart = app.analysis.chart.as_ref().unwrap().as_ref().unwrap();
-                assert_eq!(chart.sample_count, 2);
-            })
-            .unwrap();
-        assert!(cx.debug_bounds("analytics-brand-trigger").is_none());
-        click(&mut cx, "statistics-query-options");
-        click(&mut cx, "statistics-copy-link");
-        let clipboard = cx.read_from_clipboard().unwrap().text().unwrap();
-        assert!(clipboard.contains("view=custom"));
-        window
-            .update(&mut cx, |app, _, cx| {
-                app.analysis
-                    .restore(crate::links::statistics(&Default::default()));
-                app.open_website_link(&clipboard, cx);
-            })
-            .unwrap();
-        cx.run_until_parked();
-        window
-            .update(&mut cx, |app, _, _| {
-                assert_eq!(app.page, Page::Statistics);
-                let restored = app.analysis.snapshot().unwrap();
-                let saved = &app.local_state.values().statistics_queries["Bookshelf score spread"];
-                assert_eq!(restored.query, saved.query);
-                assert_eq!(restored.filter, saved.filter);
-                assert!(!app.analysis.viewport.zoomed());
-                assert_eq!(
-                    app.analysis
-                        .chart
-                        .as_ref()
-                        .unwrap()
-                        .as_ref()
-                        .unwrap()
-                        .sample_count,
-                    2
-                );
-            })
-            .unwrap();
-        let _ = initial;
     }
 
     #[gpui::test]
@@ -3754,14 +3654,11 @@ mod tests {
             })
             .unwrap();
         click(&mut cx, "statistics-open-selected");
-        let (page, version, public) = window
-            .update(&mut cx, |app, _, _| {
-                (app.page, app.selected_version.clone(), app.pictures_only())
-            })
+        let (page, version) = window
+            .update(&mut cx, |app, _, _| (app.page, app.selected_version.clone()))
             .unwrap();
         assert_eq!(page, Page::GraphGallery);
         assert_eq!(version.as_deref(), Some("asr"));
-        assert!(public);
         click(&mut cx, "open-root-menu");
         click(&mut cx, "navigation-back");
         click(&mut cx, "statistics-results-view");

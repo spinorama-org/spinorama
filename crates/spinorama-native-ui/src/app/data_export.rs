@@ -49,7 +49,7 @@ impl SpinoramaApp {
                 options: self.headphone_display(),
             });
         }
-        if self.page != Page::Speaker || self.pictures_only() {
+        if self.page != Page::Speaker {
             return None;
         }
         let name = self.selected_speaker.as_deref()?;
@@ -243,7 +243,7 @@ impl SpinoramaApp {
                 series,
             ));
         }
-        if self.page != Page::Speaker || self.pictures_only() {
+        if self.page != Page::Speaker {
             return None;
         }
         let speaker = self.selected_speaker.clone()?;
@@ -318,7 +318,7 @@ impl SpinoramaApp {
                 crate::app::headphones::Plot::Interactive(_)
             );
         }
-        if self.page != Page::Speaker || self.pictures_only() {
+        if self.page != Page::Speaker {
             return false;
         }
         if self.is_generic_section()

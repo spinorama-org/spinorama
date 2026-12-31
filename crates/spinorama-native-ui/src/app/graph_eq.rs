@@ -17,8 +17,8 @@ use crate::{
     },
 };
 use gpui::{
-    App, Context, Div, Entity, FocusHandle, FontWeight, IntoElement, ObjectFit, Role, Window, div,
-    img, prelude::*, px, uniform_list,
+    App, Context, Div, Entity, FocusHandle, FontWeight, IntoElement, Role, Window, div, prelude::*,
+    px, uniform_list,
 };
 use gpui_ui_kit::{Button, ButtonSize, theme::ThemeExt};
 use std::collections::HashSet;
@@ -53,7 +53,7 @@ impl GraphPair {
         &mut self,
         app: &Entity<SpinoramaApp>,
         request: Request,
-        width: f32,
+        _width: f32,
         cx: &mut Context<Self>,
     ) {
         let app = app.read(cx);
@@ -61,18 +61,11 @@ impl GraphPair {
         let pictures = PictureOptions {
             display: app.paired_graph_options(request.graph),
             dark: cx.theme().variant == gpui_ui_kit::theme::ThemeVariant::Dark,
-            wide: width >= 680.0,
-            fit_cell: true,
             presentation: Presentation::Paired,
             public_figures: request
                 .measurements
                 .each_ref()
                 .map(|m| app.has_public_figure_source(m)),
-            restricted: request.measurements.each_ref().map(|m| {
-                app.browse_catalog()
-                    .is_some_and(|c| c.measurement_is_restricted(&m.speaker, &m.version))
-            }),
-            ..Default::default()
         };
         let task = app.data_task(
             async move {
@@ -432,10 +425,6 @@ impl RenderOnce for PairedGraphCell {
             }
             _ => None,
         };
-        let picture = match result {
-            Some(Ok(Comparison::Pair(pictures))) => pictures.images()[self.index],
-            _ => None,
-        };
         let height = self.width / super::gallery::FIGURE_ASPECT_RATIO;
         let mut frame = div()
             .w_full()
@@ -445,8 +434,8 @@ impl RenderOnce for PairedGraphCell {
             .justify_center()
             .bg(theme.surface)
             .rounded_md();
-        frame = match (plot, picture, result.is_some()) {
-            (Some((plot, def)), _, _) => {
+        frame = match (plot, result.is_some()) {
+            (Some((plot, def)), _) => {
                 let options = self.app.read(cx).paired_graph_options(graph);
                 let chart = frequency_chart(plot, def, options, self.width, height, cx);
                 frame.child(enlargeable(url, graph, label, chart, move |window, cx| {
@@ -469,25 +458,7 @@ impl RenderOnce for PairedGraphCell {
                     });
                 }))
             }
-            (_, Some(picture), _) => {
-                let image = picture.value.clone();
-                let saved = picture.saved;
-                let content = img(image.clone())
-                    .size_full()
-                    .object_fit(ObjectFit::Contain);
-                frame.child(enlargeable(
-                    url,
-                    graph,
-                    label,
-                    content,
-                    move |window, cx| {
-                        self.app.update(cx, |app, cx| {
-                            app.open_picture_viewer(image.clone(), title.clone(), saved, window, cx)
-                        });
-                    },
-                ))
-            }
-            (_, _, true) => frame.child(
+            (None, true) => frame.child(
                 div()
                     .flex()
                     .flex_col()
@@ -506,7 +477,7 @@ impl RenderOnce for PairedGraphCell {
                         ))
                     }),
             ),
-            (_, _, false) => {
+            (None, false) => {
                 frame.child(gpui_ui_kit::Spinner::new().size(gpui_ui_kit::SpinnerSize::Sm))
             }
         };
@@ -688,12 +659,11 @@ impl SpinoramaApp {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{catalog::Catalog, comparison::image_url, preferences::LocalState};
+    use crate::{catalog::Catalog, preferences::LocalState};
     use gpui::{Modifiers, TestAppContext, VisualTestContext, size};
-    use sha2::{Digest, Sha256};
 
     #[gpui::test]
-    async fn selected_measurement_opens_matching_eq_images_at_desktop_and_phone_widths(
+    async fn selected_measurement_switches_between_graphs_eq_and_paired_eq_tab(
         cx: &mut TestAppContext,
     ) {
         cx.set_global(gpui_ui_kit::theme::ThemeState::new());
@@ -712,21 +682,6 @@ mod tests {
                 "vendor":{"origin":"Vendor","plot_images":{"reference":["CEA2034"],"eq":[]}}}},
             "Model Two":{"default_measurement":"other","measurements":{"other":{"origin":"Vendor","plot_images":{"reference":[],"eq":[]}}}}
         }"#).unwrap();
-        let cache = local.public_asset_directory().unwrap();
-        std::fs::create_dir_all(&cache).unwrap();
-        for (index, measurement) in catalog
-            .measurements("Model One")
-            .filter(|m| m.origin == "ASR")
-            .enumerate()
-        {
-            let path = cache.join(format!(
-                "{:x}.asset",
-                Sha256::digest(image_url(&measurement, "CEA2034"))
-            ));
-            image::RgbaImage::from_pixel(3, 2, image::Rgba([index as u8, 42, 80, 255]))
-                .save_with_format(path, image::ImageFormat::Png)
-                .unwrap();
-        }
         let window = cx.add_window(|_, cx| {
             let mut app = SpinoramaApp::with_local_state(local, cx);
             app.catalog_preview = Some(catalog);
@@ -762,35 +717,11 @@ mod tests {
             })
             .unwrap();
         click(&mut cx, "product-graph-eq");
-        let panels = |cx: &mut VisualTestContext| {
-            ["graph-eq-CEA2034-Original", "graph-eq-CEA2034-With EQ"]
-                .map(|id| cx.debug_bounds(id).expect(id))
-        };
-        let [original, equalized] = panels(&mut cx);
-        assert_eq!(original.top(), equalized.top());
-        assert!(original.right() < equalized.left());
-        assert_eq!(original.size, equalized.size);
-        assert!(cx.debug_bounds("graph-eq-On Axis-Original").is_none());
-        cx.simulate_window_resize(window.into(), size(px(1600.), px(500.)));
-        cx.run_until_parked();
-        let [left, right] = panels(&mut cx);
-        assert_eq!(left.size, right.size);
-        assert_eq!(left.top(), right.top());
-        assert!(left.bottom() <= px(500.));
-        assert!((f32::from(left.size.width) - 1.5 * f32::from(left.size.height)).abs() <= 2.);
-        click(&mut cx, "graph-eq-CEA2034-With EQ");
-        assert!(cx.debug_bounds("picture-viewer-viewport").is_some());
-        click(&mut cx, "picture-viewer-done");
         cx.simulate_window_resize(window.into(), size(px(320.), px(640.)));
         cx.run_until_parked();
-        let [original, equalized] = panels(&mut cx);
-        assert!(original.bottom() < equalized.top());
-        assert_eq!(original.left(), equalized.left());
-        assert!(equalized.right() <= px(320.));
         click(&mut cx, "product-measurement-trigger");
         cx.simulate_keystrokes("down down enter");
         cx.run_until_parked();
-        assert!(cx.debug_bounds("graph-eq-CEA2034-Original").is_none());
         window
             .update(&mut cx, |app, _, _| {
                 assert_eq!(app.selected_version.as_deref(), Some("vendor"));

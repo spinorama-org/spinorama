@@ -120,7 +120,6 @@ pub(crate) enum Screen {
     ComparePairedFull,
     CompareDifference,
     CompareDifferenceValues,
-    ComparePartialPair,
     Cea2034,
     Contour,
     ContourBands,
@@ -134,8 +133,6 @@ pub(crate) enum Screen {
     HeadphonePicker,
     HeadphoneDisplay,
     HeadphoneValues,
-    SavedPicture,
-    MissingPicture,
 }
 
 impl Screen {
@@ -179,7 +176,6 @@ impl Screen {
             Self::ComparePairedFull => "compare-paired-full",
             Self::CompareDifference => "compare-difference",
             Self::CompareDifferenceValues => "compare-difference-values",
-            Self::ComparePartialPair => "compare-partial-pair",
             Self::Cea2034 => "cea2034",
             Self::Contour => "contour",
             Self::ContourBands => "contour-bands",
@@ -193,8 +189,6 @@ impl Screen {
             Self::HeadphonePicker => "headphone-picker",
             Self::HeadphoneDisplay => "headphone-display",
             Self::HeadphoneValues => "headphone-values",
-            Self::SavedPicture => "saved-picture",
-            Self::MissingPicture => "missing-picture",
         }
     }
 }
@@ -248,7 +242,6 @@ pub(crate) fn native_captures() -> Vec<NativeCapture> {
         Screen::ComparePairedFull,
         Screen::CompareDifference,
         Screen::CompareDifferenceValues,
-        Screen::ComparePartialPair,
         Screen::Cea2034,
         Screen::Contour,
         Screen::ContourBands,
@@ -262,8 +255,6 @@ pub(crate) fn native_captures() -> Vec<NativeCapture> {
         Screen::HeadphonePicker,
         Screen::HeadphoneDisplay,
         Screen::HeadphoneValues,
-        Screen::SavedPicture,
-        Screen::MissingPicture,
     ] {
         let mut viewports = BROWSER_VIEWPORTS.to_vec();
         if matches!(
@@ -316,7 +307,6 @@ pub(crate) fn native_captures() -> Vec<NativeCapture> {
                 | Screen::ComparePairedFull
                 | Screen::CompareDifference
                 | Screen::CompareDifferenceValues
-                | Screen::ComparePartialPair
                 | Screen::Contour
                 | Screen::ContourBands
                 | Screen::ContourPolar

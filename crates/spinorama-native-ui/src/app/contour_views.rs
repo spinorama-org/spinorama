@@ -333,7 +333,6 @@ impl SpinoramaApp {
             || self.chart_only
             || !self.is_generic_section()
             || self.generic_load_state != LoadState::Loaded
-            || self.pictures_only()
         {
             return None;
         }

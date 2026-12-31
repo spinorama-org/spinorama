@@ -6,7 +6,7 @@ use gpui::prelude::*;
 use gpui::{Context, Div, FontWeight, Role, SharedString, Window, div, px};
 use gpui_ui_kit::{Button, CommandItem, CommandPalette, SearchBar, theme::ThemeExt};
 
-use super::navigation::{Page, SavedCategory, dismiss_text_input};
+use super::navigation::{Page, dismiss_text_input};
 use super::spinorama_app::SpinoramaApp;
 use super::text_input::with_software_keyboard_search;
 use crate::eq::EqKind;
@@ -95,7 +95,11 @@ impl SpinoramaApp {
                 self.tr(Text::HeadphoneEq).into(),
                 "Pages",
             ),
-            ("page:saved".into(), self.tr(Text::Saved).into(), "Pages"),
+            (
+                "page:local-measurement".into(),
+                "Local measurements".into(),
+                "Pages",
+            ),
             (
                 "page:room-fit".into(),
                 self.tr(Text::RoomFit).into(),
@@ -194,7 +198,7 @@ impl SpinoramaApp {
                     self.record_history();
                     self.page = Page::Settings;
                 }
-                "page:saved" => self.open_saved_category(SavedCategory::Views),
+                "page:local-measurement" => self.open_local_measurements_list(),
                 "page:room-fit" => self.open_room_fit(cx),
                 "page:explore" => {
                     self.record_history();

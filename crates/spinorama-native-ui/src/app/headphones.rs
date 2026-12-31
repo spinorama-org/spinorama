@@ -499,7 +499,7 @@ impl SpinoramaApp {
         };
         let back = self.page;
         self.show_headphone(selection, false, back, cx);
-        if matches!(back, Page::Browse | Page::HeadphoneBrowse | Page::Saved) {
+        if matches!(back, Page::Browse | Page::HeadphoneBrowse) {
             self.headphone_section = super::product_workspace::Section::Summary;
         }
     }

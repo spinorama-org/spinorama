@@ -119,7 +119,6 @@ pub(super) enum Page {
     Compare,
     Similar,
     Explore,
-    Saved,
     Ranking,
     RankingMeasurements,
     Statistics,
@@ -222,23 +221,17 @@ const ROOM_FIT: NavigationItem = NavigationItem::page(
     crate::strings::Text::RoomFit,
     Page::RoomFit,
 );
+const LOCAL_MEASUREMENTS: NavigationItem = NavigationItem::page(
+    "explore-local-measurements",
+    crate::strings::Text::LocalMeasurements,
+    Page::LocalMeasurement,
+);
 const HELP: NavigationItem = NavigationItem::page(
     "explore-help",
     crate::strings::Text::HelpAndLinks,
     Page::Help,
 );
-const SAVED: NavigationItem =
-    NavigationItem::page("open-saved", crate::strings::Text::Saved, Page::Saved);
 const ROOTS: [NavigationItem; 4] = [BROWSE, HEADPHONES, COMPARE, EXPLORE];
-
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub(super) enum SavedCategory {
-    #[default]
-    Views,
-    Measurements,
-    Eq,
-    Downloads,
-}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum SpeakerList {
@@ -1243,13 +1236,11 @@ impl SpinoramaApp {
                     | Page::HeadphoneRanking
                     | Page::Similar
                     | Page::RoomFit
+                    | Page::LocalMeasurement
                     | Page::Statistics
                     | Page::EqLibrary
                     | Page::EqPreset
             ),
-            Destination::Page(Page::Saved) => {
-                matches!(section, Page::Saved | Page::LocalMeasurement)
-            }
             Destination::Page(page) => section == page,
             Destination::Equalizer(kind) => {
                 matches!(section, Page::EqLibrary | Page::EqPreset) && self.eq.kind == kind
@@ -1268,7 +1259,7 @@ impl SpinoramaApp {
             Destination::Page(Page::Statistics) | Destination::Pareto => WebsiteIcon::Statistics,
             Destination::Equalizer(_) => WebsiteIcon::Sliders,
             Destination::Page(Page::RoomFit) => WebsiteIcon::Ruler,
-            Destination::Page(Page::Saved) => WebsiteIcon::Saved,
+            Destination::Page(Page::LocalMeasurement) => WebsiteIcon::ChartLine,
             Destination::Page(Page::Settings) => WebsiteIcon::Settings,
             Destination::Page(Page::Help) => WebsiteIcon::Help,
             _ => WebsiteIcon::Shapes,
@@ -1574,7 +1565,7 @@ impl SpinoramaApp {
             .child(group)
     }
 
-    fn render_local_measurements_section(&mut self, cx: &mut Context<Self>) -> Div {
+    pub(super) fn render_local_measurements_section(&mut self, cx: &mut Context<Self>) -> Div {
         let theme = cx.theme();
         let entity = cx.entity().downgrade();
         let status = self.local_measurement.status.clone();
@@ -1770,6 +1761,13 @@ impl SpinoramaApp {
                 "Which bass resonances do my room dimensions predict?",
                 WebsiteIcon::Ruler,
                 cx,
+            ))
+            .child(self.explore_row(
+                LOCAL_MEASUREMENTS,
+                self.tr(LOCAL_MEASUREMENTS.text),
+                "Import a local TXT or CSV response curve and compare with catalog speakers.",
+                WebsiteIcon::ChartLine,
+                cx,
             ));
         let wide = self.content_width >= 730.0;
         div()
@@ -1795,75 +1793,6 @@ impl SpinoramaApp {
             )
     }
 
-    pub(super) fn open_saved_category(&mut self, category: SavedCategory) {
-        self.record_history();
-        self.saved_category = category;
-        self.page = Page::Saved;
-    }
-
-    pub(super) fn render_saved(&mut self, cx: &mut Context<Self>) -> Div {
-        let categories = [
-            (SavedCategory::Views, "saved-views-category", "Views"),
-            (
-                SavedCategory::Measurements,
-                "saved-measurements",
-                "Measurements",
-            ),
-            (SavedCategory::Eq, "saved-eq", "EQ"),
-            (SavedCategory::Downloads, "saved-downloads", "Downloads"),
-        ];
-        let overview = if super::use_phone_display(self.content_width) {
-            self.choose(
-                "saved-category",
-                None,
-                self.saved_category,
-                categories
-                    .map(|(value, _, name)| (value, name.to_owned()))
-                    .into(),
-                cx,
-                |app, value, _| app.open_saved_category(value),
-            )
-            .aria_label("Saved category")
-            .into_any_element()
-        } else {
-            self.section_switcher(
-                "saved-category",
-                "Saved category",
-                categories,
-                self.saved_category,
-                cx,
-                |app, value, _, _| app.open_saved_category(value),
-            )
-            .into_any_element()
-        };
-        let body = div()
-            .id("saved-body")
-            .debug_selector(|| "saved-body".into())
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .px_3()
-            .pb_3()
-            .flex()
-            .flex_col()
-            .gap_4();
-        let body = match self.saved_category {
-            SavedCategory::Views => body
-                .child(self.render_saved_views(super::saved_views::SavedKind::Comparison, cx))
-                .child(self.render_saved_views(super::saved_views::SavedKind::Statistics, cx)),
-            SavedCategory::Measurements => body.child(self.render_local_measurements_section(cx)),
-            SavedCategory::Eq => body.child(self.render_saved_presets(cx)),
-            SavedCategory::Downloads => body.child(self.render_downloads(cx)),
-        };
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .child(self.render_navigation(cx))
-            .child(div().flex().p_3().child(overview))
-            .child(body)
-    }
-
     pub(super) fn has_mobile_navigation(&self) -> bool {
         !self.desktop_menu_visible
             && self.graph_search.is_none()
@@ -1873,9 +1802,8 @@ impl SpinoramaApp {
                 | Page::HeadphoneBrowse
                 | Page::Ranking
                 | Page::HeadphoneRanking
-                | Page::Explore
-                | Page::Saved => true,
-                Page::Compare => !self.compare.expanded && !self.compare.saved_panel,
+                | Page::Explore => true,
+                Page::Compare => !self.compare.expanded,
                 _ => false,
             }
     }
@@ -1914,10 +1842,11 @@ impl SpinoramaApp {
             }
             Destination::Page(Page::Explore) => {
                 section == Page::Explore
-                    || (collapsed && matches!(section, Page::RoomFit | Page::HeadphoneRanking))
-            }
-            Destination::Page(Page::Saved) => {
-                matches!(section, Page::Saved | Page::LocalMeasurement)
+                    || (collapsed
+                        && matches!(
+                            section,
+                            Page::RoomFit | Page::HeadphoneRanking | Page::LocalMeasurement
+                        ))
             }
             Destination::Page(page) => section == page,
             Destination::Equalizer(kind) => {
@@ -2084,8 +2013,7 @@ impl SpinoramaApp {
                         el.child(self.rail_navigation_item(ROOM_FIT, collapsed, cx))
                     })
                     .child(div().my_1().border_b_1().border_color(theme.border))
-                    .child(self.rail_navigation_item(EXPLORE, collapsed, cx))
-                    .child(self.rail_navigation_item(SAVED, collapsed, cx)),
+                    .child(self.rail_navigation_item(EXPLORE, collapsed, cx)),
             )
             .child(
                 div()
@@ -2546,7 +2474,6 @@ impl SpinoramaApp {
                 .child(self.navigation_item(ROOM_FIT, false, cx))
                 .child(div().my_1().border_b_1().border_color(theme.border))
                 .child(self.navigation_item(EXPLORE, false, cx))
-                .child(self.navigation_item(SAVED, false, cx))
                 .child(div().my_1().border_b_1().border_color(theme.border));
         }
         content =
@@ -2612,7 +2539,7 @@ impl SpinoramaApp {
             Page::HeadphoneDetail => {
                 !self.product_chart_expanded && self.viewport.headphone_context_header_allowed()
             }
-            Page::Compare => !self.compare.expanded && !self.compare.saved_panel,
+            Page::Compare => !self.compare.expanded,
             Page::GraphGallery | Page::SpeakerInfo | Page::Similar => true,
             _ => false,
         }
@@ -2643,7 +2570,7 @@ impl SpinoramaApp {
 
     fn display_panel_button_visible(&self) -> bool {
         match self.page {
-            Page::Compare => !self.compare.saved_panel && self.compare.request().is_some(),
+            Page::Compare => self.compare.request().is_some(),
             Page::Similar => self.similar.has_preview(),
             Page::HeadphoneDetail => {
                 self.headphone_section == super::product_workspace::Section::Graphs
@@ -3671,8 +3598,7 @@ impl SpinoramaApp {
                 Page::HeadphoneRanking | Page::Ranking => "Ranking",
                 Page::RankingMeasurements => "Measurements",
                 Page::Settings => "Settings",
-                Page::Saved => "Saved",
-                Page::LocalMeasurement => "Measurement",
+                Page::LocalMeasurement => "Measurements",
                 Page::Similar => "Similar",
                 Page::SpeakerInfo => self.tr(crate::strings::Text::Details),
                 Page::Statistics => "Statistics",
@@ -3701,13 +3627,12 @@ impl SpinoramaApp {
                     | Page::GraphGallery
                     | Page::SpeakerInfo
                     | Page::HeadphoneDetail
-                    | Page::LocalMeasurement
-                    | Page::Saved),
+                    | Page::LocalMeasurement),
                 ) => named(target),
                 _ => ("Presets", Page::EqLibrary),
             },
             Page::HeadphoneDetail => named(self.headphones.back),
-            Page::LocalMeasurement => ("Saved", Page::Saved),
+            Page::LocalMeasurement => ("Explore", Page::Explore),
             Page::RoomFit => named(self.room_fit_origin()),
             Page::HeadphoneFilters(list) => match list {
                 HeadphoneList::Browse => named(self.headphones.filters_back),
@@ -3719,7 +3644,7 @@ impl SpinoramaApp {
             Page::Speaker => named(self.speaker_back),
             Page::Compare => named(self.compare.back()),
             Page::Similar => named(self.similar.back),
-            Page::Browse | Page::Explore | Page::Saved | Page::Settings => {
+            Page::Browse | Page::Explore | Page::Settings => {
                 (self.tr(crate::strings::Text::Browse), Page::Browse)
             }
         }
@@ -3755,19 +3680,21 @@ impl SpinoramaApp {
 
     fn back_destination(&self) -> Option<(&'static str, Page)> {
         Some(match self.page {
-            Page::Browse | Page::HeadphoneBrowse | Page::Explore | Page::Saved => return None,
+            Page::Browse | Page::HeadphoneBrowse | Page::Explore => return None,
             Page::Settings
                 if super::use_phone_display(self.content_width)
                     && self.settings.category.is_some() =>
             {
                 ("Settings", Page::Settings)
             }
+            Page::LocalMeasurement if self.local_measurement.has_detail() => {
+                ("Measurements", Page::LocalMeasurement)
+            }
             Page::Speaker if self.contour_values_open() => ("Plot", Page::Speaker),
             Page::Speaker if self.subplot_expanded => ("Overview", Page::Speaker),
             page @ (Page::Speaker | Page::HeadphoneDetail) if self.product_chart_expanded => {
                 ("Collapse", page)
             }
-            Page::Compare if self.compare.saved_panel => ("Chart", Page::Compare),
             Page::Similar if self.similar_preview_focused() => ("Matches", Page::Similar),
             Page::Compare if self.compare.expanded => ("Compare", Page::Compare),
             Page::Statistics if self.analysis.statistics_draft_open() => {
@@ -3825,10 +3752,6 @@ impl SpinoramaApp {
         self.close_analysis_select();
         self.close_comparison_picker();
         match self.page {
-            Page::Compare if self.compare.saved_panel => {
-                self.compare.saved_panel = false;
-                self.compare.saved.name = None;
-            }
             Page::Compare if self.compare.expanded => self.set_comparison_expanded(false),
             Page::Statistics if self.analysis.statistics_draft_open() => {
                 self.analysis.cancel_statistics_draft()
@@ -3848,7 +3771,6 @@ impl SpinoramaApp {
             }
             Page::LocalMeasurement => {
                 self.local_measurement = Default::default();
-                self.saved_category = SavedCategory::Measurements;
             }
             Page::Similar if target == Page::Similar => self.similar.clear_preview(),
             Page::OpenLink => self.links.status = None,
@@ -3874,7 +3796,6 @@ impl SpinoramaApp {
         self.analysis.picker_open()
             || self.display_open
             || self.graph_dropdown_open
-            || self.picture_viewer.is_some()
             || self.expanded_eq_graph.is_some()
             || self.graph_search.is_some()
             || self.root_menu_open
@@ -3912,10 +3833,6 @@ impl SpinoramaApp {
         }
         if self.graph_search.is_some() {
             self.close_graph_search(window, cx);
-            return;
-        }
-        if self.picture_viewer.is_some() {
-            self.close_picture_viewer(window, cx);
             return;
         }
         if self.expanded_eq_graph.is_some() {
@@ -4102,7 +4019,7 @@ impl SpinoramaApp {
                     |app, window, cx| app.open_crumb(CrumbTarget::Home, window, cx),
                 ))
                 .child("›");
-            if self.compare.saved_panel || self.compare.expanded {
+            if self.compare.expanded {
                 path = path
                     .child(Self::plot_control_action(
                         "breadcrumb-compare",
@@ -4112,7 +4029,6 @@ impl SpinoramaApp {
                         "Compare",
                         cx,
                         |app, _, cx| {
-                            app.compare.saved_panel = false;
                             app.set_comparison_expanded(false);
                             cx.notify();
                         },
@@ -4122,16 +4038,16 @@ impl SpinoramaApp {
             return path.child(div().min_w_0().truncate().text_sm().child(title));
         }
         let root = match self.page {
-            Page::Statistics | Page::Similar | Page::RoomFit | Page::EqLibrary | Page::EqPreset => {
-                (
-                    self.tr(EXPLORE.text),
-                    CrumbTarget::Page(Page::Explore),
-                    "explore",
-                )
-            }
-            Page::LocalMeasurement => {
-                (self.tr(SAVED.text), CrumbTarget::Page(Page::Saved), "saved")
-            }
+            Page::Statistics
+            | Page::Similar
+            | Page::RoomFit
+            | Page::LocalMeasurement
+            | Page::EqLibrary
+            | Page::EqPreset => (
+                self.tr(EXPLORE.text),
+                CrumbTarget::Page(Page::Explore),
+                "explore",
+            ),
             Page::Settings => (self.tr(SETTINGS.text), CrumbTarget::Settings, "settings"),
             _ => (self.tr(BROWSE.text), CrumbTarget::Home, "catalogue"),
         };
@@ -4182,7 +4098,7 @@ impl SpinoramaApp {
                     ));
                 }
             }
-            Page::Saved | Page::Explore => {
+            Page::Explore => {
                 crumbs[0] = (title, CrumbTarget::Page(self.page), "current");
             }
             Page::Settings
@@ -4640,15 +4556,13 @@ impl SpinoramaApp {
             && (super::use_phone_display(self.content_width) || !self.desktop_menu_visible);
         let title = match self.page {
             Page::Browse => self.tr(crate::strings::Text::Speakers).into(),
-            Page::Saved => self.tr(crate::strings::Text::Saved).into(),
             Page::SpeakerFilters(SpeakerList::Browse) => "Speaker filters".into(),
             Page::SpeakerFilters(SpeakerList::Ranking) => "Ranking filters".into(),
             Page::SpeakerFilters(SpeakerList::Equalizer) => "Speaker EQ filters".into(),
             Page::SpeakerInfo => self.tr(crate::strings::Text::Details).into(),
             Page::GraphGallery => "Graph gallery".into(),
-            Page::LocalMeasurement => "Local measurement".into(),
+            Page::LocalMeasurement => "Local measurements".into(),
             Page::RoomFit => "Room fit".into(),
-            Page::Compare if self.compare.saved_panel => "Saved comparisons".into(),
             Page::Compare if self.compare.expanded => self.compare.graph.into(),
             Page::Compare => "Compare".into(),
             Page::Similar => "Similar speakers".into(),
@@ -4688,11 +4602,7 @@ impl SpinoramaApp {
                 || (self.uses_mobile_palette()
                     && matches!(
                         self.page,
-                        Page::Browse
-                            | Page::HeadphoneBrowse
-                            | Page::Compare
-                            | Page::Explore
-                            | Page::Saved
+                        Page::Browse | Page::HeadphoneBrowse | Page::Compare | Page::Explore
                     )));
         let toolbar = div()
             .h(px(TOOLBAR_HEIGHT))
@@ -4755,28 +4665,8 @@ impl SpinoramaApp {
                 el.children(self.display_panel_button(cx))
             })
             .when(
-                self.page == Page::Compare && self.compare.expanded && !self.compare.saved_panel,
-                |el| {
-                    el.child(Self::plot_control(
-                        "compare-saved-panel",
-                        Button::new("compare-saved-panel", "Saved")
-                            .size(ButtonSize::Sm)
-                            .variant(ButtonVariant::Secondary),
-                        "Saved comparisons",
-                        cx,
-                        |app| {
-                            app.close_display_panel();
-                            app.compare.saved_panel = true;
-                            app.compare.saved.open = true;
-                            app.compare.inspection.clear_plot_fields();
-                        },
-                    ))
-                },
-            )
-            .when(
                 self.page == Page::Compare
                     && self.compare.expanded
-                    && !self.compare.saved_panel
                     && !self.frequency_values_open()
                     && self.compare.request().is_some(),
                 |el| el.child(self.compare_link_button(true, cx)),
@@ -5672,7 +5562,6 @@ mod tests {
                 assert_eq!(app.page, Page::GraphGallery);
                 assert_eq!(app.selected_speaker.as_deref(), Some("A Pair"));
                 assert_eq!(app.selected_version.as_deref(), Some("alt"));
-                assert!(app.pictures_only());
             })
             .unwrap();
         click(&mut cx, "open-root-menu");

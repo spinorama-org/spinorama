@@ -61,9 +61,7 @@ pub(crate) enum Text {
     ScoreDistribution,
     ScoreWithSub,
     Smoothness,
-    OfflinePacks,
-    DownloadProductPhotos,
-    Saved,
+    LocalMeasurements,
 }
 
 impl Text {
@@ -128,9 +126,7 @@ impl Text {
             Self::ScoreDistribution => "Score distribution",
             Self::ScoreWithSub => "Score w/ sub",
             Self::Smoothness => "Smoothness",
-            Self::OfflinePacks => "Downloads",
-            Self::DownloadProductPhotos => "Download product photos",
-            Self::Saved => "Saved",
+            Self::LocalMeasurements => "Local measurements",
         }
     }
 
@@ -184,9 +180,7 @@ impl Text {
             Self::ScoreDistribution => "Distribution des scores",
             Self::ScoreWithSub => "Score avec caisson",
             Self::Smoothness => "Régularité",
-            Self::OfflinePacks => "Téléchargements",
-            Self::DownloadProductPhotos => "Télécharger les photos des produits",
-            Self::Saved => "Enregistrés",
+            Self::LocalMeasurements => "Mesures locales",
         }
     }
 
@@ -240,9 +234,7 @@ impl Text {
             Self::ScoreDistribution => "Score-Verteilung",
             Self::ScoreWithSub => "Score mit Sub",
             Self::Smoothness => "Glätte",
-            Self::OfflinePacks => "Downloads",
-            Self::DownloadProductPhotos => "Produktfotos herunterladen",
-            Self::Saved => "Gespeichert",
+            Self::LocalMeasurements => "Lokale Messungen",
         }
     }
 
@@ -296,9 +288,7 @@ impl Text {
             Self::ScoreDistribution => "Distribución de puntuaciones",
             Self::ScoreWithSub => "Puntuación con sub",
             Self::Smoothness => "Suavidad",
-            Self::OfflinePacks => "Descargas",
-            Self::DownloadProductPhotos => "Descargar fotos de productos",
-            Self::Saved => "Guardados",
+            Self::LocalMeasurements => "Mediciones locales",
         }
     }
 
@@ -352,9 +342,7 @@ impl Text {
             Self::ScoreDistribution => "スコア分布",
             Self::ScoreWithSub => "サブ付きスコア",
             Self::Smoothness => "滑らかさ",
-            Self::OfflinePacks => "ダウンロード",
-            Self::DownloadProductPhotos => "製品写真をダウンロード",
-            Self::Saved => "保存済み",
+            Self::LocalMeasurements => "ローカル測定",
         }
     }
 }
@@ -415,9 +403,7 @@ mod tests {
             Text::ScoreDistribution,
             Text::ScoreWithSub,
             Text::Smoothness,
-            Text::OfflinePacks,
-            Text::DownloadProductPhotos,
-            Text::Saved,
+            Text::LocalMeasurements,
         ];
         for text in all {
             for language in Language::all() {

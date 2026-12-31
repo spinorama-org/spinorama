@@ -1,5 +1,5 @@
 use gpui::{Image, ImageFormat};
-use std::io::{BufRead, Cursor, Read, Seek};
+use std::io::{BufRead, Cursor, Seek};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -11,11 +11,11 @@ pub(crate) struct PublicAssets {
 
 pub(crate) struct Published<T> {
     pub(crate) value: T,
+    #[allow(dead_code)]
     pub(crate) saved: bool,
 }
 
-pub(crate) type PlotImage = Published<Arc<Image>>;
-
+#[cfg(not(target_family = "wasm"))]
 const MAX_ASSET_BYTES: u64 = 8 * 1024 * 1024;
 // Keep slow transfers from occupying the shared preview queues indefinitely.
 const ASSET_TIMEOUT_SECONDS: u64 = 15;
@@ -39,42 +39,13 @@ impl PublicAssets {
         }
     }
 
-    pub(crate) fn offline(&self) -> Self {
-        Self {
-            #[cfg(not(target_family = "wasm"))]
-            directory: self.directory.clone(),
-            online: false,
-        }
-    }
-
-    pub(crate) fn has_saved_picture(&self, url: &str) -> bool {
-        #[cfg(not(target_family = "wasm"))]
-        {
-            let dev_url = dev_asset_url(url);
-            let url = dev_url.as_deref().unwrap_or(url);
-            self.directory
-                .as_ref()
-                .is_some_and(|directory| disk::has_picture(&disk::path(directory, url)))
-        }
-        #[cfg(target_family = "wasm")]
-        {
-            let _ = url;
-            false
-        }
-    }
-
-    pub(crate) async fn picture(&self, url: String) -> Result<PlotImage, String> {
+    pub(crate) async fn picture(&self, url: String) -> Result<Published<Arc<Image>>, String> {
         self.load(url, |bytes| {
             let format = picture_format(Cursor::new(bytes))
-                .ok_or("The server did not return a supported plot image.")?;
+                .ok_or("The server did not return a supported product image.")?;
             Ok(Arc::new(Image::from_bytes(format, bytes.to_vec())))
         })
         .await
-    }
-
-    pub(crate) async fn picture_pair(&self, url: String) -> Result<[PlotImage; 2], String> {
-        let Published { value, saved } = self.load(url, decode_picture_pair).await?;
-        Ok(value.map(|value| Published { value, saved }))
     }
 
     pub(crate) async fn preset(&self, url: String) -> Result<Published<String>, String> {
@@ -301,50 +272,11 @@ fn picture_format(reader: impl BufRead + Seek) -> Option<ImageFormat> {
     Some(format)
 }
 
-fn decode_picture_pair(bytes: &[u8]) -> Result<[Arc<Image>; 2], String> {
-    const INVALID: &str = "The server did not return a complete pair of plot images.";
-    if bytes.len() as u64 > MAX_ASSET_BYTES {
-        return Err(INVALID.into());
-    }
-    let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).map_err(|_| INVALID)?;
-    if archive.len() != 2 {
-        return Err(INVALID.into());
-    }
-    let mut read_panel = |name: &str| -> Result<_, String> {
-        let entry = archive.by_name(name).map_err(|_| INVALID)?;
-        if entry.compression() != zip::CompressionMethod::Stored || entry.size() > MAX_ASSET_BYTES {
-            return Err(INVALID.into());
-        }
-        let mut panel = Vec::new();
-        entry
-            .take(MAX_ASSET_BYTES + 1)
-            .read_to_end(&mut panel)
-            .map_err(|_| INVALID)?;
-        if panel.len() as u64 > MAX_ASSET_BYTES {
-            return Err(INVALID.into());
-        }
-        let dimensions =
-            image::ImageReader::with_format(Cursor::new(&panel), image::ImageFormat::WebP)
-                .into_dimensions()
-                .map_err(|_| INVALID)?;
-        if !matches!(dimensions.0, 900 | 1400) || !(1..=4096).contains(&dimensions.1) {
-            return Err(INVALID.into());
-        }
-        Ok((panel, dimensions))
-    };
-    let (left, dimensions) = read_panel("a.webp")?;
-    let (right, other_dimensions) = read_panel("b.webp")?;
-    if dimensions != other_dimensions {
-        return Err(INVALID.into());
-    }
-    Ok([left, right].map(|panel| Arc::new(Image::from_bytes(ImageFormat::Webp, panel))))
-}
-
 #[cfg(not(target_family = "wasm"))]
 mod disk {
     use sha2::{Digest, Sha256};
     use std::fs::{self, File, Metadata, OpenOptions};
-    use std::io::{self, BufReader, Read};
+    use std::io::{self, Read};
     use std::path::{Path, PathBuf};
     use std::time::{Duration, SystemTime};
 
@@ -361,10 +293,6 @@ mod disk {
         let file = File::open(path).ok()?;
         let metadata = file.metadata().ok()?;
         (metadata.is_file() && metadata.len() <= MAX_FILE_BYTES).then_some((file, metadata))
-    }
-
-    pub(super) fn has_picture(path: &Path) -> bool {
-        open(path).is_some_and(|(file, _)| super::picture_format(BufReader::new(file)).is_some())
     }
 
     pub(super) fn read<T>(path: &Path, parse: fn(&[u8]) -> Result<T, String>) -> Option<(T, bool)> {

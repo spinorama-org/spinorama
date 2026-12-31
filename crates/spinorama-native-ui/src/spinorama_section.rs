@@ -100,8 +100,6 @@ mod tests {
             "contour",
             "statistics",
             "headphone-detail",
-            "saved-picture",
-            "missing-picture",
         ] {
             for viewport in ["desktop", "narrow"] {
                 for theme in ["light", "dark"] {
@@ -138,7 +136,6 @@ mod tests {
         for screen in [
             "compare-difference",
             "compare-difference-values",
-            "compare-partial-pair",
             "headphone-picker",
         ] {
             for viewport in ["desktop", "narrow", "landscape"] {

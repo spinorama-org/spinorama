@@ -1131,41 +1131,18 @@ mod tests {
                 assert_eq!(copy.value, original.value);
             }
 
-            let options = crate::comparison::PictureOptions {
-                // Compare resolves Auto to Bottom and starts with optional overlays off.
-                display: crate::types::GraphDisplayOptions {
-                    trend: false,
-                    zones: false,
-                    annotations: false,
-                    legend_position: crate::types::LegendPosition::Bottom,
-                    ..Default::default()
-                },
-                ..Default::default()
-            };
-            // The public headphone page serves reference curves as JSON and its product
-            // photo as WebP. The speaker renderer serves the declared CEA2034 graph as WebP.
-            for url in [
-                crate::comparison::single_url(&reference, "CEA2034", "900", options),
-                format!("{}pictures/{}.webp", super::SITE, urlencoding::encode(name)),
-            ] {
-                assert!(offline.picture(url.clone()).await.is_err());
-                assert!(!online.picture(url.clone()).await.unwrap().saved);
-                assert!(offline.picture(url).await.unwrap().saved);
-            }
-            assert!(
-                offline
-                    .picture(crate::comparison::image_url(&reference, "On Axis"))
-                    .await
-                    .is_err()
-            );
+            let photo_url = format!("{}pictures/{}.webp", super::SITE, urlencoding::encode(name));
+            assert!(offline.picture(photo_url.clone()).await.is_err());
+            assert!(!online.picture(photo_url.clone()).await.unwrap().saved);
+            assert!(offline.picture(photo_url).await.unwrap().saved);
 
             let comparison = Request {
                 measurements: [reference, neighbor],
                 graph: "SPL Horizontal Contour",
             };
             let options = crate::comparison::PictureOptions {
-                static_images: comparison.static_images(Some(&speaker_catalog)),
-                ..options
+                public_figures: [true, true],
+                ..Default::default()
             };
             assert!(comparison.load(&offline, options).await.is_err());
             let Comparison::PairedData(fresh) = comparison.load(&online, options).await.unwrap()
@@ -1173,15 +1150,6 @@ mod tests {
                 panic!("expected live contour data from API");
             };
             assert!(fresh.iter().all(|side| side.is_some()));
-            let Comparison::Pair(images) = comparison.load(&offline, options).await.unwrap() else {
-                panic!("expected locally cached contour pictures");
-            };
-            assert!(
-                images
-                    .images()
-                    .iter()
-                    .all(|image| image.is_some_and(|image| image.saved))
-            );
         });
     }
 

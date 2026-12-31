@@ -147,7 +147,6 @@ impl Equalizer {
         let state = match result {
             Ok(library) => {
                 if self.kind == kind
-                    && self.back != Some(Page::Saved)
                     && let (Some(name), Some(key)) = (&self.product, &self.preset)
                     && library
                         .get(name)
@@ -297,85 +296,6 @@ impl SpinoramaApp {
                 })
                 .child(status)
         })
-    }
-
-    pub(super) fn render_saved_presets(&self, cx: &mut Context<Self>) -> Div {
-        let values = self.local_state.values();
-        let saved = values
-            .saved_eq
-            .iter()
-            .cloned()
-            .map(|preset| (preset, false));
-        let generated = values.generated_eq.iter().filter_map(|entry| {
-            let kind = match entry.kind.as_str() {
-                "speaker" => EqKind::Speaker,
-                "headphone" => EqKind::Headphone,
-                _ => return None,
-            };
-            Some((
-                crate::preferences::SavedEq {
-                    kind,
-                    product: entry.product.clone(),
-                    key: entry.key.clone(),
-                    label: entry.preset.display_name.clone(),
-                },
-                true,
-            ))
-        });
-        div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .children(self.eq_job_status())
-            .when(
-                values.saved_eq.is_empty() && values.generated_eq.is_empty(),
-                |el| {
-                    el.child("Save a preset from the EQ library or generate EQ from a measurement.")
-                        .child(
-                            Button::new("saved-open-eq-library", "Open EQ library").on_click_event(
-                                cx.listener(|app, _, _, cx| app.open_eq(EqKind::Speaker, None, cx)),
-                            ),
-                        )
-                },
-            )
-            .children(
-                generated
-                    .chain(saved)
-                    .enumerate()
-                    .map(|(index, (preset, local))| {
-                        let source = if local {
-                            "On this device"
-                        } else {
-                            "Catalogue reference"
-                        };
-                        let label = format!("{} · {} · {source}", preset.product, preset.label);
-                        Button::new(("saved-preset", index), label).on_click_event(cx.listener(
-                            move |app, _, _, cx| {
-                                app.open_eq(preset.kind, Some(preset.product.clone()), cx);
-                                app.eq.reset_preset(Some(preset.key.clone()));
-                                cx.notify();
-                            },
-                        ))
-                    }),
-            )
-    }
-
-    fn toggle_saved_eq(&mut self, reference: crate::preferences::SavedEq, cx: &mut Context<Self>) {
-        let result = self.local_state.update(|preferences| {
-            let saved = &mut preferences.saved_eq;
-            if let Some(index) = saved.iter().position(|item| {
-                item.kind == reference.kind
-                    && item.product == reference.product
-                    && item.key == reference.key
-            }) {
-                saved.remove(index);
-            } else {
-                saved.push(reference);
-            }
-            Ok(())
-        });
-        self.eq.file_status = result.err();
-        cx.notify();
     }
 
     pub(super) fn load_eq(&mut self, kind: EqKind, cx: &mut Context<Self>) {
@@ -1035,17 +955,6 @@ impl SpinoramaApp {
                 .file_url(self.eq.kind)
                 .filter(|_| self.eq.export_open),
             |el, url| {
-                let reference = crate::preferences::SavedEq {
-                    kind: self.eq.kind,
-                    product: name.clone(),
-                    key: key.to_owned(),
-                    label: preset.display_name.clone(),
-                };
-                let saved = self.local_state.values().saved_eq.iter().any(|item| {
-                    item.kind == reference.kind
-                        && item.product == reference.product
-                        && item.key == reference.key
-                });
                 let link = url.clone();
                 let file = url.clone();
                 let export = url.clone();
@@ -1060,21 +969,6 @@ impl SpinoramaApp {
                         .flex()
                         .flex_wrap()
                         .gap_2()
-                        .child(
-                            Button::new(
-                                "save-eq-reference",
-                                if saved {
-                                    "Remove from Saved"
-                                } else {
-                                    "Save preset"
-                                },
-                            )
-                            .variant(ButtonVariant::Secondary)
-                            .selected(saved)
-                            .on_click_event(cx.listener(
-                                move |app, _, _, cx| app.toggle_saved_eq(reference.clone(), cx),
-                            )),
-                        )
                         .child(Self::plot_control_action(
                             "eq-open-file",
                             Button::new("eq-open-file", self.tr(crate::strings::Text::OpenEqFile))
@@ -1611,11 +1505,7 @@ mod tests {
                 Ok(())
             })
             .unwrap();
-        let window = cx.add_window(|_, cx| {
-            let mut app = SpinoramaApp::with_local_state(local, cx);
-            app.open_saved_category(super::super::navigation::SavedCategory::Eq);
-            app
-        });
+        let window = cx.add_window(|_, cx| SpinoramaApp::with_local_state(local, cx));
         window
             .update(cx, |app, _, cx| {
                 app.open_eq(EqKind::Speaker, Some("Office".into()), cx);

@@ -389,10 +389,9 @@ impl SpinoramaApp {
                 catalog.measurement_is_restricted(&measurement.speaker, &measurement.version)
             });
             let online = assets.online;
-            let interactive = online && !self.picture_mode;
             let task = self.data_task(
                 async move {
-                    if interactive {
+                    if online {
                         let source = crate::api::SpeakerPlots {
                             speaker: &measurement.speaker,
                             version: &measurement.version,
@@ -444,10 +443,7 @@ impl SpinoramaApp {
         measurement: &MeasurementRef,
         cx: &mut Context<Self>,
     ) {
-        if !self.online_requests
-            || self.picture_mode
-            || self.gallery.inventories.contains_key(measurement)
-        {
+        if !self.online_requests || self.gallery.inventories.contains_key(measurement) {
             return;
         }
         let model = &measurement.speaker;
@@ -486,7 +482,7 @@ impl SpinoramaApp {
     }
 
     pub(super) fn gallery_graphs(&self, measurement: &MeasurementRef) -> Vec<usize> {
-        if self.online_requests && !self.picture_mode {
+        if self.online_requests {
             match self.gallery.inventories.get(measurement) {
                 Some(Inventory::Loaded(names)) => {
                     let mut graphs = self.ordered_speaker_graphs();
@@ -515,7 +511,6 @@ impl SpinoramaApp {
 
     pub(super) fn loading_gallery_inventory(&self, measurement: &MeasurementRef) -> bool {
         self.online_requests
-            && !self.picture_mode
             && matches!(
                 self.gallery.inventories.get(measurement),
                 Some(Inventory::Loading { .. })
@@ -919,7 +914,7 @@ fn graph_card(
         let _ = entity.update(cx, |app, cx| {
             app.open_full_plot();
             let changed = app.select_speaker_graph(index);
-            if changed || (app.online_requests && !app.pictures_only()) {
+            if changed || app.online_requests {
                 app.load_speaker_data(cx);
             }
             cx.notify();

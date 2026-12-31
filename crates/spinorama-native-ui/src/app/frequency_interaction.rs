@@ -261,6 +261,7 @@ impl FrequencyInspection {
         self.secondary_bounds.set(None);
     }
 
+    #[cfg(any(target_os = "android", target_os = "ios", test))]
     pub(super) fn session(&self) -> InspectionSession {
         InspectionSession {
             probe: self.probe,
@@ -394,10 +395,9 @@ impl SpinoramaApp {
         self.page == Page::Speaker
             && self.speaker_section.is_single_graph()
             && !self.chart_only
-            && !self.pictures_only()
             && match self.current_section {
                 PlotSection::CEA2034 | PlotSection::HorizontalSPL | PlotSection::VerticalSPL => {
-                    true
+                    self.base_plot_ready()
                 }
                 PlotSection::FrequencyChart => {
                     self.generic_load_state == LoadState::Loaded

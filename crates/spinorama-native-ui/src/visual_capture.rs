@@ -1,11 +1,9 @@
 use crate::app::SpinoramaApp;
 use crate::headless::{draw_capture, make_context, open_app_window};
-use crate::visual_matrix::{NATIVE_CAPTURE_SCALE, Screen, native_captures};
-use gpui::{Context, HeadlessAppContext, Image, ImageFormat};
+use crate::visual_matrix::{NATIVE_CAPTURE_SCALE, native_captures};
+use gpui::{Context, HeadlessAppContext};
 use image::RgbaImage;
-use std::io::Cursor;
 use std::path::Path;
-use std::sync::Arc;
 
 pub(super) fn run(args: &[String]) -> Result<(), String> {
     if let [directory, flag, scenario, viewport] = args
@@ -31,30 +29,10 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
     std::fs::create_dir_all(directory)
         .map_err(|error| format!("create output directory: {error}"))?;
     let mut context = make_context()?;
-    let picture = if captures.iter().any(|entry| {
-        matches!(
-            entry.screen,
-            Screen::SavedPicture | Screen::ComparePartialPair
-        )
-    }) {
-        let image = render(&mut context, 760, 520, |app, _| {
-            app.install_capture_picture_source()
-        })?;
-        let mut png = Cursor::new(Vec::new());
-        image
-            .write_to(&mut png, image::ImageFormat::Png)
-            .map_err(|error| format!("encode saved picture fixture: {error}"))?;
-        Some(Arc::new(Image::from_bytes(
-            ImageFormat::Png,
-            png.into_inner(),
-        )))
-    } else {
-        None
-    };
     for capture in &captures {
         let viewport = capture.viewport;
         let image = render(&mut context, viewport.width, viewport.height, |app, cx| {
-            app.install_capture(capture, picture.clone(), cx)
+            app.install_capture(capture, cx)
         })
         .map_err(|error| format!("{}: {error}", capture.id))?;
         let output = directory.join(format!("{}.png", capture.id));

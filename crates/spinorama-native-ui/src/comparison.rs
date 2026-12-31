@@ -1,12 +1,12 @@
 use crate::api::{ContourPlotData, contour_plot_data, parse_plot};
 use crate::catalog::{Catalog, MeasurementRef, SITE};
-use crate::public_assets::{PlotImage, PublicAssets};
+use crate::public_assets::PublicAssets;
 use crate::render::frequency_domains;
 use crate::types::graph_options::{is_trend_trace, is_zone_trace};
 use crate::types::{
-    Annotation, AxisLayout, Colormap, GenericTrace, GraphDef, GraphDisplayOptions, GraphPalette,
-    GraphRenderer, LegendLabels, PlotData, PlotLayout, PlotTextSize, SplRangeOption, TraceKind,
-    TraceMode, apply_display_options, graph_for_name,
+    Annotation, AxisLayout, GenericTrace, GraphDef, GraphDisplayOptions, GraphPalette,
+    GraphRenderer, PlotData, PlotLayout, SplRangeOption, TraceKind, TraceMode,
+    apply_display_options, graph_for_name,
 };
 use d3rs::color::D3Color;
 use serde::{Deserialize, Serialize};
@@ -294,31 +294,8 @@ pub(crate) struct Request {
 pub(crate) struct PictureOptions {
     pub(crate) display: GraphDisplayOptions,
     pub(crate) dark: bool,
-    pub(crate) wide: bool,
-    pub(crate) fit_cell: bool,
-    pub(crate) static_images: [Option<bool>; 2],
     pub(crate) public_figures: [bool; 2],
-    pub(crate) restricted: [bool; 2],
     pub(crate) presentation: Presentation,
-}
-
-impl PictureOptions {
-    fn widths(self) -> [&'static str; 2] {
-        if self.wide {
-            ["1400", "900"]
-        } else {
-            ["900", "1400"]
-        }
-    }
-
-    fn legacy_overlay(self) -> Self {
-        let mut legacy = self;
-        legacy.dark = false;
-        legacy.display.palette = GraphPalette::Default;
-        legacy.display.text_size = PlotTextSize::Standard;
-        legacy.display.legend_labels = LegendLabels::Published;
-        legacy
-    }
 }
 
 pub(crate) enum PairedPlot {
@@ -330,22 +307,6 @@ pub(crate) enum PairedPlot {
 pub(crate) enum Comparison {
     Curves(Box<[PlotData; 2]>),
     PairedData(Box<[Option<PairedPlot>; 2]>),
-    Overlay(PlotImage),
-    Pair(PairedPictures),
-}
-
-pub(crate) enum PairedPictures {
-    SharedAxes([PlotImage; 2]),
-    Independent([Option<PlotImage>; 2]),
-}
-
-impl PairedPictures {
-    pub(crate) fn images(&self) -> [Option<&PlotImage>; 2] {
-        match self {
-            Self::SharedAxes(images) => images.each_ref().map(Some),
-            Self::Independent(images) => images.each_ref().map(Option::as_ref),
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Deserialize, Serialize)]
@@ -374,17 +335,6 @@ pub(crate) fn supports_overlay(graph: &str) -> bool {
             | "Horizontal Directivity"
             | "Vertical Directivity"
     )
-}
-
-pub(crate) fn supports_shared_axes(graph: &str) -> bool {
-    supports_overlay(graph)
-        || matches!(
-            graph,
-            "SPL Horizontal Contour"
-                | "SPL Horizontal Contour Normalized"
-                | "SPL Vertical Contour"
-                | "SPL Vertical Contour Normalized"
-        )
 }
 
 fn asset_speaker(speaker: &str) -> String {
@@ -456,90 +406,6 @@ impl Request {
             },
             presentation,
         ))
-    }
-
-    pub(crate) fn static_images(&self, catalog: Option<&Catalog>) -> [Option<bool>; 2] {
-        self.measurements.each_ref().map(|measurement| {
-            catalog?
-                .plot_images(measurement)
-                .map(|images| images.iter().any(|name| name == self.graph))
-        })
-    }
-
-    fn comparison_image_url(&self, path: &str, width: &str, style: PictureOptions) -> String {
-        let [a, b] = &self.measurements;
-        picture_url(
-            path,
-            &[
-                ("a_speaker", &asset_speaker(&a.speaker)),
-                ("a_origin", a.image_origin()),
-                ("a_version", &a.version),
-                ("b_speaker", &asset_speaker(&b.speaker)),
-                ("b_origin", b.image_origin()),
-                ("b_version", &b.version),
-            ],
-            self.graph,
-            width,
-            style,
-        )
-    }
-
-    pub(crate) async fn load_overlay(
-        &self,
-        assets: &PublicAssets,
-        pictures: PictureOptions,
-    ) -> Option<PlotImage> {
-        let image_url =
-            |width, style| self.comparison_image_url("compare-render/compare.webp", width, style);
-        let [width, other_width] = pictures.widths();
-        let url = image_url(width, pictures);
-        if let Ok(image) = assets.picture(url.clone()).await {
-            return Some(image);
-        }
-        let saved = assets.offline();
-        if let Ok(image) = saved.picture(image_url(other_width, pictures)).await {
-            return Some(image);
-        }
-        // The cache key was previously independent of theme, palette and text size.
-        let legacy = pictures.legacy_overlay();
-        if image_url(width, legacy) != url {
-            for width in [width, other_width] {
-                if let Ok(image) = saved.picture(image_url(width, legacy)).await {
-                    return Some(image);
-                }
-            }
-        }
-        if !pictures.display.trend && !pictures.display.zones && !pictures.display.annotations {
-            let legacy = PictureOptions {
-                display: GraphDisplayOptions {
-                    trend: true,
-                    zones: true,
-                    annotations: true,
-                    ..legacy.display
-                },
-                ..legacy
-            };
-            for width in [width, other_width] {
-                if let Ok(image) = saved.picture(image_url(width, legacy)).await {
-                    return Some(image);
-                }
-            }
-        }
-        None
-    }
-
-    pub(crate) async fn load_shared_axes(
-        &self,
-        assets: &PublicAssets,
-        pictures: PictureOptions,
-    ) -> Option<[PlotImage; 2]> {
-        let url =
-            |width| self.comparison_image_url("compare-render/paired-v1.zip", width, pictures);
-        let [width, other_width] = pictures.widths();
-        if let Ok(pair) = assets.picture_pair(url(width)).await {
-            return Some(pair);
-        }
-        assets.offline().picture_pair(url(other_width)).await.ok()
     }
 
     pub(crate) async fn load(
@@ -628,184 +494,12 @@ impl Request {
             );
         }
 
-        // Offline mode: read locally cached raster images for unrestricted measurements only.
-        if pictures.restricted.iter().any(|&r| r) {
-            return Err("Licence-restricted measurements require an online connection.".into());
+        Err(match pictures.presentation {
+            Presentation::Paired => "Connect to load paired speaker measurements.",
+            Presentation::Overlay => "Connect to load this comparison.",
         }
-        let offline = assets.offline();
-        if supports_overlay(self.graph)
-            && pictures.presentation == Presentation::Overlay
-            && let Some(image) = self.load_overlay(&offline, pictures).await
-        {
-            return Ok(Comparison::Overlay(image));
-        }
-        if supports_shared_axes(self.graph)
-            && let Some(images) = self.load_shared_axes(&offline, pictures).await
-        {
-            return Ok(Comparison::Pair(PairedPictures::SharedAxes(images)));
-        }
-        let left = load_picture(&offline, a, self.graph, pictures, pictures.static_images[0]).await;
-        let right =
-            load_picture(&offline, b, self.graph, pictures, pictures.static_images[1]).await;
-        if left.is_err() && right.is_err() {
-            Err(match pictures.presentation {
-                Presentation::Paired => "Connect to load the individual plot images.",
-                Presentation::Overlay => "Connect to load this comparison.",
-            }
-            .into())
-        } else {
-            Ok(Comparison::Pair(PairedPictures::Independent([
-                left.ok(),
-                right.ok(),
-            ])))
-        }
+        .into())
     }
-}
-
-fn contour_options(graph: &str, options: GraphDisplayOptions) -> Option<(&'static str, bool)> {
-    if !(graph.contains("Contour") || graph.contains("Globe")) {
-        return None;
-    }
-    let scale = match options.contour_palette {
-        Colormap::Viridis => "viridis",
-        Colormap::Plasma => "plasma",
-        Colormap::Heat => "hot",
-        _ => "default",
-    };
-    Some((scale, options.colorbar))
-}
-
-fn picture_url(
-    path: &str,
-    descriptor: &[(&str, &str)],
-    graph: &str,
-    width: &str,
-    style: PictureOptions,
-) -> String {
-    let options = style.display;
-    let smooth = options.smooth.octaves().to_string();
-    let span = options.spl_range.span_db().unwrap_or_default().to_string();
-    let mut fields = descriptor.to_vec();
-    fields.extend([
-        ("measurement", graph),
-        ("w", width),
-        ("trend", bit(options.trend)),
-        ("zones", bit(options.zones)),
-        ("annotations", bit(options.annotations)),
-        ("grid", bit(options.grid)),
-        ("legend", bit(options.legend)),
-        ("phase", bit(options.phase)),
-        ("markers", bit(options.markers)),
-        ("smooth", &smooth),
-        ("splrange", &span),
-    ]);
-    if let Some(position) = options.visible_legend()
-        && !matches!(
-            position,
-            crate::types::LegendPosition::Auto | crate::types::LegendPosition::Bottom
-        )
-    {
-        fields.push(("legend_position", position.query_value()));
-    }
-    if options.legend
-        && !matches!(
-            options.legend_labels,
-            LegendLabels::Auto | LegendLabels::Published
-        )
-    {
-        fields.push(("legend_label", options.legend_labels.query_value()));
-    }
-    if style.dark {
-        fields.push(("dark", "1"));
-    }
-    let palette = options.palette.label().to_ascii_lowercase();
-    if options.palette == GraphPalette::Monochrome {
-        fields.extend([("colorful", "0"), ("palette", "monochrome")]);
-    } else {
-        fields.push(("colorful", "1"));
-        if options.palette != GraphPalette::Default {
-            fields.push(("palette", &palette));
-        }
-    }
-    if options.text_size == PlotTextSize::Large {
-        fields.push(("fontdelta", "4"));
-    }
-    if let Some((scale, colorbar)) = contour_options(graph, options) {
-        fields.extend([("contour_scale", scale), ("colorbar", bit(colorbar))]);
-    }
-    if graph == "On Axis" && options.phase {
-        if !options.phase_wrap {
-            fields.push(("phase_wrap", "0"));
-        }
-        if !options.phase_remove_delay {
-            fields.push(("phase_remove_delay", "0"));
-        }
-    }
-    query(path, &fields)
-}
-
-pub(crate) async fn load_picture(
-    assets: &PublicAssets,
-    measurement: &MeasurementRef,
-    graph: &str,
-    style: PictureOptions,
-    published: Option<bool>,
-) -> Result<PlotImage, String> {
-    let saved = assets.offline();
-    let options = GraphDisplayOptions {
-        line_width: Default::default(),
-        contour_bands: false,
-        ..style.display
-    };
-    if style.fit_cell
-        || style.dark
-        || options != GraphDisplayOptions::default()
-        || graph.ends_with(" 3D")
-        || published == Some(false)
-    {
-        let [width, other_width] = style.widths();
-        if let Ok(image) = assets
-            .picture(single_url(measurement, graph, width, style))
-            .await
-        {
-            return Ok(image);
-        }
-        if let Ok(image) = saved
-            .picture(single_url(measurement, graph, other_width, style))
-            .await
-        {
-            return Ok(image);
-        }
-    }
-    let static_url = image_url(measurement, graph);
-    if published == Some(false) {
-        saved.picture(static_url).await
-    } else {
-        assets.picture(static_url).await
-    }
-}
-
-pub(crate) fn single_url(
-    measurement: &MeasurementRef,
-    graph: &str,
-    width: &str,
-    style: PictureOptions,
-) -> String {
-    picture_url(
-        "graph-render/graph.webp",
-        &[
-            ("speaker", &asset_speaker(&measurement.speaker)),
-            ("origin", measurement.image_origin()),
-            ("version", &measurement.version),
-        ],
-        graph,
-        width,
-        style,
-    )
-}
-
-fn bit(value: bool) -> &'static str {
-    if value { "1" } else { "0" }
 }
 
 pub(crate) fn image_url(measurement: &MeasurementRef, graph: &str) -> String {
@@ -1336,188 +1030,6 @@ mod tests {
             url.ends_with("/A%20%26%20B%20_%20One/A%20%26%20B/v2_eq/On%20Axis.webp"),
             "{url}"
         );
-        let overlay = request.comparison_image_url(
-            "compare-render/compare.webp",
-            "900",
-            PictureOptions {
-                display: GraphDisplayOptions {
-                    phase_wrap: false,
-                    phase_remove_delay: false,
-                    ..Default::default()
-                },
-                ..Default::default()
-            },
-        );
-        assert!(overlay.contains("&colorful=1"));
-        assert!(overlay.ends_with("&phase_wrap=0&phase_remove_delay=0"));
-        let monochrome = request.comparison_image_url(
-            "compare-render/compare.webp",
-            "900",
-            PictureOptions {
-                display: GraphDisplayOptions {
-                    palette: GraphPalette::Monochrome,
-                    ..Default::default()
-                },
-                ..Default::default()
-            },
-        );
-        assert!(monochrome.contains("&colorful=0&palette=monochrome"));
-        let styled = request.comparison_image_url(
-            "compare-render/compare.webp",
-            "900",
-            PictureOptions {
-                display: GraphDisplayOptions {
-                    palette: GraphPalette::Klippel,
-                    text_size: PlotTextSize::Large,
-                    legend_labels: LegendLabels::Short,
-                    ..Default::default()
-                },
-                dark: true,
-                ..Default::default()
-            },
-        );
-        assert!(styled.contains("&palette=klippel"));
-        assert!(styled.contains("&colorful=1"));
-        assert!(styled.contains("&dark=1"));
-        assert!(styled.contains("&fontdelta=4"));
-        assert!(styled.contains("&legend_label=short"));
-    }
-
-    #[test]
-    fn comparison_reopens_a_rendered_side_and_an_unlisted_saved_picture() {
-        use sha2::{Digest, Sha256};
-
-        let catalog: Catalog = serde_json::from_str(crate::catalog::FIXTURE).unwrap();
-        let request = Request {
-            measurements: [
-                catalog
-                    .measurements("A & B / One")
-                    .find(|m| m.version == "v2_eq")
-                    .unwrap(),
-                catalog.default_measurement("Other Two").unwrap(),
-            ],
-            graph: "SPL Horizontal Contour",
-        };
-        let style = PictureOptions {
-            dark: true,
-            display: GraphDisplayOptions {
-                contour_palette: Colormap::Viridis,
-                colorbar: false,
-                ..Default::default()
-            },
-            static_images: [Some(true), Some(false)],
-            ..Default::default()
-        };
-        let rendered = single_url(&request.measurements[0], request.graph, "1400", style);
-        assert!(rendered.starts_with(
-            "https://www.spinorama.org/graph-render/graph.webp?speaker=A%20%26%20B%20_%20One&origin=A%20%26%20B&version=v2_eq"
-        ));
-        assert!(rendered.contains("&contour_scale=viridis&colorbar=0"));
-        let directory = tempfile::tempdir().unwrap();
-        let save = |url: &str, color| {
-            let path = directory
-                .path()
-                .join(format!("{:x}.asset", Sha256::digest(url)));
-            image::RgbaImage::from_pixel(2, 2, image::Rgba(color))
-                .save_with_format(path, image::ImageFormat::Png)
-                .unwrap();
-        };
-        save(&rendered, [30, 30, 30, 255]);
-        let assets = PublicAssets::new(Some(directory.path().into()), false);
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .build()
-            .unwrap();
-        assert!(matches!(
-            runtime.block_on(request.load(&assets, style)).unwrap(),
-            Comparison::Pair(PairedPictures::Independent([Some(image), None])) if image.saved
-        ));
-        save(
-            &image_url(&request.measurements[1], request.graph),
-            [200, 200, 200, 255],
-        );
-        assert!(matches!(
-            runtime.block_on(request.load(&assets, style)).unwrap(),
-            Comparison::Pair(PairedPictures::Independent([Some(left), Some(right)])) if left.saved && right.saved
-        ));
-        let overlay = Request {
-            graph: "On Axis",
-            ..request
-        };
-        save(
-            &overlay.comparison_image_url(
-                "compare-render/compare.webp",
-                "900",
-                PictureOptions::default(),
-            ),
-            [200, 200, 200, 255],
-        );
-        assert!(matches!(
-            runtime.block_on(overlay.load(&assets, style)).unwrap(),
-            Comparison::Overlay(image) if image.saved
-        ));
-    }
-
-    #[test]
-    fn a_saved_pair_keeps_shared_axes_when_reopened_at_another_width() {
-        use sha2::{Digest, Sha256};
-        use std::io::{Cursor, Write};
-
-        let catalog = Catalog::parse(crate::catalog::FIXTURE.as_bytes()).unwrap();
-        let request = Request {
-            measurements: [
-                catalog.default_measurement("A & B / One").unwrap(),
-                catalog.default_measurement("Other Two").unwrap(),
-            ],
-            graph: "On Axis",
-        };
-        let options = PictureOptions {
-            presentation: Presentation::Paired,
-            wide: true,
-            dark: true,
-            ..Default::default()
-        };
-        let directory = tempfile::tempdir().unwrap();
-        let url = request.comparison_image_url("compare-render/paired-v1.zip", "900", options);
-        let cache = directory
-            .path()
-            .join(format!("{:x}.asset", Sha256::digest(&url)));
-        let archive = |b_height| {
-            let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
-            for (name, height, color) in [
-                ("a.webp", 600, [0, 0, 0, 255]),
-                ("b.webp", b_height, [255, 255, 255, 255]),
-            ] {
-                let panel = image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
-                    900,
-                    height,
-                    image::Rgba(color),
-                ));
-                let mut bytes = Cursor::new(Vec::new());
-                panel
-                    .write_to(&mut bytes, image::ImageFormat::WebP)
-                    .unwrap();
-                zip.start_file(
-                    name,
-                    zip::write::SimpleFileOptions::default()
-                        .compression_method(zip::CompressionMethod::Stored),
-                )
-                .unwrap();
-                zip.write_all(&bytes.into_inner()).unwrap();
-            }
-            zip.finish().unwrap().into_inner()
-        };
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .build()
-            .unwrap();
-        let assets = PublicAssets::new(Some(directory.path().into()), false);
-
-        std::fs::write(&cache, archive(610)).unwrap();
-        assert!(runtime.block_on(request.load(&assets, options)).is_err());
-        std::fs::write(&cache, archive(600)).unwrap();
-        assert!(matches!(
-            runtime.block_on(request.load(&assets, options)).unwrap(),
-            Comparison::Pair(PairedPictures::SharedAxes([a, b])) if a.saved && b.saved
-        ));
     }
 
     #[test]
@@ -1810,44 +1322,5 @@ mod tests {
         }
         b.layout.y_axis.title = "Group Delay (ms)".into();
         assert!(!compatible(&a, &b, "CEA2034"));
-    }
-
-    #[test]
-    fn offline_comparison_refuses_licence_restricted_measurements() {
-        use sha2::{Digest, Sha256};
-
-        let catalog: Catalog = serde_json::from_str(crate::catalog::FIXTURE).unwrap();
-        let request = Request {
-            measurements: [
-                catalog.default_measurement("A & B / One").unwrap(),
-                catalog.default_measurement("Other Two").unwrap(),
-            ],
-            graph: "CEA2034",
-        };
-        let dir = tempfile::tempdir().unwrap();
-        let url = image_url(&request.measurements[0], request.graph);
-        let path = dir.path().join(format!("{:x}.asset", Sha256::digest(&url)));
-        image::RgbaImage::from_pixel(2, 2, image::Rgba([10, 20, 30, 255]))
-            .save_with_format(path, image::ImageFormat::Png)
-            .unwrap();
-
-        let assets = PublicAssets::new(Some(dir.path().into()), false);
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .build()
-            .unwrap();
-        let restricted = PictureOptions {
-            restricted: [true, false],
-            ..Default::default()
-        };
-        assert!(runtime.block_on(request.load(&assets, restricted)).is_err());
-
-        let unrestricted = PictureOptions {
-            restricted: [false, false],
-            ..Default::default()
-        };
-        assert!(matches!(
-            runtime.block_on(request.load(&assets, unrestricted)).unwrap(),
-            Comparison::Pair(PairedPictures::Independent([Some(left), None])) if left.saved
-        ));
     }
 }
