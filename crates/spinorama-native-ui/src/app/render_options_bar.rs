@@ -16,6 +16,10 @@ pub(super) fn use_phone_display(width: f32) -> bool {
     width < 500.0
 }
 
+pub(super) fn use_compact_phone_display(width: f32, height: f32) -> bool {
+    width < 500.0 || height < 500.0
+}
+
 /// Standard frequency bands offered by the polar/sphere menus
 /// (the in-view polar chips used the same list).
 const STANDARD_FREQS: [f64; 9] = [
@@ -605,6 +609,7 @@ impl SpinoramaApp {
         &self,
         open: bool,
         aria_label: &'static str,
+        size: gpui_ui_kit::IconButtonSize,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let icon_color = if open {
@@ -612,12 +617,17 @@ impl SpinoramaApp {
         } else {
             cx.theme().text_secondary
         };
+        let icon_px = if matches!(size, gpui_ui_kit::IconButtonSize::Md) {
+            16.0
+        } else {
+            14.0
+        };
         Self::icon_control_action(
             "phone-display",
             gpui_ui_kit::IconButton::with_child(
                 "phone-display-button",
                 crate::app::icons::WebsiteIcon::Settings
-                    .element(px(14.0))
+                    .element(px(icon_px))
                     .text_color(icon_color),
             )
             .variant(if open {
@@ -625,7 +635,7 @@ impl SpinoramaApp {
             } else {
                 gpui_ui_kit::IconButtonVariant::Outline
             })
-            .size(gpui_ui_kit::IconButtonSize::Sm),
+            .size(size),
             aria_label,
             cx,
             |app, _, _| app.toggle_display_panel(),
@@ -1417,7 +1427,17 @@ impl SpinoramaApp {
             .aria_expanded(false)
         });
         let save = self.save_display_button(cx);
-        let reset = self.reset_display_button(ButtonSize::Sm, cx);
+        let control_btn_size = if display_panel {
+            ButtonSize::Md
+        } else {
+            ButtonSize::Sm
+        };
+        let gear_size = if display_panel {
+            gpui_ui_kit::IconButtonSize::Md
+        } else {
+            gpui_ui_kit::IconButtonSize::Sm
+        };
+        let reset = self.reset_display_button(control_btn_size, cx);
         if display_panel || !fits_inline {
             let controls = menus
                 .into_iter()
@@ -1432,7 +1452,12 @@ impl SpinoramaApp {
                 .children(picker)
                 .children(directivity_controls)
                 .child(div().flex_1().min_w_0())
-                .child(self.display_gear_button(self.display_open, "Display options", cx))
+                .child(self.display_gear_button(
+                    self.display_open,
+                    "Display options",
+                    gear_size,
+                    cx,
+                ))
                 .children(toolbar_reset)
                 .when(self.display_open, |el| {
                     let content = div()
@@ -1490,6 +1515,7 @@ impl SpinoramaApp {
                 el.child(self.display_gear_button(
                     display_popup_open,
                     "More display options",
+                    gear_size,
                     cx,
                 ))
             })

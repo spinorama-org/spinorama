@@ -3293,7 +3293,7 @@ impl Render for SpinoramaApp {
         let header_h = navigation_h;
         let padding = ds.spacing.card_padding * 2.0;
         let plot_picker = self.has_full_plot_picker();
-        let phone_display = super::use_phone_display(win_w - padding);
+        let phone_display = super::use_compact_phone_display(win_w - padding, win_h);
         let display_panel = phone_display
             || (plot_picker
                 && win_h - header_h - super::navigation::TOOLBAR_HEIGHT - padding
