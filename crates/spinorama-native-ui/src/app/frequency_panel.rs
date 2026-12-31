@@ -214,7 +214,11 @@ impl SpinoramaApp {
         };
         let mut legend = LegendLayout::for_names(self.content_width, gap, display, names, cx);
         let initial_width = legend.plot_width;
-        let title_size = ds.typography.large_size * self.font_scale();
+        let title_size = if narrow_portrait {
+            ds.typography.base_size * self.font_scale()
+        } else {
+            ds.typography.large_size * self.font_scale()
+        };
         let title_row = compact.then(|| (title_size * 1.25).ceil());
         let legend_row = (compact && display.legend && !legend.is_side()).then(|| {
             // One scrollable row with the same padding on either side of the text.

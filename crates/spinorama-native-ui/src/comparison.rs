@@ -44,24 +44,7 @@ pub(crate) const GRAPHS: &[&str] = &[
     "SPL Vertical Radar",
 ];
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum GraphGroup {
-    Response,
-    Directivity,
-    ContourPolar,
-}
-
-impl GraphGroup {
-    pub(crate) const ALL: [Self; 3] = [Self::Response, Self::Directivity, Self::ContourPolar];
-
-    pub(crate) const fn label(self) -> &'static str {
-        match self {
-            Self::Response => "Response",
-            Self::Directivity => "Directivity",
-            Self::ContourPolar => "Contour & Polar",
-        }
-    }
-}
+pub(crate) use crate::types::GraphGroup;
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct GraphEntry {

@@ -2388,6 +2388,19 @@ impl SpinoramaApp {
                 }
                 if self.page == Page::Speaker && self.speaker_section.is_single_graph() {
                     content = content.child(self.product_expand_button(cx));
+                    if self.has_curve_data() {
+                        content = content.child(Self::plot_control_action(
+                            "menu-toggle-export",
+                            Button::new("menu-toggle-export-button", "Export data / SVG")
+                                .variant(ButtonVariant::Ghost),
+                            "Export data or SVG",
+                            cx,
+                            |app, window, cx| {
+                                app.close_root_menu(window, cx);
+                                app.data_export_open = !app.data_export_open;
+                            },
+                        ));
+                    }
                     if self.supports_frequency_inspection() {
                         content = content.child(
                             div()
@@ -2440,6 +2453,70 @@ impl SpinoramaApp {
                     ));
                 }
             }
+            if self.page == Page::HeadphoneDetail {
+                if self.headphone_section == Section::Graphs {
+                    content = content.child(self.product_expand_button(cx));
+                    if self.has_curve_data() {
+                        content = content.child(Self::plot_control_action(
+                            "menu-toggle-export",
+                            Button::new("menu-toggle-export-button", "Export data / SVG")
+                                .variant(ButtonVariant::Ghost),
+                            "Export data or SVG",
+                            cx,
+                            |app, window, cx| {
+                                app.close_root_menu(window, cx);
+                                app.data_export_open = !app.data_export_open;
+                            },
+                        ));
+                    }
+                    if self.headphone_frequency_active() {
+                        content = content.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .child(Self::plot_control_action(
+                                    "zoom-out-frequency",
+                                    Button::new("menu-zoom-out-frequency", "−")
+                                        .variant(ButtonVariant::Ghost),
+                                    "Zoom out on frequency",
+                                    cx,
+                                    |app, window, cx| {
+                                        app.close_root_menu(window, cx);
+                                        app.zoom_frequency(0.5, 0.5);
+                                    },
+                                ))
+                                .child(Self::plot_control_action(
+                                    "zoom-frequency",
+                                    Button::new("menu-zoom-frequency", "+")
+                                        .variant(ButtonVariant::Ghost),
+                                    "Zoom in on frequency",
+                                    cx,
+                                    |app, window, cx| {
+                                        app.close_root_menu(window, cx);
+                                        app.zoom_frequency(0.5, 2.0);
+                                    },
+                                ))
+                                .child(Self::plot_control_action(
+                                    "reset-plot-view",
+                                    Button::new("menu-reset-plot-view", "Reset view")
+                                        .variant(ButtonVariant::Ghost),
+                                    "Reset plot view",
+                                    cx,
+                                    |app, window, cx| {
+                                        app.close_root_menu(window, cx);
+                                        app.reset_plot_view();
+                                    },
+                                )),
+                        );
+                    }
+                }
+                content = content.child(self.product_eq_actions(
+                    EqKind::Headphone,
+                    self.headphones.selected_name(),
+                    cx,
+                ));
+            }
             if self.has_context_help() {
                 content = content.child(Self::plot_control_action(
                     "context-help",
@@ -2464,15 +2541,7 @@ impl SpinoramaApp {
             content = content
                 .child(self.navigation_item(BROWSE, false, cx))
                 .child(self.navigation_item(HEADPHONES, false, cx))
-                .child(self.navigation_item(HEADPHONE_RANKING, false, cx))
-                .child(div().my_1().border_b_1().border_color(theme.border))
                 .child(self.navigation_item(COMPARE, false, cx))
-                .child(self.navigation_item(SIMILAR, false, cx))
-                .child(self.navigation_item(RANKING, false, cx))
-                .child(self.navigation_item(STATISTICS, false, cx))
-                .child(self.navigation_item(SPEAKER_EQ, false, cx))
-                .child(self.navigation_item(ROOM_FIT, false, cx))
-                .child(div().my_1().border_b_1().border_color(theme.border))
                 .child(self.navigation_item(EXPLORE, false, cx))
                 .child(div().my_1().border_b_1().border_color(theme.border));
         }

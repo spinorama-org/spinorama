@@ -71,7 +71,7 @@ pub(super) struct Compare {
     copied: bool,
     link_error: Option<String>,
     picker: Option<Picker>,
-    controls_open: bool,
+    pub(super) controls_open: bool,
     pub(super) expanded: bool,
     scroll: ScrollHandle,
     query: String,
@@ -937,7 +937,7 @@ impl SpinoramaApp {
                         ))
                     }),
             );
-        for group in comparison::GraphGroup::ALL {
+        for group in comparison::GraphGroup::COMPARE {
             let entries = comparison::GRAPH_ENTRIES
                 .iter()
                 .enumerate()
@@ -1403,6 +1403,9 @@ impl SpinoramaApp {
             cx,
             |app| {
                 app.compare.controls_open = !app.compare.controls_open;
+                if app.compare.controls_open {
+                    app.close_display_panel();
+                }
                 app.compare.picker = None;
                 app.compare.inspection.clear_plot_fields();
             },
@@ -2060,17 +2063,6 @@ impl SpinoramaApp {
                 |el| el.flex_1().min_h_0(),
             )
             .gap(px(gap))
-            .when(
-                self.comparison_display_available()
-                    && !expanded
-                    && !super::use_phone_display(self.content_width),
-                |el| {
-                    el.child(self.render_graph_options_row(
-                        Self::option_menu_kind_for_graph(request.graph),
-                        cx,
-                    ))
-                },
-            )
             .when(picture_layout, |el| {
                 el.child(
                     div()

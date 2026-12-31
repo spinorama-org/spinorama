@@ -63,68 +63,6 @@ impl DisplayTarget {
 
 impl SpinoramaApp {
     /// Graph family currently on screen, for per-type menus.
-    pub(super) fn option_menu_kind_for_graph(graph: &str) -> OptionMenuKind {
-        match crate::types::graph_for_name(graph).map(|def| def.renderer) {
-            Some(GraphRenderer::PolarChart) => OptionMenuKind::GenericPolar,
-            Some(GraphRenderer::BarChart) => OptionMenuKind::GenericBar,
-            Some(GraphRenderer::Contour) => OptionMenuKind::Contour,
-            Some(GraphRenderer::Surface3d) => OptionMenuKind::Surface,
-            Some(GraphRenderer::Sphere) => OptionMenuKind::Globe,
-            Some(GraphRenderer::Cea2034) => OptionMenuKind::Cea,
-            _ => OptionMenuKind::GenericFreq,
-        }
-    }
-
-    /// Single-row dynamic graph options bar below the top menu, adapted to `kind`.
-    pub(super) fn render_graph_options_row(
-        &self,
-        kind: OptionMenuKind,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        let theme = cx.theme();
-        let ds = cx.design();
-        let mut menus = menus_for(kind, false);
-        if matches!(
-            kind,
-            OptionMenuKind::Contour | OptionMenuKind::Surface | OptionMenuKind::Globe
-        ) && !menus.contains(&OptionMenu::ContourBands)
-        {
-            menus.insert(1.min(menus.len()), OptionMenu::ContourBands);
-        }
-        menus.retain(|menu| *menu != OptionMenu::Frequency);
-        menus.push(OptionMenu::TextSize);
-        let controls = menus
-            .into_iter()
-            .map(|menu| {
-                if menu.is_toggle() {
-                    self.render_option_toggle(menu, cx)
-                } else {
-                    self.render_option_dropdown(menu, cx)
-                }
-            })
-            .collect::<Vec<_>>();
-        let save = self.save_display_button(cx);
-        let reset = self.reset_display_button(ButtonSize::Sm, cx);
-        div()
-            .id("graph-options-bar")
-            .debug_selector(|| "graph-options-bar".to_string())
-            .relative()
-            .w_full()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap(px(ds.spacing.control_gap))
-            .px(px(ds.spacing.card_padding))
-            .py(px(ds.spacing.control_padding_y * 0.5))
-            .bg(theme.muted)
-            .rounded(px(8.))
-            .children(controls)
-            .child(div().flex_1())
-            .children(save)
-            .child(reset)
-    }
-
-    /// Graph family currently on screen, for per-type menus.
     pub(super) fn option_menu_kind(&self) -> OptionMenuKind {
         if let Some(view) = self.contour_view() {
             return match view {
@@ -756,6 +694,7 @@ impl SpinoramaApp {
         } else {
             self.display_open = true;
             self.display_curves_open = false;
+            self.compare.controls_open = false;
             self.curves_scroll.set_offset(Point::default());
             self.options_menu_open = None;
             self.settings.notice = None;
@@ -957,6 +896,8 @@ impl SpinoramaApp {
         })
         .collect::<Vec<_>>();
         let id = format!("{prefix}-display-panel");
+        let show_overlay_toggles =
+            matches!(target, DisplayTarget::Compare | DisplayTarget::Similar);
         let controls = div()
             .id(format!("{prefix}-display-controls"))
             .min_h_0()
@@ -964,6 +905,18 @@ impl SpinoramaApp {
             .flex()
             .flex_col()
             .gap_2()
+            .when(show_overlay_toggles, |el| {
+                el.child(
+                    div()
+                        .flex()
+                        .flex_shrink_0()
+                        .flex_wrap()
+                        .gap_2()
+                        .child(self.render_option_toggle(OptionMenu::Trend, cx))
+                        .child(self.render_option_toggle(OptionMenu::Zones, cx))
+                        .child(self.render_option_toggle(OptionMenu::Annotations, cx)),
+                )
+            })
             .child(
                 div()
                     .flex()

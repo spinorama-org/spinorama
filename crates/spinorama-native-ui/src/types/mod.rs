@@ -10,7 +10,9 @@ pub mod trace;
 
 pub use d3rs::shape::LinePoint;
 pub use enums::{Colormap, DirectivityPlane, LoadState, PlotSection};
-pub use graph::{GRAPH_CATALOG, GraphDef, GraphRenderer, graph_for_measurement, graph_for_name};
+pub use graph::{
+    GRAPH_CATALOG, GraphDef, GraphGroup, GraphRenderer, graph_for_measurement, graph_for_name,
+};
 #[allow(
     unused_imports,
     reason = "facade re-exports for the options bar and renderer transforms"

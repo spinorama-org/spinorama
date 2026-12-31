@@ -430,16 +430,6 @@ impl SpinoramaApp {
                     .text_sm()
                     .text_color(theme.text_secondary)
                     .child(measurements),
-            )
-            .when(
-                !super::use_phone_display(self.content_width)
-                    && preview.result.as_ref().is_some_and(Result::is_ok),
-                |el| {
-                    el.child(self.render_graph_options_row(
-                        Self::option_menu_kind_for_graph(preview.request.graph),
-                        cx,
-                    ))
-                },
             );
         match &preview.result {
             None => panel.child(

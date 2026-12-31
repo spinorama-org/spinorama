@@ -2,7 +2,7 @@ use super::SpinoramaApp;
 use super::navigation::Page;
 use crate::catalog::MeasurementRef;
 use crate::preferences::GalleryColumns;
-use crate::types::{GRAPH_CATALOG, GraphDisplayOptions, GraphRenderer, PlotData};
+use crate::types::{GRAPH_CATALOG, GraphDisplayOptions, GraphGroup, GraphRenderer, PlotData};
 use gpui::prelude::*;
 use gpui::{
     AccessibleAction, AnyElement, App, Bounds, Context, Div, FontWeight, Pixels, Point,
@@ -94,55 +94,6 @@ impl Preview {
         match self {
             Self::Contour { raster, .. } | Self::Globe { raster, .. } => Some(raster.clone()),
             _ => None,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum GraphGroup {
-    Response,
-    Directivity,
-    TimePhase,
-    Eq,
-}
-
-impl GraphGroup {
-    const ALL: [Self; 4] = [Self::Response, Self::Directivity, Self::TimePhase, Self::Eq];
-
-    fn for_graph(index: usize) -> Self {
-        use crate::types::GraphRenderer;
-        let graph = &GRAPH_CATALOG[index];
-        if graph.measurement.starts_with("filters_")
-            || matches!(graph.measurement, "eq_compare" | "EQ Plot")
-            || graph.renderer == GraphRenderer::Subplot
-        {
-            Self::Eq
-        } else if matches!(
-            graph.renderer,
-            GraphRenderer::Directivity
-                | GraphRenderer::Contour
-                | GraphRenderer::Surface3d
-                | GraphRenderer::Sphere
-                | GraphRenderer::PolarChart
-        ) || graph.measurement.contains("Directivity")
-        {
-            Self::Directivity
-        } else if graph.measurement.contains("Phase")
-            || graph.measurement.contains("Delay")
-            || graph.measurement.contains("Impulse")
-        {
-            Self::TimePhase
-        } else {
-            Self::Response
-        }
-    }
-
-    fn label(self) -> &'static str {
-        match self {
-            Self::Response => "Response",
-            Self::Directivity => "Directivity",
-            Self::TimePhase => "Time and phase",
-            Self::Eq => "EQ",
         }
     }
 }

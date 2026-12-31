@@ -80,6 +80,14 @@ impl SpinoramaApp {
         if let Some(override_title) = &self.title_override {
             return (override_title.clone(), None);
         }
+        // On phone Speaker screens the context header already shows speaker, origin, and version.
+        if self.page == Page::Speaker
+            && !self.chart_only
+            && !self.product_chart_expanded
+            && super::use_phone_display(self.content_width)
+        {
+            return (measurement.to_owned(), None);
+        }
         if let Some(catalog) = self.browse_catalog()
             && let Some(selected) = self.current_catalog_measurement(catalog)
         {

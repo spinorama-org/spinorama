@@ -32,6 +32,67 @@ pub enum GraphRenderer {
     Subplot,
 }
 
+/// Logical grouping of catalog graphs shared by Gallery, Compare, and Similar pickers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GraphGroup {
+    Response,
+    Directivity,
+    ContourPolar,
+    TimePhase,
+    Eq,
+}
+
+impl GraphGroup {
+    pub const ALL: [Self; 5] = [
+        Self::Response,
+        Self::Directivity,
+        Self::ContourPolar,
+        Self::TimePhase,
+        Self::Eq,
+    ];
+
+    pub const COMPARE: [Self; 3] = [Self::Response, Self::Directivity, Self::ContourPolar];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Response => "Response",
+            Self::Directivity => "Directivity",
+            Self::ContourPolar => "Contour & Polar",
+            Self::TimePhase => "Time and phase",
+            Self::Eq => "EQ",
+        }
+    }
+
+    pub fn for_graph(index: usize) -> Self {
+        let graph = &GRAPH_CATALOG[index];
+        if graph.measurement.starts_with("filters_")
+            || matches!(graph.measurement, "eq_compare" | "EQ Plot")
+            || graph.renderer == GraphRenderer::Subplot
+        {
+            Self::Eq
+        } else if matches!(
+            graph.renderer,
+            GraphRenderer::Contour
+                | GraphRenderer::Surface3d
+                | GraphRenderer::Sphere
+                | GraphRenderer::PolarChart
+        ) {
+            Self::ContourPolar
+        } else if graph.renderer == GraphRenderer::Directivity
+            || graph.measurement.contains("Directivity")
+        {
+            Self::Directivity
+        } else if graph.measurement.contains("Phase")
+            || graph.measurement.contains("Delay")
+            || graph.measurement.contains("Impulse")
+        {
+            Self::TimePhase
+        } else {
+            Self::Response
+        }
+    }
+}
+
 /// One graph in the spinorama.org catalog.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GraphDef {
