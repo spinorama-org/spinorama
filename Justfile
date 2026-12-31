@@ -34,6 +34,23 @@ export WINDOWS_BINARY := env("WINDOWS_BINARY", "target/x86_64-pc-windows-msvc/re
 export LINUX_BINARY := env("LINUX_BINARY", "target/release/spinorama")
 export NATIVE_REPLAY_FLAGS := env("NATIVE_REPLAY_FLAGS", "")
 
+# Public update verification key (embedded in native builds & CI; never a secret).
+export SPINORAMA_UPDATE_PUBKEY_ID := env("SPINORAMA_UPDATE_PUBKEY_ID", "spinorama-2026")
+export SPINORAMA_UPDATE_PUBKEY_HEX := env("SPINORAMA_UPDATE_PUBKEY_HEX", "afe48530725352d45203e7fd4da2e0178b58f7e3a68f2f991bd6a55edfb6ccc6")
+# Local signing key paths and release identities (stored outside git under ~/.config/spinorama or macOS Keychain).
+export UPDATE_SIGNING_KEY := env("UPDATE_SIGNING_KEY", home_directory() / ".config/spinorama/update-signing-spinorama-2026.key")
+export UPDATE_SIGNING_PUB := env("UPDATE_SIGNING_PUB", home_directory() / ".config/spinorama/update-signing-spinorama-2026.pub")
+export SIMPLE_UPDATE_BIN := env("SIMPLE_UPDATE_BIN", "")
+export MACOS_SIGN_IDENTITY := env("MACOS_SIGN_IDENTITY", "Developer ID Application: Pierre Aubert (RTH7ZJXLT6)")
+export MACOS_NOTARY_PROFILE := env("MACOS_NOTARY_PROFILE", "spinorama-notary")
+export IOS_TESTFLIGHT_PROFILE := env("IOS_TESTFLIGHT_PROFILE", home_directory() / "Library/Developer/Xcode/UserData/Provisioning Profiles/AB156325-CDCE-40A8-A43E-26BBFDF51CAA.mobileprovision")
+export ANDROID_KEYSTORE := env("SPINORAMA_ANDROID_KEYSTORE", home_directory() / ".config/spinorama/android-release.jks")
+export ANDROID_PASSWORD_FILE := env("ANDROID_PASSWORD_FILE", home_directory() / ".config/spinorama/android-release.password")
+export DEV_WEB_TARGET := env("DEV_WEB_TARGET", "web01.spin:/var/www/html/spinorama-dev")
+export PROD_WEB_TARGET := env("PROD_WEB_TARGET", "ovhspin:/var/www/html/spinorama-prod")
+export DEV_UPDATES_URL := env("DEV_UPDATES_URL", "https://dev.spinorama.org/updates.json")
+export PROD_UPDATES_URL := env("PROD_UPDATES_URL", "https://www.spinorama.org/updates.json")
+
 ANNOTATIONS_MANIFEST := "crates/spinorama-annotations/Cargo.toml"
 speaker_arg := if trim(SPEAKER) == "" { "" } else { "--speaker " + quote(SPEAKER) }
 version_arg := if trim(VERSION) == "" { "" } else { "--mversion " + quote(VERSION) }
@@ -157,6 +174,14 @@ check-public-dist:
 native-ui-macos:
     python3 crates/spinorama-native-ui/macos/package.py --cargo "$CARGO"
 
+# Build, Developer ID sign, Apple-notarize, and staple the macOS release DMG.
+[group('release')]
+native-ui-macos-release:
+    python3 crates/spinorama-native-ui/macos/package.py \
+        --cargo "$CARGO" \
+        --sign-identity "$MACOS_SIGN_IDENTITY" \
+        --notary-profile "$MACOS_NOTARY_PROFILE"
+
 # Package the Windows x86-64 release binary (override with WINDOWS_BINARY).
 [group('native')]
 native-ui-windows:
@@ -200,6 +225,11 @@ ios-archive build="2":
 [group('mobile')]
 testflight profile build:
     "$PYTHON" -m scripts.prepare_testflight --profile {{ quote(profile) }} {{ quote(build) }}
+
+# Export and verify a signed TestFlight IPA using IOS_TESTFLIGHT_PROFILE.
+[group('release')]
+testflight-release build:
+    "$PYTHON" -m scripts.prepare_testflight --profile "$IOS_TESTFLIGHT_PROFILE" {{ quote(build) }}
 
 # Build and verify a signed Mac App Store package using the App Store Connect profile and an unused build number.
 [group('mobile')]
@@ -284,13 +314,172 @@ deploy-local: build-dev graph-dev
 
 # Build and deploy the dev website and nginx policy to web01.local (web01.spin).
 [group('deploy')]
-deploy-dev: build-dev-site
+deploy-dev: updates-verify build-dev-site
     sh scripts/update_dev.sh
 
 # Build and deploy the production website to ovh (ovhspin).
 [group('deploy')]
-deploy-prod: build
+deploy-prod: updates-verify build
     sh scripts/update_prod_ovh.sh
+
+# Verify local signing keys, update pubkey consistency, and Apple/Android release credentials.
+[group('release')]
+release-keys-check:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    fail=0
+    check_file() {
+        local label=$1 path=$2
+        if [[ -f "$path" ]]; then
+            echo "OK: $label ($path)"
+        else
+            echo "MISSING: $label ($path)" >&2
+            fail=1
+        fi
+    }
+    check_file "Update Ed25519 signing key" "$UPDATE_SIGNING_KEY"
+    check_file "Update Ed25519 public key" "$UPDATE_SIGNING_PUB"
+    if [[ -f "$UPDATE_SIGNING_KEY" ]]; then
+        mode=$(stat -f '%Lp' "$UPDATE_SIGNING_KEY" 2>/dev/null || stat -c '%a' "$UPDATE_SIGNING_KEY")
+        if [[ "$mode" != "600" ]]; then
+            echo "BAD PERMS: $UPDATE_SIGNING_KEY is $mode (expected 600)" >&2
+            fail=1
+        fi
+    fi
+    if [[ -f "$UPDATE_SIGNING_PUB" ]]; then
+        actual_pub=$(tr -d '[:space:]' < "$UPDATE_SIGNING_PUB")
+        if [[ "$actual_pub" != "$SPINORAMA_UPDATE_PUBKEY_HEX" ]]; then
+            echo "MISMATCH: $UPDATE_SIGNING_PUB does not match SPINORAMA_UPDATE_PUBKEY_HEX" >&2
+            fail=1
+        else
+            echo "OK: Update public key matches SPINORAMA_UPDATE_PUBKEY_ID=$SPINORAMA_UPDATE_PUBKEY_ID"
+        fi
+    fi
+    if [[ -n "${SPINORAMA_ANDROID_KEYSTORE:-}" && -n "${SPINORAMA_ANDROID_STORE_PASSWORD:-}" && -n "${SPINORAMA_ANDROID_KEY_ALIAS:-}" && -n "${SPINORAMA_ANDROID_KEY_PASSWORD:-}" ]]; then
+        check_file "Android release keystore (env)" "$SPINORAMA_ANDROID_KEYSTORE"
+    else
+        check_file "Android release keystore" "$ANDROID_KEYSTORE"
+        check_file "Android release password file" "$ANDROID_PASSWORD_FILE"
+    fi
+    if [[ "$(uname -s)" == "Darwin" ]]; then
+        if security find-identity -v -p codesigning | grep -Fq "$MACOS_SIGN_IDENTITY"; then
+            echo "OK: macOS Developer ID identity ($MACOS_SIGN_IDENTITY)"
+        else
+            echo "MISSING: macOS Developer ID identity ($MACOS_SIGN_IDENTITY)" >&2
+            fail=1
+        fi
+        if xcrun notarytool history --keychain-profile "$MACOS_NOTARY_PROFILE" >/dev/null 2>&1; then
+            echo "OK: macOS notarytool profile ($MACOS_NOTARY_PROFILE)"
+        else
+            echo "MISSING/UNREACHABLE: macOS notarytool profile ($MACOS_NOTARY_PROFILE)" >&2
+            fail=1
+        fi
+        check_file "iOS TestFlight provisioning profile" "$IOS_TESTFLIGHT_PROFILE"
+    fi
+    exit "$fail"
+
+# Generate a new Ed25519 update-signing keypair outside git (refuses to overwrite existing key).
+[group('release')]
+updates-init-key:
+    python3 scripts/generate_updates_manifest.py --init-key \
+        --key-id "$SPINORAMA_UPDATE_PUBKEY_ID" \
+        --key-file "$UPDATE_SIGNING_KEY" \
+        --pub-file "$UPDATE_SIGNING_PUB"
+
+# Sign conf/updates.json from conf/updates-sources.json, verify it, and mirror into dist/ if present.
+[group('release')]
+updates-sign:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    python3 scripts/generate_updates_manifest.py \
+        --key-id "$SPINORAMA_UPDATE_PUBKEY_ID" \
+        --key-file "$UPDATE_SIGNING_KEY"
+    python3 scripts/generate_updates_manifest.py --verify \
+        --key-id "$SPINORAMA_UPDATE_PUBKEY_ID" \
+        --public-key-hex "$SPINORAMA_UPDATE_PUBKEY_HEX"
+    if [[ -d dist ]]; then
+        cp conf/updates.json dist/updates.json
+    fi
+
+# Verify conf/updates.json offline against SPINORAMA_UPDATE_PUBKEY_ID and SPINORAMA_UPDATE_PUBKEY_HEX.
+[group('release')]
+updates-verify:
+    python3 scripts/generate_updates_manifest.py --verify \
+        --key-id "$SPINORAMA_UPDATE_PUBKEY_ID" \
+        --public-key-hex "$SPINORAMA_UPDATE_PUBKEY_HEX"
+
+# Verify a live updates.json endpoint (HTTP 200, simple-update check, trusted download + fail-closed rejection).
+[group('release')]
+verify-updates-live url=PROD_UPDATES_URL:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    url={{ quote(url) }}
+    echo "==> Checking HTTP status for $url"
+    curl -fsSI -A simple-update/0.1.0 "$url" | head -n 10
+    su_bin="${SIMPLE_UPDATE_BIN:-}"
+    if [[ -z "$su_bin" ]]; then
+        if command -v simple-update >/dev/null 2>&1; then
+            su_bin=$(command -v simple-update)
+        elif [[ -x "$PWD/../../simple-update/target/release/simple-update" ]]; then
+            su_bin="$PWD/../../simple-update/target/release/simple-update"
+        elif [[ -x "$PWD/../simple-update/target/release/simple-update" ]]; then
+            su_bin="$PWD/../simple-update/target/release/simple-update"
+        fi
+    fi
+    if [[ -z "$su_bin" || ! -x "$su_bin" ]]; then
+        echo "NOTE: simple-update CLI not found (set SIMPLE_UPDATE_BIN to run full SBOM download verification)."
+        exit 0
+    fi
+    echo "==> Running simple-update check via $su_bin"
+    "$su_bin" check --app spinorama --current 0.0.1 --config-url "$url"
+    "$su_bin" check --app sotf --current 0.0.1 --config-url "$url"
+    "$su_bin" check --app sotf-systemwide --current 0.0.1 --config-url "$url"
+    tmp_dir=$(mktemp -d "${TMPDIR:-/tmp}/simple-update-verify.XXXXXX")
+    trap 'rm -rf "$tmp_dir"' EXIT
+    echo "==> Verifying trusted download + signed SBOM"
+    "$su_bin" download-and-verify \
+        --app spinorama \
+        --current 0.0.1 \
+        --config-url "$url" \
+        --trusted-key "$SPINORAMA_UPDATE_PUBKEY_ID:$SPINORAMA_UPDATE_PUBKEY_HEX" \
+        --out-dir "$tmp_dir/ok" \
+        --json
+    echo "==> Confirming fail-closed rejection with untrusted key"
+    if "$su_bin" download-and-verify \
+        --app spinorama \
+        --current 0.0.1 \
+        --config-url "$url" \
+        --trusted-key "untrusted-key:$SPINORAMA_UPDATE_PUBKEY_HEX" \
+        --out-dir "$tmp_dir/bad" \
+        --json >/dev/null 2>&1; then
+        echo "KO: untrusted key was unexpectedly accepted" >&2
+        exit 1
+    fi
+    echo "OK: live simple-update verification passed for $url"
+
+# Run version sync, local signing keys check, updates.json verification, and release guardrail tests.
+[group('release')]
+release-check: release-keys-check updates-verify
+    python3 scripts/sync_version.py --check
+    "$PYTHON" -m pytest -q tests/test_release_guardrails.py tests/test_public_dist.py
+
+# Build all locally signed release artifacts (notarized macOS DMG, signed Android APK/AAB, WASM).
+[group('release')]
+release-native-local: release-keys-check native-ui-macos-release native-ui-android-release build-wasm
+    @echo "Built signed & notarized macOS DMG, signed Android APK/AAB, and WASM bundle under build/."
+    @echo "For TestFlight iOS IPA, run: just testflight-release <build-number>"
+
+# Verify and deploy conf/updates.json to dev (web01.spin) and confirm HTTP 200.
+[group('deploy')]
+deploy-updates-dev: updates-verify
+    rsync -avz conf/updates.json "$DEV_WEB_TARGET/updates.json"
+    curl -fsSI -A simple-update/0.1.0 "$DEV_UPDATES_URL" | head -n 5
+
+# Verify and deploy conf/updates.json to prod (ovhspin) and confirm HTTP 200.
+[group('deploy')]
+deploy-updates-prod: updates-verify
+    rsync -avz conf/updates.json "$PROD_WEB_TARGET/updates.json"
+    curl -fsSI -A simple-update/0.1.0 "$PROD_UPDATES_URL" | head -n 5
 
 # Install and validate only the dev nginx configuration on web01.local.
 [group('deploy')]
@@ -402,18 +591,42 @@ build-wasm:
 [group('deploy')]
 deploy-wasm-dev: build-wasm
     rsync -arvz --delay-updates --delete-after -e 'ssh -oBatchMode=yes -oConnectTimeout=10' \
-        ./build/wasm/ web01.spin:/var/www/html/spinorama-dev/app/
+        ./build/wasm/ "$DEV_WEB_TARGET/app/"
+
+# Build and deploy the GPUI WebGPU/WASM app to ovhspin (www.spinorama.org/app/).
+[group('deploy')]
+deploy-wasm-prod: build-wasm
+    rsync -arvz --delay-updates --delete-after -e 'ssh -oBatchMode=yes -oConnectTimeout=10' \
+        ./build/wasm/ "$PROD_WEB_TARGET/app/"
 
 # Build the Linux toolchain on spin.local, fetch it locally, and install it on dev (web01.spin).
 [group('deploy')]
 deploy-binaries-dev:
     sh scripts/deploy_binaries.sh dev
 
-# Rebuild the dev site, WASM app, and Linux server binaries, then push everything to dev.
+# Rebuild the dev site, WASM app, Linux server binaries, and updates.json, then push everything to dev.
 [group('deploy')]
-deploy-all-dev: deploy-dev deploy-wasm-dev deploy-binaries-dev
+deploy-all-dev: deploy-dev deploy-wasm-dev deploy-binaries-dev deploy-updates-dev
     @echo "Dev deployment complete. To activate an updated API binary on web01.spin, run:"
     @echo "  ssh web01.spin 'sudo supervisorctl restart spinorama-api'"
+
+# Rebuild the prod site, WASM app, Linux server binaries, and updates.json, then push everything to prod.
+[group('deploy')]
+deploy-all-prod: deploy-prod deploy-wasm-prod deploy-binaries-prod deploy-updates-prod
+    @echo "Prod deployment complete. To activate an updated API binary on ovhspin, run:"
+    @echo "  ssh ovhspin 'sudo supervisorctl restart spinorama-api'"
+
+# Sign updates.json, deploy site + WASM + binaries + updates.json to dev, and verify live.
+[group('release')]
+release-dev: release-keys-check updates-sign deploy-all-dev
+    {{ quote(just_executable()) }} --justfile {{ quote(justfile()) }} verify-updates-live "$DEV_UPDATES_URL"
+    @echo "Dev release complete. Restart API if updated: ssh web01.spin 'sudo supervisorctl restart spinorama-api'"
+
+# Run release checks, sign updates.json, deploy site + WASM + binaries + updates.json to prod, and verify live.
+[group('release')]
+release-prod: release-keys-check updates-sign release-check deploy-all-prod
+    {{ quote(just_executable()) }} --justfile {{ quote(justfile()) }} verify-updates-live "$PROD_UPDATES_URL"
+    @echo "Prod release complete. Restart API if updated: ssh ovhspin 'sudo supervisorctl restart spinorama-api'"
 
 # Build the Linux API on spin.local, fetch it locally, and install it on prod (ovhspin).
 [group('deploy')]

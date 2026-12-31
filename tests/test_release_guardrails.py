@@ -227,6 +227,10 @@ def test_updates_manifest_matches_embedded_pubkey_and_workspace_version():
     assert f"SPINORAMA_UPDATE_PUBKEY_ID: {key_id}" in workflow_text
     assert f"SPINORAMA_UPDATE_PUBKEY_HEX: {pub_hex}" in workflow_text
 
+    justfile_text = (ROOT / "Justfile").read_text(encoding="utf-8")
+    assert f'env("SPINORAMA_UPDATE_PUBKEY_ID", "{key_id}")' in justfile_text
+    assert f'env("SPINORAMA_UPDATE_PUBKEY_HEX", "{pub_hex}")' in justfile_text
+
     manifest = json.loads((ROOT / "conf/updates.json").read_text(encoding="utf-8"))
     count, errors = generate_updates_manifest.verify_manifest(
         manifest, {key_id: bytes.fromhex(pub_hex)}

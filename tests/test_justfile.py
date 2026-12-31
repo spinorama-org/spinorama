@@ -248,3 +248,65 @@ class DependencyChainTests(unittest.TestCase):
         )
         self.assertEqual(len(commands_present), 1)
         self.assertTrue(any("debug_server.py" in arg for arg in commands_present[0]))
+
+    def test_release_and_update_recipes_dry_run_cleanly(self):
+        for recipe in (
+            "release-keys-check",
+            "release-check",
+            "updates-init-key",
+            "updates-sign",
+            "updates-verify",
+            "verify-updates-live",
+            "native-ui-macos-release",
+            "release-native-local",
+            "deploy-updates-dev",
+            "deploy-updates-prod",
+            "deploy-wasm-dev",
+            "deploy-wasm-prod",
+            "deploy-all-dev",
+            "deploy-all-prod",
+            "release-dev",
+            "release-prod",
+        ):
+            result = subprocess.run(
+                ["just", "--dry-run", recipe],
+                cwd=JUSTFILE.parent,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(result.returncode, 0, f"{recipe}: {result.stderr}")
+
+        dev_plan = subprocess.run(
+            ["just", "--dry-run", "release-dev"],
+            cwd=JUSTFILE.parent,
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stderr
+        for expected in (
+            "scripts/generate_updates_manifest.py",
+            "scripts/update_dev.sh",
+            "scripts/deploy_binaries.sh dev",
+            "DEV_WEB_TARGET/updates.json",
+            "verify-updates-live",
+        ):
+            self.assertIn(expected, dev_plan)
+
+        prod_plan = subprocess.run(
+            ["just", "--dry-run", "release-prod"],
+            cwd=JUSTFILE.parent,
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stderr
+        for expected in (
+            "scripts/sync_version.py --check",
+            "scripts/generate_updates_manifest.py",
+            "scripts/update_prod_ovh.sh",
+            "scripts/deploy_binaries.sh prod",
+            "PROD_WEB_TARGET/app/",
+            "PROD_WEB_TARGET/updates.json",
+            "verify-updates-live",
+        ):
+            self.assertIn(expected, prod_plan)
