@@ -3,16 +3,35 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" content="#faf8ff" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#131318" media="(prefers-color-scheme: dark)" />
     <title>Spinorama</title>
     <link rel="modulepreload" href="./__SPINORAMA_JS__" />
     <style>
+      :root {
+        --bg: #faf8ff;
+        --fg: #1b1b21;
+        --border: #c6c5d0;
+        --accent: #4758a9;
+        --err: #ba1a1a;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #131318;
+          --fg: #e4e1e9;
+          --border: #45464f;
+          --accent: #b7c4ff;
+          --err: #ffb4ab;
+        }
+      }
       html, body {
         margin: 0;
         padding: 0;
         width: 100%;
         height: 100%;
         height: 100dvh;
-        background: #faf8ff;
+        background: var(--bg);
         overflow: hidden;
         overscroll-behavior: none;
         box-sizing: border-box;
@@ -27,7 +46,7 @@
       canvas { display: block; width: 100%; height: 100%; touch-action: none; user-select: none; outline: none; }
       #gpui-splash {
         position: fixed; inset: 0; display: flex; flex-direction: column; gap: 16px;
-        align-items: center; justify-content: center; background: #faf8ff; color: #1b1b21;
+        align-items: center; justify-content: center; background: var(--bg); color: var(--fg);
         font: 16px/1.4 Inter, ui-sans-serif, system-ui, sans-serif;
         transition: opacity 0.25s ease-out;
         padding:
@@ -40,10 +59,10 @@
       #gpui-splash.done { opacity: 0; pointer-events: none; }
       #gpui-splash .spinner {
         width: 36px; height: 36px; border-radius: 50%;
-        border: 3px solid #c6c5d0; border-top-color: #4758a9;
+        border: 3px solid var(--border); border-top-color: var(--accent);
         animation: gpui-spin 0.9s linear infinite;
       }
-      #gpui-splash .error { color: #ba1a1a; max-width: 560px; }
+      #gpui-splash .error { color: var(--err); max-width: 560px; }
       @keyframes gpui-spin { to { transform: rotate(360deg); } }
     </style>
   </head>
