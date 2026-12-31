@@ -1234,8 +1234,11 @@ impl SpinoramaApp {
         &mut self,
         body: impl IntoElement,
         insets: Edges<Pixels>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
+        #[cfg(target_family = "wasm")]
+        let _ = window;
         let theme = cx.theme();
         let frame = div()
             .id("app-frame")
@@ -1292,6 +1295,22 @@ impl SpinoramaApp {
                     }
                 } else if keystroke.key == "escape" && app.root_menu_open {
                     app.close_root_menu(window, cx);
+                    cx.stop_propagation();
+                } else if keystroke.key == "escape" && {
+                    #[cfg(not(target_family = "wasm"))]
+                    {
+                        app.update.popup_open
+                    }
+                    #[cfg(target_family = "wasm")]
+                    {
+                        false
+                    }
+                } {
+                    #[cfg(not(target_family = "wasm"))]
+                    {
+                        app.update.popup_open = false;
+                        cx.notify();
+                    }
                     cx.stop_propagation();
                 } else if keystroke.key == "escape" && app.palette_open && app.uses_mobile_palette()
                 {
@@ -1393,6 +1412,28 @@ impl SpinoramaApp {
             .when(self.palette_open && !self.uses_mobile_palette(), |el| {
                 el.child(self.render_command_palette(cx))
             })
+            .when(
+                {
+                    #[cfg(not(target_family = "wasm"))]
+                    {
+                        self.update.popup_open
+                    }
+                    #[cfg(target_family = "wasm")]
+                    {
+                        false
+                    }
+                },
+                |el| {
+                    #[cfg(not(target_family = "wasm"))]
+                    {
+                        el.child(self.render_update_dialog(window, cx))
+                    }
+                    #[cfg(target_family = "wasm")]
+                    {
+                        el
+                    }
+                },
+            )
     }
 
     /// Crisp vector `<` / `>` navigation chevron matching the weight and size

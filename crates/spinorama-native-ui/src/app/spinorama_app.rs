@@ -223,6 +223,8 @@ pub struct SpinoramaApp {
     pub(super) headphones: Headphones,
     pub(super) local_state: LocalState,
     pub(super) settings: Settings,
+    #[cfg(not(target_family = "wasm"))]
+    pub(super) update: super::update::AppUpdateState,
     pub(super) catalog: Option<Catalog>,
     pub(super) catalog_preview: Option<Catalog>,
     pub(super) catalog_load: LoadState,
@@ -395,6 +397,8 @@ impl SpinoramaApp {
         app.listen_for_website_urls(cx);
         app.online_requests = !offline;
         app.load_catalog(cx);
+        #[cfg(not(target_family = "wasm"))]
+        app.maybe_check_updates_on_startup(cx);
         #[cfg(target_family = "wasm")]
         if let Some(url) = crate::links::wasm_initial_open_url() {
             app.open_website_link(&url, cx);
@@ -547,6 +551,11 @@ impl SpinoramaApp {
                 eq
             },
             headphones: Headphones::new(cx),
+            #[cfg(not(target_family = "wasm"))]
+            update: super::update::AppUpdateState::from_preferences(
+                &local_state.values().updates,
+                cx.focus_handle(),
+            ),
             local_state,
             settings: Settings::default(),
             catalog: None,
@@ -1884,7 +1893,7 @@ impl Render for SpinoramaApp {
             self.desktop_rail_visible = false;
             let picker = self.render_graph_search(cx);
             return self
-                .render_window_frame(picker, insets, cx)
+                .render_window_frame(picker, insets, window, cx)
                 .into_any_element();
         }
         if self.measurement_query.is_some() {
@@ -1892,14 +1901,14 @@ impl Render for SpinoramaApp {
             self.desktop_rail_visible = false;
             let picker = self.render_measurement_picker(cx);
             return self
-                .render_window_frame(picker, insets, cx)
+                .render_window_frame(picker, insets, window, cx)
                 .into_any_element();
         }
         if let Some(curves) = self.render_compact_curve_screen(win_w, win_h, window, cx) {
             self.desktop_menu_visible = false;
             self.desktop_rail_visible = false;
             return self
-                .render_window_frame(curves, insets, cx)
+                .render_window_frame(curves, insets, window, cx)
                 .into_any_element();
         }
         self.viewport = super::viewport::ViewportLayout::compute(
@@ -1933,7 +1942,7 @@ impl Render for SpinoramaApp {
                 (win_h - super::navigation::TOOLBAR_HEIGHT - self.breadcrumb_height()).max(0.0);
             let content = self.render_speaker_workspace(cx);
             return self
-                .render_window_frame(content, insets, cx)
+                .render_window_frame(content, insets, window, cx)
                 .into_any_element();
         }
         if matches!(
@@ -1983,7 +1992,7 @@ impl Render for SpinoramaApp {
                 _ => self.render_explore(cx),
             };
             return self
-                .render_window_frame(content, insets, cx)
+                .render_window_frame(content, insets, window, cx)
                 .into_any_element();
         }
 
@@ -2084,7 +2093,7 @@ impl Render for SpinoramaApp {
             );
         #[cfg(any(target_os = "android", target_os = "ios"))]
         self.report_cea_startup_frame(window);
-        self.render_window_frame(body, insets, cx)
+        self.render_window_frame(body, insets, window, cx)
             .into_any_element()
     }
 }

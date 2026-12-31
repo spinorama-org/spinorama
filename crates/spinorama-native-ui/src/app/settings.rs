@@ -1033,12 +1033,15 @@ impl SpinoramaApp {
     }
 
     fn render_about_settings(&self, cx: &mut Context<Self>) -> Div {
-        div()
+        let about = div()
             .flex()
             .flex_col()
             .gap(px(cx.design().spacing.section_gap))
             .child(Self::settings_heading("Spinorama", cx))
-            .child(format!("Version {}", env!("CARGO_PKG_VERSION")))
+            .child(format!("Version {}", env!("CARGO_PKG_VERSION")));
+        #[cfg(not(target_family = "wasm"))]
+        let about = about.child(self.render_update_settings_card(cx));
+        about
             .children(self.catalog_source(cx))
             .child(Self::plot_control_action(
                 "settings-help",

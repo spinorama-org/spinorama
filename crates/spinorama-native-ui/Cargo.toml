@@ -72,6 +72,7 @@ ndarray.workspace = true
 tokio = { workspace = true, features = ["sync"] }
 keyring.workspace = true
 reqwest = { workspace = true, features = ["rustls", "gzip"] }
+simple-update.workspace = true
 tempfile = "3"
 
 [target.'cfg(target_family = "wasm")'.dependencies]

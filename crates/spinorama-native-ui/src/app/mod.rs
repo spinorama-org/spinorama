@@ -295,6 +295,8 @@ mod stat_chart;
 #[cfg(test)]
 mod test_harness;
 mod text_input;
+#[cfg(not(target_family = "wasm"))]
+mod update;
 mod viewport;
 
 #[cfg(any(target_os = "android", target_os = "ios"))]

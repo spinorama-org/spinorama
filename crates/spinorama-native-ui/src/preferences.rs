@@ -462,6 +462,45 @@ pub(crate) struct Preferences {
     /// Owned / wishlisted products with the price when added.
     #[serde(default)]
     pub(crate) collection: Vec<CollectionEntry>,
+    /// Native software update check preferences (`simple-update`).
+    #[serde(default)]
+    pub(crate) updates: UpdatePreferences,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_update_manifest_url() -> String {
+    "https://www.spinorama.org/updates.json".to_string()
+}
+
+fn default_update_source() -> String {
+    "manifest".to_string()
+}
+
+/// Persisted user preferences for `simple-update`.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub(crate) struct UpdatePreferences {
+    #[serde(default = "default_true")]
+    pub(crate) auto_check: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) skipped_version: Option<String>,
+    #[serde(default = "default_update_manifest_url")]
+    pub(crate) manifest_url: String,
+    #[serde(default = "default_update_source")]
+    pub(crate) source: String,
+}
+
+impl Default for UpdatePreferences {
+    fn default() -> Self {
+        Self {
+            auto_check: true,
+            skipped_version: None,
+            manifest_url: default_update_manifest_url(),
+            source: default_update_source(),
+        }
+    }
 }
 
 /// One imported user measurement, downsampled for storage.
@@ -562,6 +601,7 @@ impl Default for Preferences {
             followed_brands: Vec::new(),
             seen_speakers: Vec::new(),
             collection: Vec::new(),
+            updates: UpdatePreferences::default(),
         }
     }
 }

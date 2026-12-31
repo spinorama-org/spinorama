@@ -28,6 +28,8 @@ pub(super) enum ActiveOverlay {
     ComparePicker,
     HeaderDropdown,
     CatalogSource,
+    #[cfg(not(target_family = "wasm"))]
+    UpdateDialog,
 }
 
 impl SpinoramaApp {
@@ -71,6 +73,10 @@ impl SpinoramaApp {
         if self.catalog_source_open {
             return Some(ActiveOverlay::CatalogSource);
         }
+        #[cfg(not(target_family = "wasm"))]
+        if self.update.popup_open {
+            return Some(ActiveOverlay::UpdateDialog);
+        }
         if matches!(self.page, Page::Compare | Page::Similar) && self.compare.picker.is_some() {
             return Some(ActiveOverlay::ComparePicker);
         }
@@ -95,7 +101,12 @@ impl SpinoramaApp {
     /// Reports whether any overlay (transient or full-screen modal) can be dismissed.
     #[cfg(any(test, target_os = "android"))]
     pub(super) fn has_dismissible_overlay(&self) -> bool {
+        #[cfg(not(target_family = "wasm"))]
+        let update_open = self.update.popup_open;
+        #[cfg(target_family = "wasm")]
+        let update_open = false;
         self.has_transient_overlay()
+            || update_open
             || self.expanded_eq_graph.is_some()
             || self.graph_search.is_some()
             || self.measurement_query.is_some()
@@ -127,6 +138,10 @@ impl SpinoramaApp {
         self.graph_search = None;
         self.measurement_query = None;
         self.expanded_eq_graph = None;
+        #[cfg(not(target_family = "wasm"))]
+        {
+            self.update.popup_open = false;
+        }
         self.palette_return_focus = None;
         dismiss_text_input(window, cx);
     }
@@ -230,6 +245,12 @@ impl SpinoramaApp {
         }
         if self.expanded_eq_graph.is_some() {
             self.close_expanded_eq_graph(window, cx);
+            return true;
+        }
+        #[cfg(not(target_family = "wasm"))]
+        if self.update.popup_open {
+            self.update.popup_open = false;
+            cx.notify();
             return true;
         }
         if self.measurement_query.is_some() {

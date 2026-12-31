@@ -86,6 +86,7 @@ keyring = { version = "3", default-features = false, features = ["apple-native",
 log = "0.4"
 oslog = "0.2"
 reqwest = { version = "0.13", default-features = false, features = ["json"] }
+simple-update = { version = "0.1", git = "https://github.com/pierreaubert/simple-update", default-features = false, features = ["http"] }
 tokio = { version = "1", features = ["rt-multi-thread", "fs", "macros", "io-util", "process", "signal"] }
 urlencoding = "2.1"
 web-sys = "0.3"
